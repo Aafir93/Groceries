@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v28";
+const APP_VERSION = "v29";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -106,6 +106,8 @@ const state = {
   moneyQuickMode: "add",   // search quick-add: "add" on top | "set" total
   moneyQuickLog: null,     // search item key with entry log open
   moneyQuickDraft: null,   // {key,amount,note} survives re-renders
+  moneyQuickOpen: null,    // direct-click quick panel item key (v29)
+  moneySummaryOpen: true,  // full summary in frozen header (v29)
   moneyCatTab: (() => { try { return sessionStorage.getItem("fgMoneyCatTab") || "all"; } catch (e) { return "all"; } })(),
   moneyTemplates: null,    // SINGLE/FAMILY forecast templates (from import)
   accounts: null,          // bank/cash accounts [{id,name,currency,anchorBalance,anchorDate}]
@@ -277,6 +279,8 @@ function amountDialog({ title, message, value = "", okLabel = "Save",
 // ============================================================
 let savePending = 0;
 let saveHideTimer = null;
+let saveStuckTimer = null;
+const SAVE_INDICATOR_TIMEOUT_MS = 8000;
 function setSaveIndicator(text, cls = "", hideAfter = 0) {
   state.saveStatus = text;
   document.querySelectorAll(".save-indicator").forEach((el) => {
@@ -293,10 +297,20 @@ function setSaveIndicator(text, cls = "", hideAfter = 0) {
 function beginSave() {
   savePending++;
   setSaveIndicator("Saving…", "saving");
+  // A Firestore write can stay pending a long time (offline /
+  // slow ack). The indicator must never sit on "Saving…" for
+  // minutes: after the timeout the change is on this phone and
+  // syncing in the background — say so and clear the pill.
+  clearTimeout(saveStuckTimer);
+  saveStuckTimer = setTimeout(() => {
+    if (savePending)
+      setSaveIndicator("✓ Saved on phone · syncing…", "saved", 3200);
+  }, SAVE_INDICATOR_TIMEOUT_MS);
 }
 function endSave(ok = true) {
   savePending = Math.max(0, savePending - 1);
   if (savePending) return;
+  clearTimeout(saveStuckTimer);
   if (ok) setSaveIndicator("✓ Saved", "saved", 1800);
   else setSaveIndicator("⚠️ Could not save", "save-error", 3200);
 }
@@ -460,7 +474,11 @@ async function applyUndoPatch(patch) {
       : ["delete", docRef("money", PLAN_DOC_PREFIX + ym)]);
   if (patch.docs) for (const [col, docs] of Object.entries(patch.docs))
     for (const [id, doc] of Object.entries(docs)) {
-      if (!doc) ops.push(["delete", docRef(col, id)]);
+      if (!doc) {
+        const pending = pendingDocWrites.get(col + "/" + id);
+        if (pending) pending.cancelled = true;
+        ops.push(["delete", docRef(col, id)]);
+      }
       else { const { id: _id, ...rest } = doc;
              ops.push(["set", docRef(col, id), rest]); }
     }
@@ -1047,6 +1065,45 @@ async function createDoc(collection, data) {
     const ref = await fb.fsMod.addDoc(colRef(collection), data);
     return { id: ref.id, ...data };
   });
+}
+// Optimistic create (v29): the doc appears locally with a
+// client-generated id and the caller can push its undo entry
+// IMMEDIATELY — it must not wait for the Firestore write ack,
+// which can hang (live bug: petrol quick-add left "Saving…"
+// stuck and Undo disabled because pushUndoEntry sat behind
+// `await addDoc`). The write runs in the background; if Undo
+// deletes the doc before the write lands, the create is marked
+// cancelled and deleted again once it lands, so it cannot
+// resurrect.
+const pendingDocWrites = new Map(); // "col/id" -> {cancelled}
+function createDocOptimistic(collection, data) {
+  data = { ...data, updatedAt: Date.now(),
+           updatedBy: state.user ? state.user.username : "" };
+  const doc = { id: uid(), ...data };
+  state[collection] = [...(state[collection] || []), doc];
+  if (DEMO_MODE) {
+    demoStore.save(); render();
+    return { doc, promise: Promise.resolve(doc) };
+  }
+  const key = collection + "/" + doc.id;
+  const rec = { cancelled: false };
+  pendingDocWrites.set(key, rec);
+  const { id: _id, ...rest } = doc;
+  const promise = withSaveIndicator(async () => {
+    await fb.fsMod.setDoc(docRef(collection, doc.id), rest);
+    if (rec.cancelled) {
+      try { await fb.fsMod.deleteDoc(docRef(collection, doc.id)); }
+      catch (e) { /* already gone */ }
+    }
+    return doc;
+  }).catch((err) => {
+    console.error(err);
+    if (!rec.cancelled)
+      toast("Saved on this phone — will sync when online.");
+    return doc;
+  }).finally(() => pendingDocWrites.delete(key));
+  render();
+  return { doc, promise };
 }
 const RESERVED_DOC_IDS = new Set(["__accounts__", "__templates__",
   "__budgets__", "__seed_version__"]);
@@ -6013,17 +6070,122 @@ async function quickAddMoneyItem({ ym, name, group, type, row,
   };
   if (row) entry.row = row;
   if (customKey) entry.customKey = customKey;
-  const saved = await createDoc("money", entry);
-  if (saved?.id) pushUndoEntry(
+  // Optimistic: entry + undo entry exist NOW, before the write
+  // completes, so ↩ Undo is enabled immediately and Ctrl+Z works
+  // even while Firestore is still syncing.
+  const { doc: saved } = createDocOptimistic("money", entry);
+  pushUndoEntry(
     `Quick ${mode === "set" ? "set" : "add"} — ${name} ` +
     `${delta >= 0 ? "+" : "−"}${money(Math.abs(delta))} (${planLabel(ym)})`,
     { docs: { money: { [saved.id]: null } } });
   state.moneyQuickDraft = null;
+  // Blur the amount field so Ctrl+Z reaches the app undo handler
+  // instead of the input's native text undo.
+  if (document.activeElement?.blur) document.activeElement.blur();
   toast(`✓ ${name}: ${money(currentActual)} ` +
     `${delta >= 0 ? "+" : "−"} ${money(Math.abs(delta))} = ` +
     `${money(round2((Number(currentActual) || 0) + delta))} recorded`);
   render();
   return saved;
+}
+
+// Shared quick-add panel (v29): used by Money search results AND
+// by direct click on any Money table item (name or Actual).
+// Add on top / Set total, amount, note, entry records — same
+// panel everywhere, not only from search.
+const quickItemKey = (it) => it.customKey ? "c:" + it.customKey
+                                          : "r:" + (it.row || it.name);
+function decorateQuickItem(it, ym) {
+  const g = moneyGroupByKey(it.group);
+  it.type = it.type || g?.type || "expense";
+  it.groupName = it.groupName || g?.name || it.group;
+  it.key = quickItemKey(it);
+  it.quick = !it.isSubtotal && it.type !== "transfer" &&
+    it.row !== 31 && !/splitwise/i.test(it.name) &&
+    /^\d{4}-\d{2}$/.test(ym);
+  it.hint = it.row === 31 || /splitwise/i.test(it.name)
+    ? "Splitwise follows its bank-account balance below"
+    : it.type === "transfer"
+      ? "Use ＋ Add entry / transfer for transfers" : "";
+  return it;
+}
+const quickOpenAttrs = (ym, it) =>
+  `data-quick-open="${esc(it.key)}" data-qo-ym="${esc(ym)}" ` +
+  `title="Tap to add / update — ＋ Add on top or Set total" ` +
+  `role="button" tabindex="0"`;
+function quickPanelHtml(ym, it, opts = {}) {
+  const mode = state.moneyQuickMode === "set" ? "set" : "add";
+  const entries = quickItemEntries(ym, it);
+  const logOpen = state.moneyQuickLog === it.key;
+  const draft = state.moneyQuickDraft?.key === it.key
+    ? state.moneyQuickDraft : { amount: "", note: "" };
+  const bal = it.budget - it.actual;
+  const editAttrs = it.isSubtotal ? null : (f) => it.customKey
+    ? `data-custom-amt="${esc(ym)}|${esc(it.customKey)}|${f}"`
+    : `data-plan-row="${esc(ym)}|${it.row}|${f}"`;
+  const cell = (field, value) => editAttrs
+    ? `<span class="bva-amt" ${editAttrs(field)}
+         title="Tap to edit — auto-saves">${mny(value)}</span>`
+    : mny(value);
+  const header = opts.header ? `<div class="bva-row search-result-row">
+      <span class="bva-name">${esc(it.name)}
+        <small class="money-area">${esc(it.groupName)} · Budget / Actual / Bal — tap Budget to edit</small></span>
+      <span class="bva-cell">${cell("budget", it.budget)}</span>
+      <span class="bva-cell">${cell("actual", it.actual)}</span>
+      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
+    </div>` : "";
+  const log = logOpen ? `<div class="quick-log">
+      ${entries.length ? entries.map((e) => `
+        <div class="quick-log-row">
+          <span>${esc(new Date(e.date).toLocaleDateString(undefined,
+            { day: "numeric", month: "short" }))}${
+            e.note ? " · " + esc(e.note) : ""}${
+            e.quickAdd ? " · ⚡ quick" : ""}</span>
+          <strong class="${quickEntrySigned(e) < 0 ? "neg" : ""}">${
+            mnySigned(quickEntrySigned(e))}</strong>
+          <button type="button" class="icon-btn"
+            data-del-money="${esc(e.id)}"
+            aria-label="Delete this record">🗑️</button>
+        </div>`).join("")
+      : `<div class="search-more">No entries recorded for
+           ${esc(it.name)} in ${esc(planLabel(ym))} yet — the
+           actual above is the sheet / opening amount.</div>`}
+    </div>` : "";
+  const quick = it.quick ? `
+    <form class="quick-add" data-quick-form="${esc(it.key)}"
+      data-quick-ym="${esc(ym)}" data-quick-name="${esc(it.name)}"
+      data-quick-group="${esc(it.group)}" data-quick-type="${esc(it.type)}"
+      data-quick-row="${it.row || ""}"
+      data-quick-custom="${esc(it.customKey || "")}"
+      data-quick-actual="${it.actual}">
+      <div class="quick-mode" role="group" aria-label="Add or set">
+        <button type="button" data-quick-mode="add"
+          class="${mode === "add" ? "active" : ""}">＋ Add</button>
+        <button type="button" data-quick-mode="set"
+          class="${mode === "set" ? "active" : ""}">Set total</button>
+      </div>
+      <input class="quick-amount" type="text" data-amount-input
+        inputmode="decimal" autocomplete="off"
+        placeholder="${mode === "set" ? "New total" : "Amount"}"
+        value="${esc(draft.amount)}"
+        aria-label="${mode === "set" ? "Set" : "Add"} amount for ${esc(it.name)}">
+      <input class="quick-note" type="text" autocomplete="off"
+        placeholder="Note (optional)" value="${esc(draft.note)}"
+        aria-label="Note for ${esc(it.name)}">
+      <button type="submit" class="btn btn-primary quick-btn">${
+        mode === "set" ? "Set" : "＋ Add"}</button>
+      <button type="button" class="btn btn-small btn-ghost quick-log-btn"
+        data-quick-log="${esc(it.key)}" aria-expanded="${logOpen}">
+        🧾 ${entries.length} record${entries.length === 1 ? "" : "s"}</button>
+      ${opts.close ? `<button type="button" class="btn btn-small btn-ghost"
+        data-quick-close aria-label="Close update panel">✕</button>` : ""}
+    </form>
+    <div class="quick-preview">${mode === "set"
+      ? `Set actual total — now ${mny(it.actual)}`
+      : `Adds on top — now ${mny(it.actual)}, new = ${mny(it.actual)} + amount`}
+    </div>` : (it.hint
+      ? `<div class="quick-preview">${esc(it.hint)}</div>` : "");
+  return header + quick + log;
 }
 function moneySearchResultsHtml(ym, s) {
   const q = (state.moneySearch || "").trim().toLowerCase();
@@ -6032,21 +6194,7 @@ function moneySearchResultsHtml(ym, s) {
   const items = [];
   const seenRows = new Set();
   const plan = s.plan;
-  const addItem = (it) => {
-    const g = moneyGroupByKey(it.group);
-    it.type = it.type || g?.type || "expense";
-    it.groupName = it.groupName || g?.name || it.group;
-    it.key = it.customKey ? "c:" + it.customKey
-                          : "r:" + (it.row || it.name);
-    it.quick = !it.isSubtotal && it.type !== "transfer" &&
-      it.row !== 31 && !/splitwise/i.test(it.name) &&
-      /^\d{4}-\d{2}$/.test(ym);
-    it.hint = it.row === 31 || /splitwise/i.test(it.name)
-      ? "Splitwise follows its bank-account balance below"
-      : it.type === "transfer"
-        ? "Use ＋ Add entry / transfer for transfers" : "";
-    items.push(it);
-  };
+  const addItem = (it) => { items.push(decorateQuickItem(it, ym)); };
   if (plan?.lines?.some((l) => l.row)) {
     for (const l of plan.lines) {
       if (l.isHeader || l.group === "sheet-header" || l.row >= 143)
@@ -6091,7 +6239,6 @@ function moneySearchResultsHtml(ym, s) {
         actual: customActualTotal(ym, l) });
     }
   }
-  const mode = state.moneyQuickMode === "set" ? "set" : "add";
   const rowHtml = (it) => {
     const bal = it.budget - it.actual;
     const editAttrs = it.isSubtotal ? null : (f) => it.customKey
@@ -6101,59 +6248,8 @@ function moneySearchResultsHtml(ym, s) {
       ? `<span class="bva-amt" ${editAttrs(field)}
            title="Tap to edit — auto-saves">${mny(value)}</span>`
       : mny(value);
-    const entries = quickItemEntries(ym, it);
-    const logOpen = state.moneyQuickLog === it.key;
-    const draft = state.moneyQuickDraft?.key === it.key
-      ? state.moneyQuickDraft : { amount: "", note: "" };
-    const log = logOpen ? `<div class="quick-log">
-        ${entries.length ? entries.map((e) => `
-          <div class="quick-log-row">
-            <span>${esc(new Date(e.date).toLocaleDateString(undefined,
-              { day: "numeric", month: "short" }))}${
-              e.note ? " · " + esc(e.note) : ""}${
-              e.quickAdd ? " · ⚡ quick" : ""}</span>
-            <strong class="${quickEntrySigned(e) < 0 ? "neg" : ""}">${
-              mnySigned(quickEntrySigned(e))}</strong>
-            <button type="button" class="icon-btn"
-              data-del-money="${esc(e.id)}"
-              aria-label="Delete this record">🗑️</button>
-          </div>`).join("")
-        : `<div class="search-more">No entries recorded for
-             ${esc(it.name)} in ${esc(planLabel(ym))} yet — the
-             actual above is the sheet / opening amount.</div>`}
-      </div>` : "";
-    const quick = it.quick ? `
-      <form class="quick-add" data-quick-form="${esc(it.key)}"
-        data-quick-ym="${esc(ym)}" data-quick-name="${esc(it.name)}"
-        data-quick-group="${esc(it.group)}" data-quick-type="${esc(it.type)}"
-        data-quick-row="${it.row || ""}"
-        data-quick-custom="${esc(it.customKey || "")}"
-        data-quick-actual="${it.actual}">
-        <div class="quick-mode" role="group" aria-label="Add or set">
-          <button type="button" data-quick-mode="add"
-            class="${mode === "add" ? "active" : ""}">＋ Add</button>
-          <button type="button" data-quick-mode="set"
-            class="${mode === "set" ? "active" : ""}">Set total</button>
-        </div>
-        <input class="quick-amount" type="text" data-amount-input
-          inputmode="decimal" autocomplete="off"
-          placeholder="${mode === "set" ? "New total" : "Amount"}"
-          value="${esc(draft.amount)}"
-          aria-label="${mode === "set" ? "Set" : "Add"} amount for ${esc(it.name)}">
-        <input class="quick-note" type="text" autocomplete="off"
-          placeholder="Note (optional)" value="${esc(draft.note)}"
-          aria-label="Note for ${esc(it.name)}">
-        <button type="submit" class="btn btn-primary quick-btn">${
-          mode === "set" ? "Set" : "＋ Add"}</button>
-        <button type="button" class="btn btn-small btn-ghost quick-log-btn"
-          data-quick-log="${esc(it.key)}" aria-expanded="${logOpen}">
-          🧾 ${entries.length} record${entries.length === 1 ? "" : "s"}</button>
-      </form>
-      <div class="quick-preview">${mode === "set"
-        ? `Set actual total — now ${mny(it.actual)}`
-        : `Adds on top — now ${mny(it.actual)}, new = ${mny(it.actual)} + amount`}
-      </div>` : (it.hint
-        ? `<div class="quick-preview">${esc(it.hint)}</div>` : "");
+    const quick = quickPanelHtml(ym, it);
+    const log = "";
     return `<div class="search-result-item">
       <div class="bva-row search-result-row">
         <span class="bva-name">${esc(it.name)}
@@ -6192,12 +6288,30 @@ function budgetVsActualHtml(ym, s) {
   const rowHtml = (label, row, opts = {}) => {
     const v = comp[row] || { budget: 0, actual: 0 };
     const bal = v.budget - v.actual;
-    return `<div class="bva-row ${opts.cls || ""}">
-      <span class="bva-name">${esc(label)}${opts.extra || ""}</span>
+    // Direct click (v29): tapping the item name or its Actual
+    // opens the same quick-add panel as search (Add on top /
+    // Set total / note / records). Budget tap-edit stays.
+    const it = opts.item && !opts.item.isSubtotal
+      ? decorateQuickItem({ ...opts.item, row,
+          budget: v.budget, actual: v.actual }, ym) : null;
+    const open = it && state.moneyQuickOpen === it.key;
+    const nameHtml = it
+      ? `<span class="bva-name bva-clickable" ${quickOpenAttrs(ym, it)}>${
+          esc(label)} <small class="quick-open-hint">＋ update</small>${
+          opts.extra || ""}</span>`
+      : `<span class="bva-name">${esc(label)}${opts.extra || ""}</span>`;
+    const actualHtml = it
+      ? `<span class="bva-cell bva-clickable" ${quickOpenAttrs(ym, it)}>${
+          mny(v.actual)}</span>`
+      : `<span class="bva-cell">${amt(row, "actual", v.actual, opts.editable)}</span>`;
+    return `<div class="bva-row ${opts.cls || ""} ${open ? "bva-open" : ""}">
+      ${nameHtml}
       <span class="bva-cell">${amt(row, "budget", v.budget, opts.editable)}</span>
-      <span class="bva-cell">${amt(row, "actual", v.actual, opts.editable)}</span>
+      ${actualHtml}
       <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
-    </div>`;
+    </div>` + (open
+      ? `<div class="direct-quick-panel">${quickPanelHtml(ym, it,
+          { header: true, close: true })}</div>` : "");
   };
   const head = `<div class="bva-row bva-head"><span class="bva-name">Item</span>
     <span class="bva-cell">Budget</span><span class="bva-cell">Actual</span>
@@ -6212,18 +6326,28 @@ function budgetVsActualHtml(ym, s) {
       `<span class="bva-amt" title="Tap to edit — auto-saves"
         data-custom-amt="${esc(ym)}|${esc(key)}|${field}">${
         mny(value)}</span>`;
-    return `<div class="bva-row bva-custom">
-      <span class="bva-name"><span class="bva-amt"
-        title="Tap to rename — auto-saves"
-        data-custom-name="${esc(ym)}|${esc(key)}">${esc(l.sub)}</span>
+    const it = decorateQuickItem({ name: l.sub, group: l.group,
+      groupName: l.groupName, type: l.type, customKey: key,
+      budget: Number(l.budget) || 0, actual: actualTotal }, ym);
+    const open = state.moneyQuickOpen === it.key;
+    return `<div class="bva-row bva-custom ${open ? "bva-open" : ""}">
+      <span class="bva-name"><span class="bva-clickable"
+        ${quickOpenAttrs(ym, it)}>${esc(l.sub)}
+        <small class="quick-open-hint">＋ update</small></span>
         <small class="money-area">new item</small>
+        <button type="button" class="icon-btn"
+          data-custom-name="${esc(ym)}|${esc(key)}"
+          title="Rename" aria-label="Rename ${esc(l.sub)}">✏️</button>
         <button type="button" class="icon-btn"
           data-del-custom="${esc(ym)}|${esc(key)}"
           aria-label="Remove ${esc(l.sub)}">🗑️</button></span>
       <span class="bva-cell">${cell("budget", l.budget)}</span>
-      <span class="bva-cell">${cell("actual", actualTotal)}</span>
+      <span class="bva-cell bva-clickable" ${quickOpenAttrs(ym, it)}>${
+        mny(actualTotal)}</span>
       <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
-    </div>`;
+    </div>` + (open
+      ? `<div class="direct-quick-panel">${quickPanelHtml(ym, it,
+          { header: true, close: true })}</div>` : "");
   };
   const customsFor = (groupKey) => (plan?.lines || []).filter(
     (l) => l.custom && !l.row && l.group === groupKey &&
@@ -6292,7 +6416,9 @@ function budgetVsActualHtml(ym, s) {
           data-del-plan-line="${esc(ym)}|${esc(l.group)}|${esc(l.sub)}"
           aria-label="Remove item">🗑️</button>`;
       rows += rowHtml(l.sub, l.row,
-        { cls: l.isSubtotal ? "bva-subtotal" : "", editable, extra });
+        { cls: l.isSubtotal ? "bva-subtotal" : "", editable, extra,
+          item: l.isSubtotal ? null : { name: l.sub, group: l.group,
+            groupName: l.groupName, type: l.type } });
     }
     flush();
     // Groups with custom items / an open draft but no sheet card
@@ -6330,7 +6456,9 @@ function budgetVsActualHtml(ym, s) {
       subs.map((sub) => {
         const r = SUB_ROW[sub] ||
           (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
-        return r ? rowHtml(sub, r, { editable: true }) : "";
+        return r ? rowHtml(sub, r, { editable: true,
+          item: { name: sub, group: g.key, groupName: g.name,
+                  type: g.type } }) : "";
       }).join(""));
   }
   return html;
@@ -7223,36 +7351,65 @@ function bindTemplatePopupChrome() {
       closeTemplatePopup();
   });
 }
-// Compact End Balance bar INSIDE the frozen Money header (v26):
-// narrow but readable — End (actual/projected), Budget end,
-// Budget Adjustment carry and Variance always visible while
-// scrolling, together with month + search + category tabs.
+// Full summary in the frozen Money header (v29, restored):
+// ALL summary things visible — Starting, Total Income, Total
+// Expenses, End Actual/Budget, Variance, Budget Adjustment +
+// next-month starting, Total in hand + Variance tally — narrow
+// and readable, expandable (default open) so the frozen pane
+// can shrink when the user wants more table room.
 function endBalanceHeroHtml(ym, s) {
   const future = isFutureMonth(ym);
   const main = future ? s.endBalance.budget : s.endBalance.actual;
-  const mainLabel = future ? "🔮 Projected End"
-    : ym === currentMonthKey() ? "⚖️ End Balance" : "⚖️ End Balance";
-  const adj = s.adjustment;
-  const cell = (label, value, cls = "") =>
-    `<div class="endbar-cell"><span>${label}</span>
-       <strong class="${cls}">${value}</strong></div>`;
-  return `<div class="endbar" aria-label="End balance summary"
-      title="Starting ${money(s.starting.actual)} · Income ${
-        money(s.income)} · Expenses ${money(s.expenses)}${
-        adj?.nextMonth ? " · Adjustment carries to " +
-          monthLabel(adj.nextMonth) + " starting " +
-          money(adj.nextStartingActual) : ""}">
-    <div class="endbar-main">
-      <span>${mainLabel} · ${esc(planLabel(ym))}</span>
-      <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
+  const mainLabel = future ? "🔮 Projected End" : "⚖️ End Balance";
+  const adj = s.adjustment || {};
+  const inHand = inHandTotal();
+  const tally = tallyVariance();
+  const open = state.moneySummaryOpen !== false;
+  const pair = (label, v) =>
+    `<div class="sum-cell"><span>${label}</span>
+       <strong>B ${mny(v?.budget || 0)} · A ${mny(v?.actual || 0)}</strong></div>`;
+  const cell = (label, valueHtml, cls = "") =>
+    `<div class="sum-cell"><span>${label}</span>
+       <strong class="${cls}">${valueHtml}</strong></div>`;
+  const nextLabel = adj.nextMonth ? monthLabel(adj.nextMonth) : "next month";
+  return `<div class="endbar" aria-label="Money summary">
+    <div class="endbar-top">
+      <div class="endbar-main">
+        <span>${mainLabel} · ${esc(planLabel(ym))}</span>
+        <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
+      </div>
+      ${cell(future ? "Actual end" : "Budget end",
+        mny(future ? s.endBalance.actual : s.endBalance.budget))}
+      ${cell("Variance", mnySigned(s.variance),
+        s.variance < 0 ? "money-over" : "money-in")}
+      <button type="button" class="summary-toggle"
+        data-summary-toggle aria-expanded="${open}"
+        title="${open ? "Hide" : "Show"} full summary">${
+        open ? "▾ Summary" : "▸ Summary"}</button>
     </div>
-    ${cell(future ? "Actual end" : "Budget end",
-      mny(future ? s.endBalance.actual : s.endBalance.budget))}
-    ${cell("Adjustment",
-      adj ? mnySigned(adj.carry) : "—",
-      adj && adj.carry < 0 ? "money-over" : "money-in")}
-    ${cell("Variance", mnySigned(s.variance),
-      s.variance < 0 ? "money-over" : "money-in")}
+    ${open ? `<div class="summary-grid">
+      ${pair("Starting Balance", s.starting)}
+      ${pair("Total Income", s.totalIncome)}
+      ${pair("Total Expenses", s.totalExpenses)}
+      ${cell("End Actual", mny(s.endBalance.actual),
+        s.endBalance.actual < 0 ? "money-over" : "")}
+      ${cell("End Budget", mny(s.endBalance.budget),
+        s.endBalance.budget < 0 ? "money-over" : "")}
+      ${cell("Variance (A − B)", mnySigned(s.variance),
+        s.variance < 0 ? "money-over" : "money-in")}
+      <div class="sum-cell sum-wide"><span>⚖️ Budget Adjustment → ${esc(nextLabel)} starting</span>
+        <strong class="${(adj.carry || 0) < 0 ? "money-over" : "money-in"}">${
+          mnySigned(adj.carry || 0)}</strong>
+        <small>Budget starting ${mny(adj.nextStartingBudget || 0)} ${
+          mnySigned(adj.carry || 0)} = Actual starting ${
+          mny(adj.nextStartingActual || 0)}</small></div>
+      ${cell("💵 Total in hand",
+        inHand == null ? "—" : mny(inHand, " SAR"))}
+      ${cell("⚖️ Variance tally",
+        tally == null ? "—" : mnySigned(tally, " SAR"),
+        tally == null ? "" : tally < 0 ? "money-over"
+          : tally > 0 ? "money-in" : "")}
+    </div>` : ""}
   </div>`;
 }
 function forecastStripHtml(ym) {
@@ -7576,7 +7733,7 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
     const received = from.currency === to.currency ? amt
       : (r > 0 ? Math.round(amt * r * 100) / 100 : null);
     if (received == null) return null;
-    const savedTransfer = await createDoc("money", {
+    const { doc: savedTransfer } = createDocOptimistic("money", {
       type, group: "transfer",
       sub: to.id === "sl-bank" ? "To SL"
         : from.id === "sl-bank" ? "From SL" : "Between accounts",
@@ -7603,7 +7760,7 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
     createdAt: Date.now()
   };
   if (!moneyGroupByKey(group)) return null;
-  const savedEntry = await createDoc("money", entry);
+  const { doc: savedEntry } = createDocOptimistic("money", entry);
   if (savedEntry?.id) pushUndoEntry(
     `${type === "transfer" ? "Transfer" : "Money entry"} — ${sub} ${money(amt)}`,
     { docs: { money: { [savedEntry.id]: null } } });
@@ -7825,9 +7982,28 @@ function bindMoney() {
   });
   // ⚡ Quick-add from search: ＋ Add on top / Set total, with
   // per-item entry log. Draft survives snapshot re-renders.
+  $$("[data-quick-open]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const key = el.dataset.quickOpen;
+      state.moneyQuickOpen = state.moneyQuickOpen === key ? null : key;
+      render();
+      if (state.moneyQuickOpen)
+        setTimeout(() => $(".direct-quick-panel .quick-amount")?.focus(), 60);
+    };
+    el.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); el.click(); }
+    };
+  });
+  $$("[data-quick-close]").forEach((b) => b.onclick = () => {
+    state.moneyQuickOpen = null; render();
+  });
+  $$("[data-summary-toggle]").forEach((b) => b.onclick = () => {
+    state.moneySummaryOpen = !state.moneySummaryOpen; render();
+  });
   $$("[data-quick-mode]").forEach((b) => b.onclick = () => {
     state.moneyQuickMode = b.dataset.quickMode; render();
-    $(".quick-amount")?.focus();
+    ($(".direct-quick-panel .quick-amount") || $(".quick-amount"))?.focus();
   });
   $$("[data-quick-log]").forEach((b) => b.onclick = () => {
     state.moneyQuickLog = state.moneyQuickLog === b.dataset.quickLog
@@ -8412,9 +8588,10 @@ function bindGlobalTaps() {
     if (mod && !e.altKey &&
         ["z", "y"].includes(String(e.key).toLowerCase())) {
       const t = e.target;
-      const typing = t && (t.tagName === "INPUT" ||
-        t.tagName === "TEXTAREA" || t.tagName === "SELECT" ||
-        t.isContentEditable);
+      const typing = t && (t.tagName === "TEXTAREA" ||
+        t.tagName === "SELECT" || t.isContentEditable ||
+        (t.tagName === "INPUT" && String(t.value || "").trim() &&
+         !t.classList?.contains("quick-amount")));
       if (!typing && state.user &&
           (state.section === "money" || state.showTemplatePopup ||
            undoStack.length || redoStack.length)) {

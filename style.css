@@ -1275,3 +1275,47 @@ input,select,textarea{min-height:46px;padding:10px 13px}
   .quick-log{background:rgba(255,255,255,.06)}
   .money-freeze .money-search-results{background:#14261e}
 }
+
+/* v29 — direct-click update panel + full summary in frozen header */
+.bva-clickable{cursor:pointer}
+.bva-name.bva-clickable:hover,.bva-cell.bva-clickable:hover{text-decoration:underline dotted}
+.quick-open-hint{font-size:.66rem;font-weight:900;color:var(--green-700);opacity:.75;white-space:nowrap}
+.bva-open{background:rgba(46,196,182,.14)!important}
+.direct-quick-panel{
+  margin:2px 0 10px;padding:8px 10px;border-radius:14px;
+  background:rgba(233,245,238,.75);border:1px solid var(--sage-200);
+}
+.endbar{display:block}
+.endbar-top{display:grid;grid-template-columns:1.5fr 1fr 1fr auto;gap:6px;align-items:center}
+.summary-toggle{
+  border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.14);
+  color:#fff;border-radius:999px;padding:5px 10px;font-weight:900;
+  font-size:.72rem;cursor:pointer;min-height:30px;white-space:nowrap;
+}
+.summary-grid{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:5px 10px;
+  margin-top:7px;padding-top:7px;border-top:1px solid rgba(255,255,255,.28);
+}
+.sum-cell{min-width:0}
+.sum-cell span{
+  display:block;font-size:.58rem;font-weight:800;letter-spacing:.04em;
+  text-transform:uppercase;opacity:.82;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.sum-cell strong{
+  display:block;font-size:.8rem;font-weight:900;line-height:1.25;
+  font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.sum-cell small{display:block;font-size:.66rem;opacity:.88;font-variant-numeric:tabular-nums}
+.sum-wide{grid-column:span 2}
+@media (max-width:420px){
+  .endbar-top{grid-template-columns:1.35fr 1fr 1fr auto;gap:4px}
+  .summary-grid{grid-template-columns:repeat(2,1fr);gap:4px 8px}
+  .sum-cell strong{font-size:.74rem}
+  .sum-wide{grid-column:span 2}
+}
+@media (prefers-color-scheme:dark){
+  .direct-quick-panel{background:rgba(255,255,255,.06)}
+  .quick-open-hint{color:#8ff0b3}
+}
+/* table head no longer sticky: frozen summary/search/tabs are the header */
+.bva-head{position:static}

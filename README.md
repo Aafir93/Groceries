@@ -739,3 +739,26 @@ Money remains owner-only.
   shows an error card with **↻ Try again** instead of infinite
   "Loading workspace…". Stale resolve attempts can never adopt
   a workspace after retry/logout/switch.
+
+## v29 — Direct-click update, full summary back, undo never stuck
+
+- **Direct click update:** tapping any Money table item's name
+  or its Actual opens the same quick-add panel as search —
+  **＋ Add** on top / **Set total**, amount, note, and 🧾 entry
+  records — right under the row. Not search-only anymore.
+  Tapping **Budget** still edits the budget in place; custom
+  items keep ✏️ rename + 🗑️ delete.
+- **Full summary restored** in the frozen Money header, narrow
+  and readable, open by default (▾/▸ Summary toggle):
+  Starting, Total Income, Total Expenses (Budget · Actual),
+  End Actual, End Budget, Variance, Budget Adjustment with the
+  next-month starting trace, Total in hand, and Variance tally.
+- **Saving… / Undo fix:** quick-add (and Money entry/transfer)
+  now creates the entry optimistically with a client id and
+  pushes the undo entry **before** the Firestore write
+  completes — ↩ Undo is enabled immediately and Ctrl+Z works
+  even while syncing (the amount field blurs after adding).
+  Undoing a still-syncing entry cancels it so it cannot
+  resurrect when the write lands. The save indicator times out
+  after 8s to "✓ Saved on phone · syncing…" instead of sitting
+  on "Saving…" for minutes.
