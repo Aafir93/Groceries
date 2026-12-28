@@ -721,3 +721,21 @@ Money remains owner-only.
 - Editor-only users still load the shared workspace (their
   personal uid workspace does not steal them); brand-new users
   still get their own fresh workspace.
+
+## v28 — Workspace loading can never hang
+
+- Candidate workspaces are probed **in parallel**, each probe
+  time-boxed (3s) via `Promise.allSettled`; the users-doc read is
+  time-boxed too (1.5s) and runs alongside the first probes. One
+  hanging or permission-denied candidate no longer blocks the
+  owner workspace — Money loads for the owner.
+- If probes time out but a stored pointer / membership says the
+  user owns `our-family` (or points at a workspace), that
+  workspace is adopted tentatively (owner claim path included)
+  and confirmed by the family snapshot; legacy-claim and pointer
+  writes run in the background, time-boxed, so they cannot delay
+  subscriptions.
+- Loading is capped at ~5s by a watchdog: after that the app
+  shows an error card with **↻ Try again** instead of infinite
+  "Loading workspace…". Stale resolve attempts can never adopt
+  a workspace after retry/logout/switch.

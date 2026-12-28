@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v27";
+const APP_VERSION = "v28";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -122,6 +122,8 @@ const state = {
   sync: {},                // collection -> {at, fromCache, pending}
   memberships: [],         // [{familyId,label,role}] known workspaces
   workspaceError: null,    // set when workspace setup truly fails
+  workspaceLoading: false, // bounded by the resolve watchdog
+  workspaceUnconfirmed: false, // fallback adopted before snapshot
   workspaceNotice: null,   // e.g. auto-returned to owner workspace
   subscribedFamilyId: null,
   lastSyncAt: 0,
@@ -141,6 +143,8 @@ let lastRenderSig = null;  // skip DOM replacement when nothing changed
 let forecastScrollLeft = 0; // preserved across live re-renders
 let moneyUnsub = null;      // owner-only Money listener (dynamic)
 let moneyFamilyId = null;
+let workspaceResolveAttempt = 0; // stale resolves never adopt
+let workspaceWatchdog = null;
 
 // ---------- small helpers ----------
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -739,10 +743,17 @@ function subscribeAll() {
     // actually contains this user arrives.
     if (!snap.exists() ||
         !(snap.data().members || []).includes(state.user?.uid)) {
+      // A server snapshot proving a fallback workspace is not ours
+      // must surface retry UI, not sit on "Loading workspace…".
+      if (state.workspaceUnconfirmed && !snap.metadata?.fromCache) {
+        failUnconfirmedWorkspace(fid);
+        return;
+      }
       if (!state.role) scheduleRender(); // "loading workspace" badge
       return;
     }
     const data = snap.data();
+    const wasUnconfirmed = state.workspaceUnconfirmed;
     const familyChanged = snapChanged("family", data);
     state.ownerUid = data.ownerUid || null;
     state.members = Array.isArray(data.members) ? data.members : [];
@@ -763,7 +774,9 @@ function subscribeAll() {
       rememberMembership(fid, data, state.user);
       const after = JSON.stringify((state.memberships || [])
         .find((m) => m.familyId === fid) || null);
-      if (before !== after) persistUserPointer(state.user);
+      if (before !== after || wasUnconfirmed)
+        persistUserPointer(state.user, { memberships:
+          state.workspaceConfirmPersistMemberships !== false });
     }
     if (data.groceryBudget != null)
       state.groceryBudget = Number(data.groceryBudget) || null;
@@ -789,12 +802,20 @@ function subscribeAll() {
       state.budget = local !== null ? (Number(local) || null) : null;
     }
     state.familyDocLoaded = true;
+    state.workspaceLoading = false;
+    state.workspaceUnconfirmed = false;
+    state.workspaceError = null;
+    clearWorkspaceWatchdog();
     ensureMoneySubscription();
     segregateGroceries();
     maybeMergeSeed();
     maybeFoodBaselineAndMirror();
     if (familyChanged) scheduleRender();
-  }, (err) => console.error("family doc", err)));
+  }, (err) => {
+    console.error("family doc", err);
+    if (!stale() && state.workspaceUnconfirmed)
+      failUnconfirmedWorkspace(fid);
+  }));
   // Products carry a hidden seed-version marker doc (not a real
   // product) so catalogue auto-merge runs once per seed version
   // for the whole family without needing a family-doc field.
@@ -988,7 +1009,7 @@ function sharedWorkspaceBannerHtml() {
 // Live-sharing indicator: workspace + role + last server snapshot.
 function liveBadgeHtml() {
   if (!state.role) return `<div class="live-badge" role="status">
-    <span class="live-dot"></span><span class="live-text">Loading…</span>
+    <span class="live-dot"></span><span class="live-text">Loading workspace…</span>
     <span class="app-version">${APP_VERSION}</span></div>`;
   if (DEMO_MODE) return `<div class="live-badge"><span class="live-text">🧪 Demo · this phone only</span>
     <span class="app-version">${APP_VERSION}</span></div>`;
@@ -1093,6 +1114,8 @@ function showApp() {
 // owner-only in the UI and in Firestore rules.
 function resetWorkspaceData() {
   lastRenderSig = null;
+  workspaceResolveAttempt++; // stale resolves must not adopt
+  clearWorkspaceWatchdog();
   stopSubscriptions();
   state.products = []; state.items = []; state.history = [];
   state.dineout = []; state.money = []; state.budgets = {};
@@ -1108,6 +1131,9 @@ function resetWorkspaceData() {
   state.seedVersion = 0; seedMergeAttempted = false;
   state.inviteCode = "";
   state.newItemDraft = null;
+  state.workspaceLoading = false;
+  state.workspaceUnconfirmed = false;
+  state.workspaceError = null;
   undoStack = []; redoStack = []; undoLoadedFor = null;
 }
 function roleForFamilyData(data, user) {
@@ -1151,55 +1177,208 @@ function rememberMembership(familyId, data, user) {
   state.memberships = [...rest, { familyId, label, role }];
   return role;
 }
-async function persistUserPointer(user) {
+// ---------- bounded workspace resolution (v28) ----------
+// v27 probed candidates sequentially with unbounded getDoc calls:
+// one hanging candidate (permission-denied/non-existent doc, a
+// stalled network read) left the app on "Loading workspace…" with
+// no Money forever. Every read/write below is time-boxed, probes
+// run in parallel, and a watchdog guarantees error + retry UI.
+const WORKSPACE_PROBE_TIMEOUT_MS = 3000;
+const WORKSPACE_USER_TIMEOUT_MS = 1500;
+const WORKSPACE_LOADING_TIMEOUT_MS = 5000;
+const WORKSPACE_WRITE_TIMEOUT_MS = 3000;
+let workspaceMembershipsUid = null;
+let lastKnownWorkspacePointer = null; // {uid, familyId}
+
+function withTimeout(promise, ms, label = "operation") {
+  const limit = Number(ms);
+  if (!Number.isFinite(limit) || limit <= 0) {
+    const err = new Error(label + " timed out");
+    err.code = "workspace-timeout";
+    return Promise.reject(err);
+  }
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(label + " timed out");
+      err.code = "workspace-timeout";
+      reject(err);
+    }, limit);
+  });
+  // Promise.race subscribes to the underlying promise, so a late
+  // rejection after the timeout is handled, never unhandled.
+  return Promise.race([Promise.resolve(promise), timeout])
+    .finally(() => clearTimeout(timer));
+}
+function clearWorkspaceWatchdog() {
+  if (workspaceWatchdog) clearTimeout(workspaceWatchdog);
+  workspaceWatchdog = null;
+}
+function failWorkspaceLoading(attempt) {
+  if (attempt !== workspaceResolveAttempt) return;
+  // Invalidate the still-running resolve: a late probe/write must
+  // not adopt a workspace after the user has been shown retry UI.
+  workspaceResolveAttempt++;
+  clearWorkspaceWatchdog();
+  stopSubscriptions();
+  state.familyId = null;
+  state.role = null;
+  state.workspaceLoading = false;
+  state.workspaceUnconfirmed = false;
+  state.workspaceError =
+    "Could not load your workspace. Check connection, then tap Try again.";
+  render();
+  toast(state.workspaceError);
+}
+function armWorkspaceWatchdog(attempt, user, ms) {
+  clearWorkspaceWatchdog();
+  workspaceWatchdog = setTimeout(() => {
+    workspaceWatchdog = null;
+    if (attempt !== workspaceResolveAttempt) return;
+    if (!state.user || state.user.uid !== user.uid) return;
+    if (state.workspaceUnconfirmed &&
+        (state.familyDocLoaded || state.moneyLoaded)) {
+      state.workspaceUnconfirmed = false;
+      state.workspaceLoading = false;
+      return;
+    }
+    if (state.familyId && state.role && !state.workspaceUnconfirmed) {
+      state.workspaceLoading = false;
+      return;
+    }
+    failWorkspaceLoading(attempt);
+  }, ms);
+}
+function failUnconfirmedWorkspace(fid) {
+  if (fid !== state.familyId) return;
+  workspaceResolveAttempt++;
+  clearWorkspaceWatchdog();
+  stopSubscriptions();
+  state.familyId = null;
+  state.role = null;
+  state.workspaceLoading = false;
+  state.workspaceUnconfirmed = false;
+  state.workspaceError =
+    "Could not load your workspace. Check connection, then tap Try again.";
+  render();
+  toast(state.workspaceError);
+}
+async function persistUserPointer(user, options = {}) {
+  const attempt = options.attempt ?? null;
+  if (attempt !== null && attempt !== workspaceResolveAttempt) return;
+  const payload = { familyId: state.familyId,
+    email: user.email || "", username: user.username,
+    updatedAt: Date.now() };
+  // When the users doc itself timed out, update only the pointer
+  // (merge) and preserve whatever memberships are stored server-
+  // side instead of overwriting them with a partial local list.
+  if (options.memberships !== false)
+    payload.memberships = state.memberships;
   try {
-    await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", user.uid),
-      { familyId: state.familyId, memberships: state.memberships,
-        email: user.email || "", username: user.username,
-        updatedAt: Date.now() }, { merge: true });
+    await withTimeout(fb.fsMod.setDoc(
+      fb.fsMod.doc(fb.db, "users", user.uid), payload,
+      { merge: true }), WORKSPACE_WRITE_TIMEOUT_MS, "users doc");
   } catch (e) { console.warn("users doc", e); }
 }
-async function adoptFamily(familyId, data, user) {
+async function adoptFamily(familyId, data, user, options = {}) {
+  const attempt = options.attempt ?? null;
+  if (attempt !== null && attempt !== workspaceResolveAttempt)
+    return false;
   state.familyId = familyId;
   state.workspaceError = null;
+  state.workspaceLoading = false;
+  state.workspaceUnconfirmed = !!options.unconfirmed;
+  state.workspaceConfirmPersistMemberships =
+    options.persistMemberships !== false;
   state.ownerUid = data.ownerUid || null;
   state.members = Array.isArray(data.members) ? data.members : [];
   state.memberProfiles = data.memberProfiles || {};
   state.role = rememberMembership(familyId, data, user);
-  const { doc, updateDoc } = fb.fsMod;
-  // One-time legacy claim: sole member becomes recorded owner.
-  if (!data.ownerUid && state.role === "owner") {
-    try {
-      await updateDoc(doc(fb.db, "families", familyId), {
-        ownerUid: user.uid,
-        ["memberProfiles." + user.uid]: {
-          username: user.username, email: user.email || "",
-          joinedAt: Date.now() } });
-      state.ownerUid = user.uid;
-    } catch (e) { console.warn("owner claim", e); }
+  if (options.role) {
+    state.role = options.role;
+    state.memberships = state.memberships.map((m) =>
+      m.familyId === familyId ? { ...m, role: options.role } : m);
   }
-  await persistUserPointer(user);
+  workspaceMembershipsUid = user.uid;
+  // Legacy claim + pointer persistence run in the BACKGROUND,
+  // time-boxed: a hanging write must never delay subscribeAll()
+  // (that is what loads Money for the owner).
+  void (async () => {
+    const { doc, updateDoc } = fb.fsMod;
+    // One-time legacy claim: sole member becomes recorded owner.
+    if (!data.ownerUid && state.role === "owner") {
+      try {
+        await withTimeout(updateDoc(doc(fb.db, "families", familyId), {
+          ownerUid: user.uid,
+          ["memberProfiles." + user.uid]: {
+            username: user.username, email: user.email || "",
+            joinedAt: Date.now() } }),
+          WORKSPACE_WRITE_TIMEOUT_MS, "owner claim");
+        if (state.familyId === familyId &&
+            (attempt === null || attempt === workspaceResolveAttempt))
+          state.ownerUid = user.uid;
+      } catch (e) { console.warn("owner claim", e); }
+    }
+    if (state.familyId !== familyId) return;
+    if (attempt !== null && attempt !== workspaceResolveAttempt) return;
+    await persistUserPointer(user, { attempt,
+      memberships: options.persistMemberships !== false &&
+        !options.unconfirmed });
+  })();
+  return true;
 }
-// Read a family doc we believe we belong to. Returns data or null.
+// Probe a family doc we believe we belong to. Distinguishes
+// found / missing-or-denied (definitive) / timeout-or-error
+// (unknown — eligible for stored-pointer fallback).
 // NOTE: reading a NON-EXISTENT family doc is permission-denied by
 // rules (read = member only), so callers must not read-before-create
-// for a brand-new workspace — that was the root bug: new editors
-// threw here, fell back to the owner's workspace as non-members,
-// got no live data, and join said "already in this workspace".
-async function readFamilyIfMember(fid, user) {
+// for a brand-new workspace — that was an earlier root bug: new
+// editors threw here, fell back to the owner's workspace as
+// non-members, got no live data, and join said "already in this
+// workspace" without adding them.
+async function probeFamily(fid, user,
+    timeoutMs = WORKSPACE_PROBE_TIMEOUT_MS) {
   try {
-    const snap = await fb.fsMod.getDoc(
-      fb.fsMod.doc(fb.db, "families", fid));
+    const snap = await withTimeout(fb.fsMod.getDoc(
+      fb.fsMod.doc(fb.db, "families", fid)), timeoutMs,
+      "workspace probe");
     if (snap.exists() &&
         (snap.data().members || []).includes(user.uid))
-      return snap.data();
-  } catch (e) { /* not a member / does not exist */ }
-  return null;
+      return { fid, status: "found", data: snap.data() };
+    return { fid, status: "missing" };
+  } catch (e) {
+    const denied = e && (e.code === "permission-denied" ||
+      e.code === "not-found");
+    return { fid, status: e && e.code === "workspace-timeout"
+      ? "timeout" : denied ? "denied" : "error", error: e };
+  }
 }
-async function ensureOwnWorkspace(user) {
+async function readFamilyIfMember(fid, user,
+    timeoutMs = WORKSPACE_PROBE_TIMEOUT_MS) {
+  const probe = await probeFamily(fid, user, timeoutMs);
+  return probe.status === "found" ? probe.data : null;
+}
+async function ensureOwnWorkspace(user, options = {}) {
+  const attempt = options.attempt ?? null;
+  const deadline = options.deadline ?? (Date.now() + 5000);
+  const remaining = () => Math.max(0, deadline - Date.now());
+  const stale = () => attempt !== null &&
+    attempt !== workspaceResolveAttempt;
   const ownId = user.uid;
-  const existing = await readFamilyIfMember(ownId, user);
-  if (existing) { await adoptFamily(ownId, existing, user); return true; }
+  if (!options.knownStatus) {
+    const existing = await probeFamily(ownId, user,
+      Math.min(WORKSPACE_PROBE_TIMEOUT_MS, remaining()));
+    if (stale()) return false;
+    if (existing.status === "found")
+      return adoptFamily(ownId, existing.data, user, options);
+    // Unknown (timeout/network): never setDoc over a workspace
+    // that may already exist — surface retry instead.
+    if (existing.status === "timeout" || existing.status === "error")
+      return false;
+  } else if (options.knownStatus === "timeout" ||
+             options.knownStatus === "error") {
+    return false;
+  }
   const fresh = {
     ownerUid: user.uid, members: [user.uid],
     memberProfiles: { [user.uid]: { username: user.username,
@@ -1212,77 +1391,206 @@ async function ensureOwnWorkspace(user) {
     // Create directly — no read first (see note above). If it
     // already exists this becomes an update and rules reject the
     // extra fields; then it is readable and we adopt it.
-    await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "families", ownId), fresh);
-    await adoptFamily(ownId, fresh, user);
-    toast("Welcome! Your own fresh workspace is ready 🎉");
-    return true;
+    await withTimeout(fb.fsMod.setDoc(
+      fb.fsMod.doc(fb.db, "families", ownId), fresh),
+      Math.max(250, remaining() - 500), "create workspace");
+    if (stale()) return false;
+    const adopted = await adoptFamily(ownId, fresh, user, options);
+    if (adopted) toast("Welcome! Your own fresh workspace is ready 🎉");
+    return adopted;
   } catch (e) {
-    const again = await readFamilyIfMember(ownId, user);
-    if (again) { await adoptFamily(ownId, again, user); return true; }
+    if (stale()) return false;
+    const again = await probeFamily(ownId, user,
+      Math.min(WORKSPACE_PROBE_TIMEOUT_MS, remaining()));
+    if (stale()) return false;
+    if (again.status === "found")
+      return adoptFamily(ownId, again.data, user, options);
     console.error("ensureOwnWorkspace", e);
     return false;
   }
 }
-async function resolveFamily(user) {
-  if (DEMO_MODE) { state.familyId = "demo"; state.role = "owner"; return; }
-  let candidate = null;
-  try {
-    const u = await fb.fsMod.getDoc(fb.fsMod.doc(fb.db, "users", user.uid));
-    if (u.exists()) {
-      candidate = u.data().familyId || null;
-      if (Array.isArray(u.data().memberships))
-        state.memberships = u.data().memberships
-          .filter((m) => m && m.familyId);
-    }
-  } catch (e) { console.warn("users read", e); }
-  const explicit = getExplicitWorkspace(user.uid);
-  const storedOrder = [...new Set([candidate,
-    ...state.memberships.map((m) => m.familyId)].filter(Boolean))];
-  // Probe EVERY workspace we might belong to before choosing.
-  // The old code adopted the stored pointer first, so if that
-  // pointer ever landed on a shared workspace (editor test, a
-  // switch on another phone, join), every reload settled there
-  // as Editor and Money stayed hidden — even though this user
-  // owns DEFAULT_FAMILY_ID. Roles are recomputed from each live
-  // family doc, never trusted from stored memberships.
-  const probeIds = [...new Set([explicit, ...storedOrder,
-    DEFAULT_FAMILY_ID, user.uid].filter(Boolean))];
-  const found = new Map(); // fid -> {data, role}
-  for (const fid of probeIds) {
-    const data = await readFamilyIfMember(fid, user);
-    if (data) {
-      found.set(fid, { data, role: roleForFamilyData(data, user) });
-      rememberMembership(fid, data, user); // correct stale role/label
-    } else if (fid !== DEFAULT_FAMILY_ID && fid !== user.uid) {
-      // Stale membership (removed): forget it.
-      state.memberships = state.memberships
-        .filter((m) => m.familyId !== fid);
-    }
-  }
+function chooseProbedWorkspace(found, ctx) {
   const pick = (fid) => (fid && found.has(fid)) ? fid : null;
   // 1. Explicit switch this session wins.
-  let chosen = pick(explicit);
+  let chosen = pick(ctx.explicit);
   // 2. A workspace this user OWNS that is not just their personal
   //    uid workspace (Aafir's our-family) beats any Editor
   //    pointer — the owner is primary, Money must load. Prefer
   //    the legacy default, then stored order.
   if (!chosen) {
-    const ownedShared = [DEFAULT_FAMILY_ID, ...storedOrder]
+    const ownedShared = [DEFAULT_FAMILY_ID, ...ctx.storedOrder]
       .filter((fid, i, a) => a.indexOf(fid) === i)
-      .find((fid) => fid !== user.uid &&
+      .find((fid) => fid !== ctx.user.uid &&
         found.get(fid)?.role === "owner");
     chosen = pick(ownedShared);
   }
   // 3. Stored pointer (editor-only users stay in the shared
   //    workspace; their personal uid workspace does not steal
   //    them), then any Editor membership, then personal own.
-  if (!chosen) chosen = pick(candidate);
+  if (!chosen) chosen = pick(ctx.candidate);
   if (!chosen)
-    chosen = storedOrder.find((fid) =>
+    chosen = ctx.storedOrder.find((fid) =>
       found.get(fid)?.role === "editor") || null;
-  if (!chosen) chosen = pick(user.uid);
+  if (!chosen) chosen = pick(ctx.user.uid);
   if (!chosen) chosen = [...found.keys()][0] || null;
-  if (chosen) {
+  return chosen;
+}
+// When every relevant probe timed out / errored (unknown, not
+// denied), fall back to the stored pointer / owner claim path
+// instead of hanging: adopt tentatively, subscribe, and let the
+// family snapshot confirm (or the watchdog show retry UI).
+// Requires stored evidence — never blindly adopt our-family.
+function fallbackWorkspaceChoice(ctx) {
+  const memberships = ctx.memberships || [];
+  const byId = new Map(memberships.map((m) => [m.familyId, m]));
+  const eligible = (fid) => !!fid && ctx.unknown.has(fid);
+  const ordered = [];
+  const push = (fid, role) => {
+    if (eligible(fid) && !ordered.some((x) => x.familyId === fid))
+      ordered.push({ familyId: fid, role });
+  };
+  const roleFor = (fid) => byId.get(fid)?.role ||
+    (fid === DEFAULT_FAMILY_ID || fid === ctx.user.uid
+      ? "owner" : "editor");
+  if (ctx.explicit) push(ctx.explicit, roleFor(ctx.explicit));
+  // Owner claim path: stored pointer / membership says this user
+  // owns our-family, but its probe never answered.
+  if (ctx.candidate === DEFAULT_FAMILY_ID ||
+      byId.get(DEFAULT_FAMILY_ID)?.role === "owner")
+    push(DEFAULT_FAMILY_ID, "owner");
+  if (ctx.candidate) push(ctx.candidate, roleFor(ctx.candidate));
+  for (const m of memberships)
+    if (m.role === "owner" && m.familyId !== ctx.user.uid)
+      push(m.familyId, "owner");
+  for (const m of memberships)
+    if (m.role === "editor") push(m.familyId, "editor");
+  if (byId.get(ctx.user.uid)?.role === "owner")
+    push(ctx.user.uid, "owner");
+  const choice = ordered[0] || null;
+  if (!choice) return null;
+  const profile = { username: ctx.user.username,
+    email: ctx.user.email || "", joinedAt: Date.now() };
+  choice.data = choice.role === "owner"
+    ? { // Legacy our-family: ownerUid null + sole member triggers
+        // the claim write in adoptFamily once it can land.
+        ownerUid: choice.familyId === DEFAULT_FAMILY_ID
+          ? null : ctx.user.uid,
+        members: [ctx.user.uid],
+        memberProfiles: { [ctx.user.uid]: profile } }
+    : { ownerUid: "__unknown_owner__", members: [ctx.user.uid],
+        memberProfiles: { [ctx.user.uid]: profile } };
+  return choice;
+}
+async function resolveFamily(user, options = {}) {
+  if (DEMO_MODE) {
+    state.familyId = "demo"; state.role = "owner";
+    state.workspaceLoading = false;
+    return true;
+  }
+  const probeTimeoutMs = options.probeTimeoutMs ??
+    WORKSPACE_PROBE_TIMEOUT_MS;
+  const userTimeoutMs = options.userTimeoutMs ??
+    WORKSPACE_USER_TIMEOUT_MS;
+  const loadingTimeoutMs = options.loadingTimeoutMs ??
+    WORKSPACE_LOADING_TIMEOUT_MS;
+  const attempt = ++workspaceResolveAttempt;
+  const deadline = Date.now() + loadingTimeoutMs;
+  const stale = () => attempt !== workspaceResolveAttempt;
+  state.workspaceLoading = true;
+  state.workspaceError = null;
+  state.workspaceUnconfirmed = false;
+  if (workspaceMembershipsUid !== user.uid) state.memberships = [];
+  render();
+  armWorkspaceWatchdog(attempt, user, loadingTimeoutMs);
+
+  const explicit = getExplicitWorkspace(user.uid);
+  let candidate = lastKnownWorkspacePointer?.uid === user.uid
+    ? lastKnownWorkspacePointer.familyId : null;
+  let usersKnown = false;
+
+  // Start the always-relevant probes immediately, in parallel
+  // with the users-doc read — a hanging candidate can no longer
+  // block the owner doc (or vice versa).
+  const probePromises = new Map();
+  const startProbe = (fid, timeoutMs = probeTimeoutMs) => {
+    if (fid && !probePromises.has(fid))
+      probePromises.set(fid, probeFamily(fid, user, timeoutMs));
+  };
+  startProbe(explicit);
+  startProbe(DEFAULT_FAMILY_ID);
+  startProbe(user.uid);
+  startProbe(candidate);
+  for (const m of state.memberships) startProbe(m.familyId);
+
+  try {
+    const u = await withTimeout(fb.fsMod.getDoc(
+      fb.fsMod.doc(fb.db, "users", user.uid)), userTimeoutMs,
+      "users doc");
+    if (stale()) return false;
+    usersKnown = true;
+    if (u.exists()) {
+      candidate = u.data().familyId || null;
+      state.memberships = Array.isArray(u.data().memberships)
+        ? u.data().memberships.filter((m) => m && m.familyId) : [];
+    } else {
+      candidate = null;
+      state.memberships = [];
+    }
+    workspaceMembershipsUid = user.uid;
+    lastKnownWorkspacePointer = { uid: user.uid, familyId: candidate };
+  } catch (e) {
+    if (stale()) return false;
+    // Keep last-known pointer/memberships for fallback; the
+    // parallel family probes may still resolve the owner.
+    console.warn("users read", e);
+  }
+  const storedOrder = [...new Set([candidate,
+    ...state.memberships.map((m) => m.familyId)].filter(Boolean))];
+  // Additional candidates get the same per-probe budget, capped
+  // by the overall loading deadline.
+  const extraTimeout = Math.min(probeTimeoutMs,
+    Math.max(250, deadline - Date.now() - 250));
+  startProbe(candidate, extraTimeout);
+  for (const fid of storedOrder) startProbe(fid, extraTimeout);
+
+  const settled = await Promise.allSettled(
+    [...probePromises.values()]);
+  if (stale()) return false;
+  const found = new Map();   // fid -> {data, role}
+  const unknown = new Set(); // timeout/error: fallback-eligible
+  const statuses = new Map();
+  for (const result of settled) {
+    if (result.status !== "fulfilled" || !result.value) continue;
+    const probe = result.value;
+    statuses.set(probe.fid, probe.status);
+    if (probe.status === "found") {
+      found.set(probe.fid, { data: probe.data,
+        role: roleForFamilyData(probe.data, user) });
+      rememberMembership(probe.fid, probe.data, user);
+    } else if (probe.status === "timeout" ||
+               probe.status === "error") {
+      unknown.add(probe.fid);
+    } else if (probe.fid !== DEFAULT_FAMILY_ID &&
+               probe.fid !== user.uid) {
+      // Definitively missing/denied: stale membership, forget it.
+      state.memberships = state.memberships
+        .filter((m) => m.familyId !== probe.fid);
+    }
+  }
+  workspaceMembershipsUid = user.uid;
+
+  const chosen = chooseProbedWorkspace(found,
+    { explicit, candidate, storedOrder, user });
+  const fallback = fallbackWorkspaceChoice(
+    { explicit, candidate, memberships: state.memberships,
+      user, unknown });
+  // Owner-first even when the owner doc itself timed out: a
+  // found Editor workspace must not strand the owner without
+  // Money if stored evidence says they own a workspace whose
+  // probe never answered. Explicit session choice still wins.
+  const preferOwnerFallback = !explicit && fallback &&
+    fallback.role === "owner" && chosen !== fallback.familyId;
+  if (chosen && !preferOwnerFallback) {
     const cand = candidate && found.get(candidate);
     if (!explicit && cand && cand.role === "editor" &&
         chosen !== candidate &&
@@ -1291,15 +1599,46 @@ async function resolveFamily(user) {
         "Back in My workspace (Owner) — Money is here. " +
         "You were pointed at a shared Editor workspace.";
     }
-    await adoptFamily(chosen, found.get(chosen).data, user);
-    return;
+    const adopted = await adoptFamily(chosen,
+      found.get(chosen).data, user,
+      { attempt, persistMemberships: usersKnown });
+    if (adopted && !stale()) clearWorkspaceWatchdog();
+    return adopted;
   }
-  if (await ensureOwnWorkspace(user)) return;
-  // Never pretend to be in someone else's workspace.
+
+  if (fallback) {
+    const adopted = await adoptFamily(fallback.familyId,
+      fallback.data, user,
+      { attempt, role: fallback.role, unconfirmed: true,
+        persistMemberships: usersKnown });
+    if (adopted && !stale())
+      // Snapshot must confirm within one loading window, else
+      // error + retry — never an infinite loading state.
+      armWorkspaceWatchdog(attempt, user, loadingTimeoutMs);
+    return adopted;
+  }
+
+  // Brand-new user (own doc definitively absent/denied): create
+  // their workspace, still inside the loading deadline.
+  const ownStatus = statuses.get(user.uid);
+  if (ownStatus === "missing" || ownStatus === "denied") {
+    const created = await ensureOwnWorkspace(user,
+      { attempt, deadline, knownStatus: ownStatus,
+        persistMemberships: usersKnown });
+    if (stale()) return false;
+    if (created) { clearWorkspaceWatchdog(); return true; }
+  }
+
+  if (stale()) return false;
+  clearWorkspaceWatchdog();
   state.familyId = null; state.role = null;
+  state.workspaceLoading = false;
+  state.workspaceUnconfirmed = false;
   state.workspaceError =
-    "Could not set up your workspace. Check connection, then tap Refresh.";
+    "Could not load your workspace. Check connection, then tap Try again.";
+  render();
   toast(state.workspaceError);
+  return false;
 }
 async function enterApp(user) {
   state.user = user;
@@ -1585,6 +1924,8 @@ async function handleLogin(event) {
 
 async function handleLogout() {
   lastRenderSig = null;
+  workspaceResolveAttempt++;
+  clearWorkspaceWatchdog();
   stopSubscriptions();
   if (state.user) setExplicitWorkspace(state.user.uid, null);
   state.workspaceNotice = null;
@@ -1603,6 +1944,8 @@ async function handleLogout() {
   state.role = null; state.ownerUid = null; state.members = [];
   state.memberProfiles = {}; state.showShare = false;
   state.memberships = []; state.workspaceError = null;
+  state.workspaceLoading = false; state.workspaceUnconfirmed = false;
+  workspaceMembershipsUid = null; lastKnownWorkspacePointer = null;
   state.familyDocLoaded = false;
   state.productsLoaded = false; state.seedVersion = 0;
   seedMergeAttempted = false;
@@ -8108,10 +8451,21 @@ async function boot() {
     if (!rb) return;
     rb.disabled = true;
     try {
-      if (!state.familyId && state.user && !DEMO_MODE)
+      if (state.user && !DEMO_MODE &&
+          (!state.familyId || !state.role || state.workspaceError)) {
+        // Error-card Try again: re-resolve from a clean slate
+        // (bounded probes + watchdog, never infinite loading).
+        stopSubscriptions();
+        state.familyId = null; state.role = null;
+        state.workspaceError = null;
+        state.workspaceUnconfirmed = false;
+        state.workspaceLoading = true;
+        render();
         await resolveFamily(state.user);
+      }
       subscribeAll(); render();
-      toast("Live updates reconnected ✓");
+      if (state.familyId && state.role && !state.workspaceError)
+        toast("Live updates reconnected ✓");
     } catch (err) { console.error(err); toast("Reconnect failed — check connection."); }
   });
   const shareBtn = $("#share-button");
