@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v23";
+const APP_VERSION = "v24";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -127,6 +127,7 @@ const state = {
   splitwiseRolloverMonth: null, // last month Splitwise rollover ran
   newItemDraft: null,      // Money ＋ New item draft (auto-saves)
   templateApplyWhich: null, // "single" | "family" in template popup
+  monthPicker: null,       // "food" | "money" month popover open
   saveStatus: ""           // Saving… / ✓ Saved indicator text
 };
 let inlineEditing = false; // an in-place editor is open; hold re-renders
@@ -977,26 +978,27 @@ function sharedWorkspaceBannerHtml() {
 // Live-sharing indicator: workspace + role + last server snapshot.
 function liveBadgeHtml() {
   if (!state.role) return `<div class="live-badge" role="status">
-    <span class="live-dot"></span> Loading workspace… · ${APP_VERSION}</div>`;
-  if (DEMO_MODE) return `<div class="live-badge">🧪 Demo mode — this phone only · ${APP_VERSION}</div>`;
+    <span class="live-dot"></span><span class="live-text">Loading…</span>
+    <span class="app-version">${APP_VERSION}</span></div>`;
+  if (DEMO_MODE) return `<div class="live-badge"><span class="live-text">🧪 Demo · this phone only</span>
+    <span class="app-version">${APP_VERSION}</span></div>`;
   const t = state.lastSyncAt
     ? new Date(state.lastSyncAt).toLocaleTimeString(undefined,
-        { hour: "numeric", minute: "2-digit", second: "2-digit" })
+        { hour: "numeric", minute: "2-digit" })
     : "";
   const pending = Object.values(state.sync).some((x) => x.pending);
   const who = state.members.length > 1
     ? ` · ${state.members.length} people` : "";
   const ownerName = ownerDisplayName();
-  return `<div class="live-badge" role="status">
+  const role = isOwner() ? "🏠 Owner (you)"
+    : "✏️ Editor" + (ownerName ? " · 👑 " + esc(ownerName) : "");
+  return `<div class="live-badge" role="status"
+      title="${esc(workspaceLabel())}${t ? " · updated " + esc(t) : ""}">
     <span class="live-dot ${navigator.onLine ? "" : "off"}"></span>
-    ${pending ? "Syncing…" : "Live"} · ${
-    isOwner() ? "🏠 My workspace" : "👥 " + esc(workspaceLabel())}${who} · ${
-    isOwner() ? "👑 Owner (you)"
-      : "✏️ Editor (you)" + (ownerName
-          ? " · 👑 Owner: " + esc(ownerName) : "")}${
-    t ? ` · updated ${esc(t)}` : ""}
-    <button type="button" class="btn btn-small btn-ghost"
-      data-refresh-sync title="Reconnect live updates">↻ Refresh</button>
+    <span class="live-text">${pending ? "Syncing…" : "Live"} · ${role}${who}</span>
+    <button type="button" class="live-refresh"
+      data-refresh-sync title="Reconnect live updates"
+      aria-label="Refresh live updates">↻</button>
     <span class="app-version">${APP_VERSION}</span></div>`;
 }
 
@@ -2277,6 +2279,44 @@ function availableMoneyMonths() {
   });
 }
 
+// ---------- Colorful month picker (v24) ----------
+// Custom gradient pill + popover (no native Windows-98 select).
+// Past = slate blue, current = green/teal, forecast = violet/amber.
+function monthKind(ym) {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return "past";
+  if (ym === currentMonthKey()) return "current";
+  return ym > currentMonthKey() ? "forecast" : "past";
+}
+const MONTH_KIND_TAG = { past: "🗂️ Past", current: "📍 Now",
+  forecast: "🔮 Forecast" };
+function monthPickerHtml(kind, months, selected, labelFn) {
+  const open = state.monthPicker === kind;
+  const selKind = monthKind(selected);
+  const pop = open ? `<div class="month-popover" role="listbox"
+      aria-label="Choose month">
+    <div class="month-popover-legend">
+      <span class="mk past">● Past</span>
+      <span class="mk current">● This month</span>
+      <span class="mk forecast">● Forecast</span></div>
+    <div class="month-popover-grid">${months.map((k) => {
+      const mk = monthKind(k);
+      return `<button type="button" role="option"
+        aria-selected="${k === selected}"
+        class="month-option ${mk} ${k === selected ? "selected" : ""}"
+        data-month-pick="${kind}|${esc(k)}">
+        <span class="month-option-name">${esc(labelFn(k))}</span>
+        <span class="month-option-tag">${MONTH_KIND_TAG[mk]}</span>
+        ${k === selected ? '<span class="month-option-check">✓</span>' : ""}
+      </button>`; }).join("")}</div></div>` : "";
+  return `<div class="month-picker-wrap">
+    <button type="button" class="month-pill ${selKind}"
+      data-month-picker="${kind}" aria-haspopup="listbox"
+      aria-expanded="${open}">
+      <span class="month-pill-name">${esc(labelFn(selected))}</span>
+      <span class="month-pill-tag">${MONTH_KIND_TAG[selKind]}</span>
+      <span class="month-pill-caret">▾</span></button>${pop}</div>`;
+}
+
 // Groceries + dine out for a month. These auto-count ONCE as
 // Daily Living → Food/Living Expense in Money (never also as
 // manual transactions), so nothing is double counted.
@@ -2323,17 +2363,14 @@ function foodPoolMirrorEntry(ym) {
 }
 function foodMonthSelectorHtml() {
   const ym = selectedFoodMonth(), cur = currentMonthKey();
-  const opts = availableFoodMonths().map((k) =>
-    `<option value="${k}" ${k === ym ? "selected" : ""}>${
-      esc(monthLabel(k))}${k === cur ? " (this month)" : ""}</option>`).join("");
   return `<div class="food-month-bar">
-    <button type="button" class="btn btn-small btn-ghost"
+    <button type="button" class="month-arrow"
       data-food-month="-1" aria-label="Previous month">‹</button>
-    <select id="food-month-select" aria-label="Month">${opts}</select>
-    <button type="button" class="btn btn-small btn-ghost"
+    ${monthPickerHtml("food", availableFoodMonths(), ym, monthLabel)}
+    <button type="button" class="month-arrow"
       data-food-month="1" aria-label="Next month">›</button>
-    ${ym !== cur ? `<button type="button" class="btn btn-small"
-      data-food-month="0">This month</button>` : ""}
+    ${ym !== cur ? `<button type="button" class="month-today"
+      data-food-month="0">📍 This month</button>` : ""}
   </div>`;
 }
 // Last-6-months grocery vs dine-out summary strip; tap a month
@@ -5371,7 +5408,7 @@ const groupInMoneyTab = (groupKey) => {
   const t = moneyCatTab();
   return !t.groups || t.groups.includes(groupKey);
 };
-function moneyCatTabsHtml(ym, s) {
+function moneyCatTabsHtml(ym, s, part = "both") {
   const t = moneyCatTab();
   let summary = "";
   if (t.groups) {
@@ -5400,12 +5437,100 @@ function moneyCatTabsHtml(ym, s) {
       <span class="amount">Budget ${mny(budget)} · Actual ${mny(actual)} ·
         Bal ${mnySigned(bal)}</span></div>`;
   }
-  return `<div class="cat-tabs money-cat-tabs" role="tablist"
+  const tabs = `<div class="cat-tabs money-cat-tabs" role="tablist"
       aria-label="Money categories">${MONEY_CAT_TABS.map((tab) => `
     <button type="button" role="tab"
       class="cat-tab ${t.key === tab.key ? "selected" : ""}"
       data-money-cat="${esc(tab.key)}">${esc(tab.label)}</button>`).join("")}
-    </div>${summary}`;
+    </div>`;
+  if (part === "tabs") return tabs;
+  if (part === "summary") return summary;
+  return tabs + summary;
+}
+// Search results directly below the frozen Money search bar:
+// type a name and the matching item appears here, editable in
+// place (tap Budget/Actual — auto-saves, undoable). The table
+// below is filtered by the same search.
+function moneySearchResultsHtml(ym, s) {
+  const q = (state.moneySearch || "").trim().toLowerCase();
+  if (!q) return "";
+  const comp = s.comp || {};
+  const rows = [];
+  const seenRows = new Set();
+  const pushRow = (name, groupLabel, budget, actual, editAttrs) => {
+    const bal = budget - actual;
+    const cell = (field, value) => editAttrs
+      ? `<span class="bva-amt" data-${editAttrs(field)}
+           title="Tap to edit — auto-saves">${mny(value)}</span>`
+      : mny(value);
+    rows.push(`<div class="bva-row search-result-row">
+      <span class="bva-name">${esc(name)}
+        <small class="money-area">${esc(groupLabel)}</small></span>
+      <span class="bva-cell">${cell("budget", budget)}</span>
+      <span class="bva-cell">${cell("actual", actual)}</span>
+      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
+    </div>`);
+  };
+  const plan = s.plan;
+  if (plan?.lines?.some((l) => l.row)) {
+    for (const l of plan.lines) {
+      if (l.isHeader || l.group === "sheet-header" || l.row >= 143)
+        continue;
+      if (!groupInMoneyTab(l.group)) continue;
+      if (!String(l.sub).toLowerCase().includes(q) &&
+          !String(l.groupName || "").toLowerCase().includes(q)) continue;
+      if (l.custom && !l.row) {
+        const key = customLineKey(l);
+        pushRow(l.sub, l.groupName || l.group,
+          Number(l.budget) || 0, Number(l.actual) || 0,
+          (f) => `custom-amt="${esc(ym)}|${esc(key)}|${f}"`);
+      } else if (l.row && !seenRows.has(l.row)) {
+        seenRows.add(l.row);
+        const v = comp[l.row] || { budget: 0, actual: 0 };
+        pushRow(l.sub, l.groupName || l.group, v.budget, v.actual,
+          l.isSubtotal ? null
+            : (f) => `plan-row="${esc(ym)}|${l.row}|${f}"`);
+      }
+    }
+  } else {
+    for (const g of allMoneyGroups()) {
+      if (!groupInMoneyTab(g.key)) continue;
+      for (const sub of g.subs) {
+        if (!sub.toLowerCase().includes(q)) continue;
+        const r = SUB_ROW[sub] ||
+          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
+        if (!r || seenRows.has(r)) continue;
+        seenRows.add(r);
+        const v = comp[r] || { budget: 0, actual: 0 };
+        pushRow(sub, g.name, v.budget, v.actual,
+          (f) => `plan-row="${esc(ym)}|${r}|${f}"`);
+      }
+    }
+    for (const l of (plan?.lines || [])) {
+      if (!l.custom || l.row || !groupInMoneyTab(l.group)) continue;
+      if (!String(l.sub).toLowerCase().includes(q)) continue;
+      const key = customLineKey(l);
+      pushRow(l.sub, moneyGroupByKey(l.group)?.name || l.group,
+        Number(l.budget) || 0, Number(l.actual) || 0,
+        (f) => `custom-amt="${esc(ym)}|${esc(key)}|${f}"`);
+    }
+  }
+  const shown = rows.slice(0, 15);
+  return `<div class="money-search-results" role="region"
+      aria-label="Search results">
+    <div class="search-results-head">🔎 ${rows.length} item${
+      rows.length === 1 ? "" : "s"} matching “${
+      esc(state.moneySearch.trim())}” — tap an amount to update</div>
+    ${rows.length ? `<div class="bva-row bva-head search-head">
+        <span class="bva-name">Item</span><span class="bva-cell">Budget</span>
+        <span class="bva-cell">Actual</span><span class="bva-cell">Bal</span>
+      </div>${shown.join("")}${
+        rows.length > shown.length
+          ? `<div class="search-more">+ ${rows.length - shown.length} more below in the table</div>`
+          : ""}`
+      : `<div class="search-more">No item matches — try another name,
+          or ＋ New item.</div>`}
+  </div>`;
 }
 function budgetVsActualHtml(ym, s) {
   const plan = s.plan;
@@ -6649,12 +6774,10 @@ function moneyView() {
   return `
     <div class="money-sticky">
       <div class="money-month-nav">
-        <button type="button" class="btn btn-small" data-money-month="-1"
+        <button type="button" class="month-arrow" data-money-month="-1"
           aria-label="Previous month">‹</button>
-        <select id="money-month-select" aria-label="Month">${monthsList.map((k) =>
-          `<option value="${esc(k)}" ${k === ym ? "selected" : ""}>${
-            esc(planLabel(k))}</option>`).join("")}</select>
-        <button type="button" class="btn btn-small" data-money-month="1"
+        ${monthPickerHtml("money", monthsList, ym, planLabel)}
+        <button type="button" class="month-arrow" data-money-month="1"
           aria-label="Next month">›</button>
         <span class="money-kind">${kindLabel}</span>
         ${isCurrent ? "" : `<button type="button" class="btn btn-small btn-ghost"
@@ -6768,10 +6891,22 @@ function moneyView() {
     ${typeSections ? `<div class="section-label">Entries — ${esc(planLabel(ym))}</div>
       ${typeSections}` : ""}
     <div class="section-label">Budget vs Actual — ${esc(planLabel(ym))}</div>
-    ${moneyCatTabsHtml(ym, s)}
-    <label class="field money-search">🔎
-      <input id="money-search" autocomplete="off" value="${esc(state.moneySearch)}"
-        placeholder="Search in ${esc(moneyCatTab().label)} — petrol, Selma, rent…"></label>
+    <div class="money-freeze"${livingToggle
+      ? ' style="--freeze-top:calc(var(--topbar-h) + 95px)"' : ""}>
+      ${moneyCatTabsHtml(ym, s, "tabs")}
+      <div class="money-searchbar">
+        <span class="money-search-icon" aria-hidden="true">🔎</span>
+        <input id="money-search" autocomplete="off"
+          value="${esc(state.moneySearch)}"
+          placeholder="Search item — petrol, Selma, rent…"
+          aria-label="Search Money items">
+        ${state.moneySearch ? `<button type="button"
+          class="money-search-clear" data-clear-money-search
+          aria-label="Clear search">✕</button>` : ""}
+      </div>
+      ${moneySearchResultsHtml(ym, s)}
+    </div>
+    ${moneyCatTabsHtml(ym, s, "summary")}
     ${budgetVsActualHtml(ym, s)}`;
 }
 
@@ -6971,12 +7106,6 @@ function bindMoney() {
     }
     render();
   });
-  const monthSel = $("#money-month-select");
-  if (monthSel) monthSel.onchange = () => {
-    state.moneyMonth = monthSel.value === currentMonthKey()
-      ? null : monthSel.value;
-    render();
-  };
   const importInput = $("#budget-import-file");
   if (importInput) importInput.onchange = async () => {
     const file = importInput.files && importInput.files[0];
@@ -7064,6 +7193,10 @@ function bindMoney() {
     try { sessionStorage.setItem("fgMoneyCatTab", state.moneyCatTab); }
     catch (e) {}
     render();
+  });
+  $$("[data-clear-money-search]").forEach((b) => b.onclick = () => {
+    state.moneySearch = ""; render();
+    $("#money-search")?.focus();
   });
   const searchEl = $("#money-search");
   if (searchEl) searchEl.addEventListener("input", () => {
@@ -7389,6 +7522,29 @@ function bindGlobalTaps() {
   document.addEventListener("click", async (e) => {
     if (!state.user) return;
     if (e.target.closest(".inline-editor")) return;
+    const monthPick = e.target.closest("[data-month-pick]");
+    if (monthPick) {
+      const [kind, target] = monthPick.dataset.monthPick.split("|");
+      state.monthPicker = null;
+      if (kind === "money")
+        state.moneyMonth = target === currentMonthKey() ? null : target;
+      else
+        state.foodMonth = target === currentMonthKey() ? null : target;
+      render();
+      return;
+    }
+    const monthToggle = e.target.closest("[data-month-picker]");
+    if (monthToggle) {
+      const kind = monthToggle.dataset.monthPicker;
+      state.monthPicker = state.monthPicker === kind ? null : kind;
+      render();
+      return;
+    }
+    if (state.monthPicker && !e.target.closest(".month-picker-wrap") &&
+        e.target.closest("button, a, input, select, [data-section]")) {
+      state.monthPicker = null;
+      render();
+    }
     const preset = e.target.closest(
       "[data-add-preset],[data-preset-inc],[data-preset-dec]");
     if (preset && !e.target.closest("[data-inline]")) {
@@ -7488,14 +7644,10 @@ function bindGlobalTaps() {
     if (e.target.matches?.("[data-amount-input]"))
       setTimeout(() => e.target.select?.(), 0);
   });
-  document.addEventListener("change", (e) => {
-    if (e.target.id === "food-month-select") {
-      const target = e.target.value;
-      state.foodMonth = target === currentMonthKey() ? null : target;
-      render();
-    }
-  });
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.monthPicker) {
+      state.monthPicker = null; render(); return;
+    }
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey &&
         ["z", "y"].includes(String(e.key).toLowerCase())) {

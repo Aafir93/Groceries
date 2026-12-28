@@ -645,3 +645,19 @@ Money remains owner-only.
   animations (reduced-motion respected), dark-mode friendly,
   accessible contrast, red negatives preserved. Presentation
   only — functions, equations and tap delegation unchanged.
+
+## v24 — Compact top, frozen Money search, colorful month picker
+
+- Top information is small: slim header, slim Groceries/Dine Out/Money
+  switcher, one tiny Live line (role · people · version · ↻).
+- Money category tabs + a small search bar are frozen (sticky) and
+  always visible while scrolling the table. Type an item name and the
+  matching item appears directly below the search as an editable row
+  (tap Budget/Actual — auto-saves, undoable); ✕ clears. The table
+  below filters by the same search.
+- Month selector redesigned: colorful gradient pill (past = blue,
+  this month = green/teal, forecast = violet/amber) with round ‹ ›
+  buttons; tapping opens a modern month popover (same in Groceries,
+  Dine Out and Money) — no native dropdown.
+- Overall neater/cleaner spacing and softer shadows; all functions,
+  equations, live sharing, red negatives and dark mode unchanged.
