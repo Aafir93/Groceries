@@ -31,7 +31,12 @@ const state = {
   editingProductId: null,
   productSearch: "",
   productCategory: "all",
-  addPrefill: null
+  addPrefill: null,
+  budget: null,            // monthly budget (number) or null = not set
+  addSearch: "",
+  addCategory: "all",
+  showNewProduct: false,
+  newProductName: ""
 };
 
 // ---------- small helpers ----------
@@ -69,6 +74,33 @@ function confirmDialog(message, okLabel = "Yes, do it") {
   });
 }
 
+// Ask for an amount (budget / shopping total). Resolves to the typed
+// string, or null if cancelled. Empty string means "not entered".
+function amountDialog({ title, message, value = "", okLabel = "Save",
+                        hint = "" }) {
+  return new Promise((resolve) => {
+    const dlg = $("#amount-dialog");
+    if (!dlg || typeof dlg.showModal !== "function") {
+      const v = window.prompt(title + "\n" + message, value);
+      resolve(v === null ? null : v.trim());
+      return;
+    }
+    $("#amount-title").textContent = title;
+    $("#amount-message").textContent = message;
+    $("#amount-hint").textContent = hint;
+    $("#amount-ok").textContent = okLabel;
+    const input = $("#amount-input");
+    input.value = value;
+    const done = (v) => { dlg.close(); resolve(v); };
+    $("#amount-ok").onclick = () => done(input.value.trim());
+    $("#amount-cancel").onclick = () => done(null);
+    dlg.oncancel = () => resolve(null);
+    dlg.showModal();
+    input.focus();
+    input.select();
+  });
+}
+
 // ---------- online / offline indicator ----------
 function renderNet() {
   const online = navigator.onLine;
@@ -92,11 +124,12 @@ const demoStore = {
       const raw = localStorage.getItem(this.key);
       if (raw) return JSON.parse(raw);
     } catch (e) { /* fall through */ }
-    return { products: [], items: [], history: [] };
+    return { products: [], items: [], history: [], budget: null };
   },
   save() {
     localStorage.setItem(this.key, JSON.stringify({
-      products: state.products, items: state.items, history: state.history
+      products: state.products, items: state.items, history: state.history,
+      budget: state.budget
     }));
   }
 };
@@ -132,6 +165,7 @@ const colRef = (name) =>
   fb.fsMod.collection(fb.db, "families", FAMILY_ID, name);
 const docRef = (name, id) =>
   fb.fsMod.doc(fb.db, "families", FAMILY_ID, name, id);
+const familyDocRef = () => fb.fsMod.doc(fb.db, "families", FAMILY_ID);
 
 function subscribeAll() {
   if (DEMO_MODE) {
@@ -139,6 +173,7 @@ function subscribeAll() {
     state.products = data.products || [];
     state.items = data.items || [];
     state.history = data.history || [];
+    state.budget = data.budget ?? null;
     render();
     return;
   }
@@ -153,6 +188,22 @@ function subscribeAll() {
       toast("Could not load " + name + " — check family membership & rules.");
     }));
   };
+  // Monthly budget lives on the family document (shared by everyone).
+  // If a budget could not be saved to Firestore yet (old rules), a
+  // pending copy on this phone wins until it syncs.
+  unsubscribers.push(onSnapshot(familyDocRef(), (snap) => {
+    const data = snap.exists() ? snap.data() : {};
+    const pending = localStorage.getItem("fgBudgetPending");
+    if (pending !== null) {
+      state.budget = Number(pending) || null;
+    } else if (data.monthlyBudget != null) {
+      state.budget = Number(data.monthlyBudget) || null;
+    } else {
+      const local = localStorage.getItem("fgBudgetLocal");
+      state.budget = local !== null ? (Number(local) || null) : null;
+    }
+    render();
+  }, (err) => console.error("family doc", err)));
   watch("products", "products", byName);
   watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
@@ -260,6 +311,7 @@ async function handleLogout() {
   stopSubscriptions();
   state.user = null;
   state.products = []; state.items = []; state.history = [];
+  state.budget = null;
   if (DEMO_MODE) {
     localStorage.removeItem("familyGroceriesDemoUser");
     showLogin();
@@ -267,6 +319,92 @@ async function handleLogout() {
     await fb.authMod.signOut(fb.auth); // listener shows login
   }
   toast("Logged out");
+}
+
+// ============================================================
+//  Monthly budget
+// ============================================================
+function monthSpent() {
+  const now = new Date();
+  return state.history
+    .filter((t) => {
+      const d = new Date(t.date);
+      return d.getFullYear() === now.getFullYear() &&
+             d.getMonth() === now.getMonth();
+    })
+    .reduce((sum, t) => sum + (Number(t.total) || 0), 0);
+}
+
+async function saveBudget(value) {
+  // value: number > 0, or null to clear.
+  state.budget = value;
+  localStorage.setItem("fgBudgetLocal", value === null ? "" : String(value));
+  render();
+  if (DEMO_MODE) { demoStore.save(); return; }
+  try {
+    await fb.fsMod.updateDoc(familyDocRef(),
+      { monthlyBudget: value === null ? 0 : value });
+    localStorage.removeItem("fgBudgetPending");
+    toast(value === null ? "Budget cleared" : "Monthly budget saved");
+  } catch (err) {
+    // Most likely the published Firestore rules predate budget support.
+    // Keep it on this phone so it still works; it syncs once the
+    // updated firestore.rules are published and the budget is re-saved.
+    console.error(err);
+    localStorage.setItem("fgBudgetPending",
+      value === null ? "" : String(value));
+    toast("Budget saved on this phone only — publish the updated " +
+          "Firestore rules to share it with the family.");
+  }
+  render();
+}
+
+async function editBudget() {
+  const entered = await amountDialog({
+    title: "Monthly budget",
+    message: "How much do you want to spend on groceries each month?",
+    value: state.budget ? String(state.budget) : "",
+    okLabel: "Save budget",
+    hint: "Leave empty (or 0) to remove the budget."
+  });
+  if (entered === null) return;
+  const n = Number(entered);
+  if (entered !== "" && (!Number.isFinite(n) || n < 0)) {
+    toast("Please enter a valid amount");
+    return;
+  }
+  await saveBudget(!entered || n === 0 ? null : Math.round(n * 100) / 100);
+}
+
+function budgetCardHtml() {
+  const spent = monthSpent();
+  if (!state.budget) {
+    return `<div class="card budget-card">
+      <div class="budget-head"><span>💰 Monthly budget</span>
+        <button type="button" class="btn btn-small" data-edit-budget>
+          Set budget</button></div>
+      <p class="hint" style="margin:4px 0 0">Spent this month:
+        <strong>${money(spent)}</strong>. Set a budget to see how much
+        is remaining.</p></div>`;
+  }
+  const remaining = state.budget - spent;
+  const pct = Math.min(100, Math.round(spent / state.budget * 100));
+  const over = remaining < 0;
+  return `<div class="card budget-card">
+    <div class="budget-head"><span>💰 Monthly budget</span>
+      <button type="button" class="btn btn-small btn-ghost" data-edit-budget>
+        Edit</button></div>
+    <div class="budget-remaining ${over ? "over" : ""}">
+      ${over ? money(-remaining) + " over budget"
+             : money(remaining) + " remaining"}</div>
+    <div class="progress-wrap"><div class="progress-bar ${over ? "over" : ""}"
+      style="width:${pct}%"></div></div>
+    <p class="hint" style="margin:6px 0 0">Spent <strong>${money(spent)}</strong>
+      of ${money(state.budget)} this month (${pct}%).</p></div>`;
+}
+
+function bindBudget() {
+  $$("[data-edit-budget]").forEach((b) => b.onclick = editBudget);
 }
 
 // ============================================================
@@ -304,31 +442,129 @@ function findProductByName(name) {
 }
 
 // ---------- Add tab ----------
-function addView() {
-  const editing = state.items.find((i) => i.id === state.editingItemId);
-  const pre = editing || state.addPrefill || {};
-  const frequent = [...state.products]
-    .sort((a, b) => (b.boughtCount || 0) - (a.boughtCount || 0))
-    .slice(0, 10);
+// Browse/search all preset products and tap to add them with their
+// preset details. Searching for something that is not a product yet
+// offers to create it (name prefilled) and add it in one go.
+function onListItem(product) {
+  return state.items.find((i) => !i.checked &&
+    (i.productId === product.id ||
+     i.name.toLowerCase() === product.name.toLowerCase()));
+}
+
+function addResultsHtml() {
+  const q = state.addSearch.trim().toLowerCase();
+  const visible = state.products.filter((prod) =>
+    (state.addCategory === "all" || prod.category === state.addCategory) &&
+    (!q || prod.name.toLowerCase().includes(q)));
+
+  let html = "";
+  if (!state.products.length) {
+    html += `<div class="card empty"><span class="big">🥦</span>
+      No products yet. Products are your saved presets — import the
+      starter set, or add your own below.<br><br>
+      <button type="button" class="btn btn-primary" id="add-seed-import">
+        Import starter products (${(window.SEED_PRODUCTS || []).length})</button>
+      </div>`;
+  } else if (!visible.length) {
+    html += `<div class="card empty"><span class="big">🔍</span>
+      No product matches “${esc(state.addSearch.trim())}”.</div>`;
+  } else {
+    const groups = new Map();
+    for (const prod of visible) {
+      const key = prod.category || "other";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(prod);
+    }
+    const ordered = [...CATEGORIES.filter((c) => groups.has(c)),
+                     ...[...groups.keys()].filter((c) => !CATEGORIES.includes(c))];
+    for (const cat of ordered) {
+      html += `<div class="group-title">${CATEGORY_EMOJI[cat] || "🛒"} ${esc(cap(cat))}</div>`;
+      for (const prod of groups.get(cat).sort(byName)) {
+        const onList = onListItem(prod);
+        html += `
+        <div class="row">
+          <button type="button" class="row-tap" data-add-preset="${esc(prod.id)}"
+                  aria-label="Add ${esc(prod.name)} to list">
+            <span class="emoji">${esc(prod.emoji || "🛒")}</span>
+            <span class="main">
+              <span class="name">${esc(prod.name)}</span>
+              <span class="meta">per ${esc(prod.unit || "pcs")}
+                ${Number(prod.price) > 0 ? " · " + money(prod.price) : ""}
+                ${prod.shop ? " · " + esc(prod.shop) : ""}
+                ${onList ? ` · <strong>on list × ${esc(onList.quantity)}</strong>` : ""}
+              </span>
+            </span>
+          </button>
+          ${onList ? `
+          <div class="stepper">
+            <button type="button" data-preset-dec="${esc(prod.id)}" aria-label="Less">−</button>
+            <span class="qty">${esc(onList.quantity)}</span>
+            <button type="button" data-preset-inc="${esc(prod.id)}" aria-label="More">+</button>
+          </div>` : `
+          <button type="button" class="icon-btn add-btn" data-add-preset="${esc(prod.id)}"
+                  aria-label="Add ${esc(prod.name)} to list">➕</button>`}
+        </div>`;
+      }
+    }
+  }
+
+  // Searched for something that is not a product yet? Offer to add it.
+  const term = state.addSearch.trim();
+  if (term && !findProductByName(term)) {
+    html += `<div class="card new-product-offer">
+      <p style="margin:0 0 10px">“<strong>${esc(term)}</strong>” is not in
+        your products yet. Add it as a new product?</p>
+      <button type="button" class="btn btn-primary btn-block" style="margin:0"
+        data-add-new="${esc(term)}">➕ Add “${esc(term)}” as new product</button>
+    </div>`;
+  }
+  return html;
+}
+
+function newProductFormHtml() {
   return `
-    <h2>${editing ? "Edit item" : "Add to list"}</h2>
+    <form id="new-product-form" class="card form-grid">
+      <div class="section-label" style="margin:0">New product</div>
+      <label class="field">Name
+        <input id="new-name" required placeholder="e.g. Coconut milk"
+               value="${esc(state.newProductName)}" autocomplete="off">
+      </label>
+      <div class="form-row-3">
+        <label class="field">Quantity
+          <input id="new-qty" type="number" min="0" step="any" value="1">
+        </label>
+        <label class="field">Unit
+          <select id="new-unit">${optionsHtml(UNITS, "pcs", (u) => u)}</select>
+        </label>
+        <label class="field">Emoji
+          <input id="new-emoji" maxlength="4" placeholder="🛒">
+        </label>
+      </div>
+      <div class="form-row">
+        <label class="field">Category
+          <select id="new-category">${optionsHtml(CATEGORIES, "other")}</select>
+        </label>
+        <label class="field">Price each (optional)
+          <input id="new-price" type="number" min="0" step="any" placeholder="0.00">
+        </label>
+      </div>
+      <button class="btn btn-primary btn-block" type="submit">
+        Save product &amp; add to list</button>
+      <button class="btn btn-ghost btn-block" type="button" id="new-cancel">
+        Cancel</button>
+      <p class="hint">It is saved to Products, so next time it is one tap
+        away. Price is optional — leave it empty if you don't know it.</p>
+    </form>`;
+}
+
+function editItemFormHtml(editing) {
+  const pre = editing;
+  return `
     <form id="add-form" class="card form-grid">
       <label class="field">Product
-        <input id="add-name" list="product-names" required
-               placeholder="Search products or type a new one"
-               value="${esc(pre.name || "")}" autocomplete="off">
-        <datalist id="product-names">
-          ${state.products.map((p) => `<option value="${esc(p.name)}">`).join("")}
-        </datalist>
+        <input id="add-name" required value="${esc(pre.name || "")}"
+               autocomplete="off">
       </label>
-      ${frequent.length && !editing ? `
-        <div>
-          <div class="section-label" style="margin-top:0">Quick add</div>
-          <div class="chips">
-            ${frequent.map((p) => `<button type="button" class="chip"
-              data-quick="${esc(p.id)}">${esc(p.emoji || "🛒")} ${esc(p.name)}</button>`).join("")}
-          </div>
-        </div>` : ""}
       <div class="form-row-3">
         <label class="field">Quantity
           <input id="add-qty" type="number" min="0" step="any" required
@@ -347,11 +583,8 @@ function addView() {
           <select id="add-category">${optionsHtml(CATEGORIES, pre.category || "other")}</select>
         </label>
         <label class="field">Shop
-          <input id="add-shop" list="shop-names" placeholder="Any shop"
+          <input id="add-shop" placeholder="Any shop"
                  value="${esc(pre.shop || "")}" autocomplete="off">
-          <datalist id="shop-names">
-            ${shops().map((s) => `<option value="${esc(s)}">`).join("")}
-          </datalist>
         </label>
       </div>
       <div class="form-row">
@@ -364,77 +597,188 @@ function addView() {
                  value="${esc(pre.note || "")}">
         </label>
       </div>
-      <button class="btn btn-primary btn-block" type="submit">
-        ${editing ? "Save changes" : "Add to list"}
-      </button>
-      ${editing ? `<button class="btn btn-ghost btn-block" type="button"
-        id="add-cancel">Cancel editing</button>` : ""}
-      <p class="hint">New products are saved to the Products catalogue
-        automatically, so next time they are one tap away.</p>
+      <button class="btn btn-primary btn-block" type="submit">Save changes</button>
+      <button class="btn btn-ghost btn-block" type="button" id="add-cancel">
+        Cancel editing</button>
     </form>`;
 }
 
-function bindAdd() {
-  const nameInput = $("#add-name");
-  const fillFromProduct = () => {
-    const p = findProductByName(nameInput.value);
-    if (!p) return;
-    $("#add-unit").value = p.unit || "pcs";
-    $("#add-category").value = p.category || "other";
-    $("#add-emoji").value = p.emoji || "";
-    if (p.shop) $("#add-shop").value = p.shop;
-    if (p.price != null && p.price !== "") $("#add-price").value = p.price;
-  };
-  nameInput.addEventListener("change", fillFromProduct);
+function addView() {
+  const editing = state.items.find((i) => i.id === state.editingItemId);
+  if (editing) return `<h2>Edit item</h2>` + editItemFormHtml(editing);
+  return `
+    <h2>Add to list</h2>
+    <div class="card form-grid">
+      <label class="field">Search products
+        <input id="add-search" placeholder="Search, or type a new item…"
+               value="${esc(state.addSearch)}" autocomplete="off">
+      </label>
+      <div class="chips" id="add-cats">
+        ${["all", ...CATEGORIES].map((c) => `
+          <button type="button" class="chip ${state.addCategory === c ? "selected" : ""}"
+            data-add-cat="${esc(c)}">${c === "all" ? "All" : esc(cap(c))}</button>`).join("")}
+      </div>
+      <p class="hint" style="margin:0">Tap a product to add it with its
+        preset details. Tap again (or use +) for more.</p>
+    </div>
+    ${state.showNewProduct ? newProductFormHtml() : ""}
+    <div id="add-results">${addResultsHtml()}</div>
+    ${state.showNewProduct ? "" : `
+    <button type="button" class="btn btn-ghost btn-block" id="add-new-btn">
+      ➕ New product not in the list</button>`}`;
+}
 
-  $$("[data-quick]").forEach((chip) => chip.addEventListener("click", async () => {
-    const p = state.products.find((x) => x.id === chip.dataset.quick);
-    if (!p) return;
-    await addItem({
-      productId: p.id, name: p.name, emoji: p.emoji || "🛒",
-      category: p.category || "other", quantity: 1, unit: p.unit || "pcs",
-      shop: p.shop || "", price: p.price ?? "", note: ""
-    });
-    toast(p.name + " added");
-  }));
-
-  const cancel = $("#add-cancel");
-  if (cancel) cancel.addEventListener("click", () => {
-    state.editingItemId = null; state.tab = "list"; render();
+// Tap-to-add using the preset; if already on the list, quantity goes up.
+async function addPreset(product, delta = 1) {
+  const existing = onListItem(product);
+  if (existing) {
+    const qty = Math.round(((Number(existing.quantity) || 0) + delta) * 100) / 100;
+    if (qty <= 0) {
+      await deleteDocById("items", existing.id);
+      toast(product.name + " removed from list");
+    } else {
+      await updateDocById("items", existing.id, { quantity: qty });
+      toast(product.name + " × " + qty + " on list");
+    }
+    return;
+  }
+  if (delta < 0) return;
+  await addItem({
+    productId: product.id, name: product.name,
+    emoji: product.emoji || "🛒", category: product.category || "other",
+    quantity: 1, unit: product.unit || "pcs", shop: product.shop || "",
+    price: product.price ?? "", note: ""
   });
+  toast(product.name + " added to list");
+}
 
-  $("#add-form").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const data = {
-      name: nameInput.value.trim(),
-      quantity: Math.max(0, Number($("#add-qty").value) || 1),
-      unit: $("#add-unit").value,
-      emoji: $("#add-emoji").value.trim() ||
-        CATEGORY_EMOJI[$("#add-category").value] || "🛒",
-      category: $("#add-category").value,
-      shop: $("#add-shop").value.trim(),
-      price: $("#add-price").value === "" ? "" : Number($("#add-price").value),
-      note: $("#add-note").value.trim()
-    };
-    if (!data.name) return;
-    try {
-      if (state.editingItemId) {
+function bindAddResults() {
+  const refresh = () => {
+    const box = $("#add-results");
+    if (box) { box.innerHTML = addResultsHtml(); bindAddResults(); }
+  };
+  $$("[data-add-preset]").forEach((b) => b.onclick = async () => {
+    const prod = state.products.find((x) => x.id === b.dataset.addPreset);
+    if (!prod) return;
+    try { await addPreset(prod, 1); refresh(); }
+    catch (err) { console.error(err); toast("Could not add — try again."); }
+  });
+  $$("[data-preset-inc]").forEach((b) => b.onclick = async () => {
+    const prod = state.products.find((x) => x.id === b.dataset.presetInc);
+    if (prod) { await addPreset(prod, 1); refresh(); }
+  });
+  $$("[data-preset-dec]").forEach((b) => b.onclick = async () => {
+    const prod = state.products.find((x) => x.id === b.dataset.presetDec);
+    if (prod) { await addPreset(prod, -1); refresh(); }
+  });
+  $$("[data-add-new]").forEach((b) => b.onclick = () => {
+    state.newProductName = b.dataset.addNew;
+    state.showNewProduct = true;
+    render();
+    const name = $("#new-name");
+    if (name) { name.focus(); name.scrollIntoView({ behavior: "smooth", block: "center" }); }
+  });
+  const seed = $("#add-seed-import");
+  if (seed) seed.onclick = async () => { await importSeed(); refresh(); };
+}
+
+function bindAdd() {
+  const editing = state.items.find((i) => i.id === state.editingItemId);
+  if (editing) {
+    $("#add-cancel").addEventListener("click", () => {
+      state.editingItemId = null; state.tab = "list"; render();
+    });
+    $("#add-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = {
+        name: $("#add-name").value.trim(),
+        quantity: Math.max(0, Number($("#add-qty").value) || 1),
+        unit: $("#add-unit").value,
+        emoji: $("#add-emoji").value.trim() ||
+          CATEGORY_EMOJI[$("#add-category").value] || "🛒",
+        category: $("#add-category").value,
+        shop: $("#add-shop").value.trim(),
+        price: $("#add-price").value === "" ? "" : Number($("#add-price").value),
+        note: $("#add-note").value.trim()
+      };
+      if (!data.name) return;
+      try {
         await updateDocById("items", state.editingItemId, data);
         state.editingItemId = null;
         toast("Item updated");
         state.tab = "list";
-      } else {
-        await addItem(data);
-        toast(data.name + " added to list");
-        state.addPrefill = null;
-        state.tab = "list";
+        render();
+      } catch (err) {
+        console.error(err);
+        toast("Could not save — are you a family member in Firestore?");
       }
-      render();
-    } catch (err) {
-      console.error(err);
-      toast("Could not save — are you a family member in Firestore?");
-    }
+    });
+    return;
+  }
+
+  const search = $("#add-search");
+  search.addEventListener("input", () => {
+    state.addSearch = search.value;
+    // Refresh only the results so the search box keeps focus/keyboard.
+    const box = $("#add-results");
+    if (box) { box.innerHTML = addResultsHtml(); bindAddResults(); }
   });
+  $$("[data-add-cat]").forEach((chip) => chip.onclick = () => {
+    state.addCategory = chip.dataset.addCat;
+    $$("[data-add-cat]").forEach((c) =>
+      c.classList.toggle("selected", c === chip));
+    const box = $("#add-results");
+    if (box) { box.innerHTML = addResultsHtml(); bindAddResults(); }
+  });
+
+  const newBtn = $("#add-new-btn");
+  if (newBtn) newBtn.onclick = () => {
+    state.newProductName = state.addSearch.trim();
+    state.showNewProduct = true;
+    render();
+    const name = $("#new-name");
+    if (name) name.focus();
+  };
+
+  const newForm = $("#new-product-form");
+  if (newForm) {
+    $("#new-cancel").onclick = () => { state.showNewProduct = false; render(); };
+    newForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const name = $("#new-name").value.trim();
+      if (!name) return;
+      const category = $("#new-category").value;
+      const data = {
+        name,
+        emoji: $("#new-emoji").value.trim() || CATEGORY_EMOJI[category] || "🛒",
+        category,
+        unit: $("#new-unit").value,
+        shop: "",
+        price: $("#new-price").value === "" ? "" : Number($("#new-price").value),
+        quantity: Math.max(0, Number($("#new-qty").value) || 1)
+      };
+      try {
+        // addItem saves it to the Products catalogue (or reuses the
+        // existing preset) and puts it on the list.
+        const existing = findProductByName(name);
+        if (existing && onListItem(existing)) {
+          await addPreset(existing, data.quantity);
+        } else {
+          await addItem({ ...data, note: "" });
+          toast(name + " saved to Products and added to list");
+        }
+        state.showNewProduct = false;
+        state.newProductName = "";
+        state.addSearch = "";
+        render();
+      } catch (err) {
+        console.error(err);
+        toast("Could not save — are you a family member in Firestore?");
+      }
+    });
+  }
+
+  bindAddResults();
 }
 
 async function addItem(data) {
@@ -461,7 +805,7 @@ async function addItem(data) {
 // ---------- List tab ----------
 function listView() {
   if (!state.items.length) {
-    return `<h2>Shopping list</h2>
+    return `<h2>Shopping list</h2>` + budgetCardHtml() + `
       <div class="card empty"><span class="big">🧺</span>
         Your list is empty.<br>Add something from the Add tab.</div>`;
   }
@@ -474,7 +818,7 @@ function listView() {
   const total = state.items.reduce((sum, i) => sum + itemTotal(i), 0);
   const priced = state.items.some((i) => Number(i.price) > 0);
 
-  let html = `<h2>Shopping list</h2>`;
+  let html = `<h2>Shopping list</h2>` + budgetCardHtml();
   for (const [shop, items] of [...groups.entries()].sort()) {
     html += `<div class="group-title">🏪 ${esc(shop)}</div>`;
     for (const i of items) {
@@ -514,6 +858,7 @@ function listView() {
 }
 
 function bindList() {
+  bindBudget();
   const step = async (id, delta) => {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
@@ -545,24 +890,40 @@ function bindList() {
 // ---------- Shop tab ----------
 function shopView() {
   if (!state.items.length) {
-    return `<h2>Shop</h2>
+    return `<h2>Shop</h2>` + budgetCardHtml() + `
       <div class="card empty"><span class="big">🛒</span>
         Nothing to buy yet.<br>Add items first, then check them off here.</div>`;
   }
   const done = state.items.filter((i) => i.checked);
   const pct = Math.round(done.length / state.items.length * 100);
   const basket = done.reduce((sum, i) => sum + itemTotal(i), 0);
-  const sorted = [...state.items].sort((a, b) =>
-    Number(a.checked) - Number(b.checked) ||
-    String(a.shop || "").localeCompare(String(b.shop || "")) || byName(a, b));
 
-  return `<h2>Shop</h2>
+  // Group under category headings, in a sensible shop order.
+  const groups = new Map();
+  for (const item of state.items) {
+    const key = (item.category || "other").toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  const orderedCats = [...CATEGORIES.filter((c) => groups.has(c)),
+                       ...[...groups.keys()].filter((c) => !CATEGORIES.includes(c))];
+
+  let html = `<h2>Shop</h2>` + budgetCardHtml() + `
     <div class="card">
       <p class="progress-text">${done.length} of ${state.items.length} in the basket (${pct}%)</p>
       <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%"></div></div>
-      ${basket > 0 ? `<p class="hint">Basket total so far: <strong>${money(basket)}</strong></p>` : ""}
-    </div>
-    ${sorted.map((i) => `
+      ${basket > 0 ? `<p class="hint">Priced items in basket: <strong>${money(basket)}</strong>
+        (prices are optional — you'll confirm the real total at the end)</p>` : ""}
+    </div>`;
+
+  for (const cat of orderedCats) {
+    const items = groups.get(cat).sort((a, b) =>
+      Number(a.checked) - Number(b.checked) || byName(a, b));
+    const catDone = items.filter((i) => i.checked).length;
+    html += `<div class="group-title">${CATEGORY_EMOJI[cat] || "🛒"} ${esc(cap(cat))}
+      <span class="group-count">${catDone}/${items.length}</span></div>`;
+    for (const i of items) {
+      html += `
       <div class="row shop-row ${i.checked ? "done" : ""}" data-toggle="${esc(i.id)}"
            role="button" tabindex="0" aria-pressed="${i.checked}">
         <div class="check">${i.checked ? "✓" : ""}</div>
@@ -570,20 +931,28 @@ function shopView() {
         <div class="main">
           <div class="name">${esc(i.name)}</div>
           <div class="meta">${esc(i.quantity)} ${esc(i.unit || "")}
+            ${Number(i.price) > 0
+              ? ` · ${money(i.price)} each = ${money(itemTotal(i))}` : ""}
             ${i.shop ? " · " + esc(i.shop) : ""}
-            ${i.note ? " · " + esc(i.note) : ""}
-            ${Number(i.price) > 0 ? " · " + money(itemTotal(i)) : ""}</div>
+            ${i.note ? " · " + esc(i.note) : ""}</div>
         </div>
-      </div>`).join("")}
+      </div>`;
+    }
+  }
+
+  html += `
     <button id="finish-shopping" class="btn btn-primary btn-block" type="button"
       ${done.length ? "" : "disabled"}>
       Finish shopping (${done.length} item${done.length === 1 ? "" : "s"})
     </button>
-    <p class="hint">Tap a row to check it off. Finishing moves checked
-      items to History; unchecked items stay on the list.</p>`;
+    <p class="hint">Tap a row to check it off. Finishing asks for the total
+      you paid, then moves checked items to History; unchecked items stay
+      on the list.</p>`;
+  return html;
 }
 
 function bindShop() {
+  bindBudget();
   const toggle = async (id) => {
     const item = state.items.find((i) => i.id === id);
     if (item) await updateDocById("items", id, { checked: !item.checked });
@@ -603,13 +972,39 @@ function bindShop() {
 async function finishShopping() {
   const done = state.items.filter((i) => i.checked);
   if (!done.length) return;
-  if (!await confirmDialog(
-    `Finish shopping? ${done.length} checked item(s) will move to History.`,
-    "Finish")) return;
+
+  // Prices per item are optional. Before completing, ask what was
+  // actually paid in total — prefilled with the sum of priced items,
+  // editable, and skippable (empty = use the priced sum).
+  const pricedSum = Math.round(
+    done.reduce((sum, i) => sum + itemTotal(i), 0) * 100) / 100;
+  const entered = await amountDialog({
+    title: "Finish shopping",
+    message: `${done.length} checked item(s) will move to History. ` +
+      "What was the total you paid?",
+    value: pricedSum > 0 ? String(pricedSum) : "",
+    okLabel: "Complete shopping",
+    hint: pricedSum > 0
+      ? `Prefilled from item prices (${money(pricedSum)}). Change it to ` +
+        "the bill total, or clear it to use the priced sum."
+      : "Optional — leave empty if you don't want to record a total. " +
+        "It counts towards your monthly budget."
+  });
+  if (entered === null) return; // cancelled — nothing changes
+  let total = pricedSum;
+  if (entered !== "") {
+    const n = Number(entered);
+    if (!Number.isFinite(n) || n < 0) {
+      toast("Please enter a valid total");
+      return;
+    }
+    total = Math.round(n * 100) / 100;
+  }
 
   const trip = {
     date: Date.now(),
-    total: Math.round(done.reduce((s, i) => s + itemTotal(i), 0) * 100) / 100,
+    total,
+    itemsTotal: pricedSum,
     boughtBy: state.user ? state.user.username : "",
     items: done.map((i) => ({
       productId: i.productId || "", name: i.name, emoji: i.emoji || "🛒",
@@ -619,6 +1014,8 @@ async function finishShopping() {
     }))
   };
 
+  const remainingAfter = state.budget
+    ? state.budget - monthSpent() - total : null;
   try {
     if (DEMO_MODE) {
       state.history.unshift({ id: uid(), ...trip });
@@ -638,7 +1035,14 @@ async function finishShopping() {
       }
       await batch.commit();
     }
-    toast("Shopping saved to History 🎉");
+    if (state.budget) {
+      const remaining = remainingAfter;
+      toast(remaining >= 0
+        ? `Saved 🎉 ${money(remaining)} budget remaining this month`
+        : `Saved 🎉 ${money(-remaining)} over budget this month`);
+    } else {
+      toast("Shopping saved to History 🎉");
+    }
     state.tab = "history";
     render();
   } catch (err) {
@@ -670,6 +1074,10 @@ function productsView() {
   }
 
   return `<h2>Products</h2>
+    <p class="hint" style="margin:0 2px 12px">Products are your saved
+      presets — name, category, unit and usual price. In the Add tab you
+      tap a product and it goes on the list with these details, so you
+      never type the same item twice. Prices are always optional.</p>
     <form id="product-form" class="card form-grid">
       <div class="section-label" style="margin:0">
         ${editing ? "Edit product" : "New product"}</div>
@@ -839,23 +1247,12 @@ async function importSeed() {
 // ---------- History tab ----------
 function historyView() {
   if (!state.history.length) {
-    return `<h2>History</h2>
+    return `<h2>History</h2>` + budgetCardHtml() + `
       <div class="card empty"><span class="big">🧾</span>
         No shopping trips yet.<br>
         Finish a trip in the Shop tab and it will appear here.</div>`;
   }
-  const now = new Date();
-  const monthTotal = state.history
-    .filter((t) => {
-      const d = new Date(t.date);
-      return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
-    })
-    .reduce((s, t) => s + (Number(t.total) || 0), 0);
-
-  return `<h2>History</h2>
-    ${monthTotal > 0 ? `<div class="total-bar">
-      <span>Spent this month</span>
-      <span class="amount">${money(monthTotal)}</span></div><br>` : ""}
+  return `<h2>History</h2>` + budgetCardHtml() + `
     ${state.history.map((trip) => {
       const d = new Date(trip.date);
       const label = d.toLocaleDateString(undefined,
@@ -886,6 +1283,7 @@ function historyView() {
 }
 
 function bindHistory() {
+  bindBudget();
   $$("[data-buy-again]").forEach((b) => b.onclick = async () => {
     const trip = state.history.find((t) => t.id === b.dataset.buyAgain);
     if (!trip) return;

@@ -235,3 +235,33 @@ input:focus, select:focus, textarea:focus {
 @media (min-width: 640px) {
   .view { padding-left: 20px; padding-right: 20px; }
 }
+
+/* ---------- Budget card ---------- */
+.budget-card { border: 1.5px solid var(--sage-200); }
+.budget-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-weight: 800; color: var(--green-900);
+}
+.budget-remaining {
+  font-size: 1.45rem; font-weight: 800; color: var(--green-700);
+  margin: 8px 0;
+}
+.budget-remaining.over { color: var(--danger); }
+.progress-bar.over { background: var(--danger); }
+
+/* ---------- Add tab preset rows ---------- */
+.row-tap {
+  display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0;
+  border: 0; background: none; padding: 0; cursor: pointer;
+  text-align: left; color: inherit;
+}
+.row-tap .main { display: grid; }
+.row-tap .meta { display: block; }
+.add-btn { background: var(--green-600); color: #fff; flex: none; }
+.new-product-offer { border: 1.5px dashed var(--green-500); }
+.group-count { color: var(--muted); font-size: .85rem; font-weight: 600; }
+
+/* ---------- Amount dialog ---------- */
+.amount-title { margin: 0 0 8px; color: var(--green-900); }
+#amount-dialog p { margin: 0 0 14px; }
+#amount-dialog .hint { margin: 8px 0 0; }

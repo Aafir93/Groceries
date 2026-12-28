@@ -99,6 +99,21 @@
     </div>
   </dialog>
 
+  <!-- Amount dialog: monthly budget / total paid when finishing shopping -->
+  <dialog id="amount-dialog" class="confirm-dialog">
+    <h3 id="amount-title" class="amount-title"></h3>
+    <p id="amount-message"></p>
+    <label class="field">Amount
+      <input id="amount-input" type="number" min="0" step="any"
+             inputmode="decimal" placeholder="0.00">
+    </label>
+    <p id="amount-hint" class="hint"></p>
+    <div class="confirm-actions" style="margin-top:16px">
+      <button id="amount-cancel" class="btn btn-ghost" type="button">Cancel</button>
+      <button id="amount-ok" class="btn btn-primary" type="button">Save</button>
+    </div>
+  </dialog>
+
   <script src="config.js"></script>
   <script src="seed.js"></script>
   <script type="module" src="app.js"></script>

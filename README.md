@@ -180,14 +180,28 @@ store — changes sync when the phone is back online.
 
 ## Everyday use
 
-- **Add** — search an existing product or type a new one; set quantity,
-  unit, category, shop, price, note. New products join the catalogue.
+- **Add** — browse/search all preset products (grouped by category)
+  and tap one to add it with its preset details; tap again or use +/−
+  to change quantity. Searching for something that isn't a product yet
+  offers to add it as a new product (name prefilled; category, unit and
+  price optional) and put it on the list.
 - **List** — the shared list, grouped by shop, with quantity steppers
   and an estimated total.
-- **Shop** — big tap-to-check rows while you're in the store.
-  **Finish shopping** moves checked items to History.
-- **Products** — your reusable catalogue, by category, with search.
+- **Shop** — big tap-to-check rows grouped under category headings.
+  Prices are shown when set but are always optional.
+  **Finish shopping** first asks for the total you actually paid
+  (prefilled from item prices, editable, or leave empty to use the
+  priced sum), then moves checked items to History.
+- **Products** — your saved presets (name, category, unit, usual price),
+  so adding to the list is one tap. Manage/search/import them here.
 - **History** — past trips, monthly spend, and **Buy again**.
+- **Monthly budget** — set/edit it from the budget card on the List,
+  Shop or History tab. It is shared with the whole family (stored as
+  `monthlyBudget` on the family document) and shows spent vs remaining
+  for the current month. Note: sharing the budget needs the current
+  `firestore.rules` published in Firebase (Firestore → Rules →
+  Publish); until then a budget is kept on that phone only and the app
+  says so.
 
 ## Making changes later
 
