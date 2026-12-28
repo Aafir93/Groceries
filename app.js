@@ -11,7 +11,11 @@ const DEFAULT_FAMILY_ID = CONFIG.familyId || "our-family";
 // The signed-in user's workspace. Aafir's existing data lives in
 // DEFAULT_FAMILY_ID; a brand-new user gets their own family doc
 // (id = their uid), and an invited editor points at the inviter's.
-const activeFamilyId = () => state.familyId || DEFAULT_FAMILY_ID;
+// NEVER fall back to DEFAULT_FAMILY_ID: a new editor who failed
+// workspace setup used to land in the owner's workspace as a
+// non-member "editor" — no live data, import permission-denied,
+// and join said "already in this workspace" without adding them.
+const activeFamilyId = () => state.familyId;
 const DEMO_MODE =
   !FB.apiKey || String(FB.apiKey).includes("YOUR_") ||
   !FB.projectId || String(FB.projectId).includes("YOUR_");
@@ -108,6 +112,9 @@ const state = {
   productsLoaded: false,   // products snapshot has arrived
   seedVersion: 0,          // catalogue seed version already merged
   sync: {},                // collection -> {at, fromCache, pending}
+  memberships: [],         // [{familyId,label,role}] known workspaces
+  workspaceError: null,    // set when workspace setup truly fails
+  subscribedFamilyId: null,
   lastSyncAt: 0,
   showForecastList: false  // End Balance: strip vs full list
 };
@@ -115,6 +122,7 @@ let inlineEditing = false; // an in-place editor is open; hold re-renders
 let renderPending = false;
 let forecastScrollLeft = 0; // preserved across live re-renders
 let moneyUnsub = null;      // owner-only Money listener (dynamic)
+let moneyFamilyId = null;
 
 // ---------- small helpers ----------
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -247,8 +255,8 @@ async function initFirebase() {
   return fb;
 }
 
-const colRef = (name) =>
-  fb.fsMod.collection(fb.db, "families", activeFamilyId(), name);
+const colRef = (name, fid = activeFamilyId()) =>
+  fb.fsMod.collection(fb.db, "families", fid, name);
 const docRef = (name, id) =>
   fb.fsMod.doc(fb.db, "families", activeFamilyId(), name, id);
 const familyDocRef = () => fb.fsMod.doc(fb.db, "families", activeFamilyId());
@@ -286,7 +294,11 @@ function subscribeAll() {
     render();
     return;
   }
+  if (!state.familyId) return; // no workspace resolved yet
   stopSubscriptions(); // never stack duplicate listeners
+  const fid = state.familyId;
+  state.subscribedFamilyId = fid;
+  const stale = () => fid !== state.familyId;
   const { onSnapshot, query, orderBy } = fb.fsMod;
   const stampSync = (name, snap) => {
     state.sync[name] = { at: Date.now(),
@@ -295,8 +307,9 @@ function subscribeAll() {
     if (!snap.metadata?.fromCache) state.lastSyncAt = Date.now();
   };
   const watch = (name, key, sortFn) => {
-    unsubscribers.push(onSnapshot(colRef(name),
+    unsubscribers.push(onSnapshot(colRef(name, fid),
       { includeMetadataChanges: true }, (snap) => {
+      if (stale()) return;
       stampSync(name, snap);
       state[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       if (sortFn) state[key].sort(sortFn);
@@ -313,8 +326,10 @@ function subscribeAll() {
   // Monthly budget lives on the family document (shared by everyone).
   // If a budget could not be saved to Firestore yet (old rules), a
   // pending copy on this phone wins until it syncs.
-  unsubscribers.push(onSnapshot(familyDocRef(),
+  unsubscribers.push(onSnapshot(
+    fb.fsMod.doc(fb.db, "families", fid),
     { includeMetadataChanges: true }, (snap) => {
+    if (stale()) return;
     stampSync("family", snap);
     const data = snap.exists() ? snap.data() : {};
     state.ownerUid = data.ownerUid || null;
@@ -360,8 +375,9 @@ function subscribeAll() {
   // Products carry a hidden seed-version marker doc (not a real
   // product) so catalogue auto-merge runs once per seed version
   // for the whole family without needing a family-doc field.
-  unsubscribers.push(onSnapshot(colRef("products"),
+  unsubscribers.push(onSnapshot(colRef("products", fid),
     { includeMetadataChanges: true }, (snap) => {
+    if (stale()) return;
     stampSync("products", snap);
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const marker = docs.find((d) => d.id === SEED_MARKER_ID);
@@ -394,10 +410,14 @@ function ensureMoneySubscription() {
     if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
     return;
   }
-  if (moneyUnsub) return;
+  if (moneyUnsub && moneyFamilyId === state.familyId) return;
+  if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
+  const fid = state.familyId;
+  moneyFamilyId = fid;
   const { onSnapshot } = fb.fsMod;
-  moneyUnsub = onSnapshot(colRef("money"),
+  moneyUnsub = onSnapshot(colRef("money", fid),
     { includeMetadataChanges: true }, (snap) => {
+    if (fid !== state.familyId) return;
     state.sync.money = { at: Date.now(),
       fromCache: !!snap.metadata?.fromCache,
       pending: !!snap.metadata?.hasPendingWrites };
@@ -436,6 +456,18 @@ function stopSubscriptions() {
   unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   unsubscribers = [];
   if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
+  moneyFamilyId = null;
+  state.subscribedFamilyId = null;
+}
+function workspaceLabel() {
+  const m = (state.memberships || []).find(
+    (x) => x.familyId === state.familyId);
+  if (m && m.label) return m.label;
+  const ownerProf = state.memberProfiles[state.ownerUid] || {};
+  const ownerName = ownerProf.username ||
+    (ownerProf.email || "").split("@")[0];
+  if (isOwner()) return "My workspace";
+  return ownerName ? ownerName + "'s workspace" : "Shared workspace";
 }
 // Live-sharing indicator: workspace + role + last server snapshot.
 function liveBadgeHtml() {
@@ -446,11 +478,14 @@ function liveBadgeHtml() {
     : "";
   const pending = Object.values(state.sync).some((x) => x.pending);
   const who = state.members.length > 1
-    ? `Shared with ${state.members.length - 1} other person(s) · ` : "";
+    ? ` · ${state.members.length} people` : "";
   return `<div class="live-badge" role="status">
     <span class="live-dot ${navigator.onLine ? "" : "off"}"></span>
-    ${pending ? "Syncing…" : "Live"} · ${who}${isOwner() ? "👑 Owner" : "✏️ Editor"}${
-    t ? ` · updated ${esc(t)}` : ""}</div>`;
+    ${pending ? "Syncing…" : "Live"} · ${esc(workspaceLabel())}${who} · ${
+    isOwner() ? "👑 Owner" : "✏️ Editor"}${
+    t ? ` · updated ${esc(t)}` : ""}
+    <button type="button" class="btn btn-small btn-ghost"
+      data-refresh-sync title="Reconnect live updates">↻ Refresh</button></div>`;
 }
 
 // Generic create/update/remove that works in both modes.
@@ -527,15 +562,37 @@ function resetWorkspaceData() {
   state.seedVersion = 0; seedMergeAttempted = false;
   state.inviteCode = "";
 }
+function rememberMembership(familyId, data, user) {
+  const ownerUid = data.ownerUid || null;
+  const role = ownerUid === user.uid ||
+    (!ownerUid && (data.members || []).length === 1 &&
+     data.members[0] === user.uid) ? "owner" : "editor";
+  const ownerProf = (data.memberProfiles || {})[ownerUid] || {};
+  const ownerName = ownerProf.username ||
+    (ownerProf.email || "").split("@")[0];
+  const label = role === "owner" ? "My workspace"
+    : (ownerName ? ownerName + "'s workspace" : "Shared workspace");
+  const rest = (state.memberships || [])
+    .filter((m) => m.familyId !== familyId);
+  state.memberships = [...rest, { familyId, label, role }];
+  return role;
+}
+async function persistUserPointer(user) {
+  try {
+    await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", user.uid),
+      { familyId: state.familyId, memberships: state.memberships,
+        email: user.email || "", username: user.username,
+        updatedAt: Date.now() }, { merge: true });
+  } catch (e) { console.warn("users doc", e); }
+}
 async function adoptFamily(familyId, data, user) {
   state.familyId = familyId;
+  state.workspaceError = null;
   state.ownerUid = data.ownerUid || null;
   state.members = Array.isArray(data.members) ? data.members : [];
   state.memberProfiles = data.memberProfiles || {};
-  state.role = state.ownerUid === user.uid ||
-    (!state.ownerUid && state.members.length === 1 &&
-     state.members[0] === user.uid) ? "owner" : "editor";
-  const { doc, getDoc, setDoc, updateDoc } = fb.fsMod;
+  state.role = rememberMembership(familyId, data, user);
+  const { doc, updateDoc } = fb.fsMod;
   // One-time legacy claim: sole member becomes recorded owner.
   if (!data.ownerUid && state.role === "owner") {
     try {
@@ -547,61 +604,81 @@ async function adoptFamily(familyId, data, user) {
       state.ownerUid = user.uid;
     } catch (e) { console.warn("owner claim", e); }
   }
+  await persistUserPointer(user);
+}
+// Read a family doc we believe we belong to. Returns data or null.
+// NOTE: reading a NON-EXISTENT family doc is permission-denied by
+// rules (read = member only), so callers must not read-before-create
+// for a brand-new workspace — that was the root bug: new editors
+// threw here, fell back to the owner's workspace as non-members,
+// got no live data, and join said "already in this workspace".
+async function readFamilyIfMember(fid, user) {
   try {
-    await setDoc(doc(fb.db, "users", user.uid),
-      { familyId, email: user.email || "", username: user.username,
-        updatedAt: Date.now() }, { merge: true });
-  } catch (e) { console.warn("users doc", e); }
-  void getDoc;
+    const snap = await fb.fsMod.getDoc(
+      fb.fsMod.doc(fb.db, "families", fid));
+    if (snap.exists() &&
+        (snap.data().members || []).includes(user.uid))
+      return snap.data();
+  } catch (e) { /* not a member / does not exist */ }
+  return null;
+}
+async function ensureOwnWorkspace(user) {
+  const ownId = user.uid;
+  const existing = await readFamilyIfMember(ownId, user);
+  if (existing) { await adoptFamily(ownId, existing, user); return true; }
+  const fresh = {
+    ownerUid: user.uid, members: [user.uid],
+    memberProfiles: { [user.uid]: { username: user.username,
+      email: user.email || "", joinedAt: Date.now() } },
+    categories: DEFAULT_CATEGORY_DEFS.map((c) =>
+      ({ name: c.name, emoji: c.emoji })),
+    monthlyBudget: 0, groceryBudget: 0, dineoutBudget: 0,
+    foodPool: null, createdAt: Date.now() };
+  try {
+    // Create directly — no read first (see note above). If it
+    // already exists this becomes an update and rules reject the
+    // extra fields; then it is readable and we adopt it.
+    await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "families", ownId), fresh);
+    await adoptFamily(ownId, fresh, user);
+    toast("Welcome! Your own fresh workspace is ready 🎉");
+    return true;
+  } catch (e) {
+    const again = await readFamilyIfMember(ownId, user);
+    if (again) { await adoptFamily(ownId, again, user); return true; }
+    console.error("ensureOwnWorkspace", e);
+    return false;
+  }
 }
 async function resolveFamily(user) {
   if (DEMO_MODE) { state.familyId = "demo"; state.role = "owner"; return; }
-  const { doc, getDoc, setDoc } = fb.fsMod;
   let candidate = null;
   try {
-    const u = await getDoc(doc(fb.db, "users", user.uid));
-    if (u.exists()) candidate = u.data().familyId || null;
-  } catch (e) { console.warn("users read", e); }
-  // Try the recorded workspace, then the legacy default (Aafir).
-  for (const fid of [candidate, DEFAULT_FAMILY_ID]) {
-    if (!fid) continue;
-    try {
-      const snap = await getDoc(doc(fb.db, "families", fid));
-      if (snap.exists() &&
-          (snap.data().members || []).includes(user.uid)) {
-        await adoptFamily(fid, snap.data(), user);
-        return;
-      }
-    } catch (e) { /* not a member / no access: fall through */ }
-  }
-  // Brand-new user (or removed from a shared workspace): fresh own
-  // workspace, empty lists, own Money. Id = uid, so it is stable.
-  const ownId = user.uid;
-  try {
-    const snap = await getDoc(doc(fb.db, "families", ownId));
-    if (snap.exists() &&
-        (snap.data().members || []).includes(user.uid)) {
-      await adoptFamily(ownId, snap.data(), user);
-      return;
+    const u = await fb.fsMod.getDoc(fb.fsMod.doc(fb.db, "users", user.uid));
+    if (u.exists()) {
+      candidate = u.data().familyId || null;
+      if (Array.isArray(u.data().memberships))
+        state.memberships = u.data().memberships
+          .filter((m) => m && m.familyId);
     }
-    const fresh = {
-      ownerUid: user.uid, members: [user.uid],
-      memberProfiles: { [user.uid]: { username: user.username,
-        email: user.email || "", joinedAt: Date.now() } },
-      categories: DEFAULT_CATEGORY_DEFS.map((c) =>
-        ({ name: c.name, emoji: c.emoji })),
-      monthlyBudget: 0, groceryBudget: 0, dineoutBudget: 0,
-      foodPool: null, createdAt: Date.now() };
-    await setDoc(doc(fb.db, "families", ownId), fresh);
-    await adoptFamily(ownId, fresh, user);
-    toast("Welcome! Your own fresh workspace is ready 🎉");
-  } catch (e) {
-    console.error("resolveFamily", e);
-    // Last resort: legacy workspace (rules may still allow owner).
-    state.familyId = DEFAULT_FAMILY_ID; state.role = "editor";
-    toast("Could not set up your workspace — publish the updated " +
-          "Firestore rules, then sign in again.");
+  } catch (e) { console.warn("users read", e); }
+  // Recorded workspace first (shared editors stay shared), then
+  // known memberships, then legacy default (Aafir), then own.
+  const tries = [...new Set([candidate,
+    ...state.memberships.map((m) => m.familyId),
+    DEFAULT_FAMILY_ID].filter(Boolean))];
+  for (const fid of tries) {
+    const data = await readFamilyIfMember(fid, user);
+    if (data) { await adoptFamily(fid, data, user); return; }
+    // Stale membership (removed): forget it.
+    state.memberships = state.memberships
+      .filter((m) => m.familyId !== fid);
   }
+  if (await ensureOwnWorkspace(user)) return;
+  // Never pretend to be in someone else's workspace.
+  state.familyId = null; state.role = null;
+  state.workspaceError =
+    "Could not set up your workspace. Check connection, then tap Refresh.";
+  toast(state.workspaceError);
 }
 async function enterApp(user) {
   state.user = user;
@@ -633,6 +710,27 @@ async function createInvite() {
   render();
   toast("Invite code created — share it with your family member");
 }
+async function switchWorkspace(fid) {
+  if (!fid || fid === state.familyId) return;
+  resetWorkspaceData();
+  state.section = "groceries"; state.showShare = false;
+  if (fid === state.user.uid) {
+    if (!await ensureOwnWorkspace(state.user))
+      state.workspaceError = "Could not open your workspace.";
+  } else {
+    const data = await readFamilyIfMember(fid, state.user);
+    if (data) await adoptFamily(fid, data, state.user);
+    else {
+      state.memberships = state.memberships
+        .filter((m) => m.familyId !== fid);
+      toast("You are no longer a member of that workspace.");
+      await resolveFamily(state.user);
+    }
+  }
+  subscribeAll(); render();
+  if (state.familyId)
+    toast("Now in " + workspaceLabel() + " — live updates on ✓");
+}
 async function joinWithCode(rawCode) {
   const code = String(rawCode || "").trim().toUpperCase();
   if (!code) { toast("Enter the invite code"); return; }
@@ -644,8 +742,11 @@ async function joinWithCode(rawCode) {
   if (!inv.active || (inv.expiresAt && inv.expiresAt < Date.now())) {
     toast("That invite code has expired — ask for a new one."); return;
   }
-  if (inv.familyId === activeFamilyId()) {
-    toast("You are already in this workspace."); return;
+  // Only "already in" if we are truly a MEMBER there — merely
+  // pointing at that familyId (old fallback bug) must still join.
+  if (inv.familyId === state.familyId &&
+      state.members.includes(state.user.uid)) {
+    toast("You are already in " + workspaceLabel() + "."); return;
   }
   await updateDoc(doc(fb.db, "families", inv.familyId), {
     members: arrayUnion(state.user.uid),
@@ -653,14 +754,14 @@ async function joinWithCode(rawCode) {
       username: state.user.username, email: state.user.email || "",
       joinedAt: Date.now() },
     lastJoinCode: code });
-  await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", state.user.uid),
-    { familyId: inv.familyId }, { merge: true });
+  const data = await readFamilyIfMember(inv.familyId, state.user);
+  if (!data) throw new Error("join-not-visible");
   resetWorkspaceData();
-  state.familyId = inv.familyId;
-  await resolveFamily(state.user);
   state.section = "groceries"; state.showShare = false;
+  await adoptFamily(inv.familyId, data, state.user);
   subscribeAll(); render();
-  toast("Joined! You can now edit Groceries + Dine Out 🎉");
+  toast("Joined " + workspaceLabel() +
+        "! Groceries + Dine Out now update live 🎉");
 }
 async function removeMember(uidToRemove) {
   const { updateDoc, arrayRemove, deleteField } = fb.fsMod;
@@ -670,28 +771,23 @@ async function removeMember(uidToRemove) {
   toast("Member removed");
 }
 async function leaveWorkspace() {
+  const leaving = state.familyId;
   const { updateDoc, arrayRemove, deleteField } = fb.fsMod;
   await updateDoc(familyDocRef(), {
     members: arrayRemove(state.user.uid),
     ["memberProfiles." + state.user.uid]: deleteField() });
+  state.memberships = state.memberships
+    .filter((m) => m.familyId !== leaving);
   resetWorkspaceData();
   state.familyId = null;
-  await resolveFamily(state.user);
+  if (!await ensureOwnWorkspace(state.user))
+    await resolveFamily(state.user);
   state.section = "groceries"; state.showShare = false;
   subscribeAll(); render();
   toast("You are back in your own workspace");
 }
 async function switchToOwnWorkspace() {
-  resetWorkspaceData();
-  state.familyId = null;
-  // Point users doc at own family by resolving with candidate=uid:
-  try {
-    await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", state.user.uid),
-      { familyId: state.user.uid }, { merge: true });
-  } catch (e) { console.warn(e); }
-  await resolveFamily(state.user);
-  state.section = "groceries"; state.showShare = false;
-  subscribeAll(); render();
+  await switchWorkspace(state.user.uid);
 }
 function sharePanelHtml() {
   if (!state.showShare) return "";
@@ -710,8 +806,26 @@ function sharePanelHtml() {
         data-remove-member="${esc(uid)}">Remove</button>` : ""}
     </div>`;
   }).join("");
+  const known = [...(state.memberships || [])];
+  if (state.user && !known.some((m) => m.familyId === state.user.uid))
+    known.push({ familyId: state.user.uid, label: "My workspace",
+                 role: "owner" });
+  const switcher = known.length > 1 ? `<div class="form-row"
+      style="flex-wrap:wrap">${known.map((m) =>
+      `<button type="button" class="btn btn-small ${
+        m.familyId === state.familyId ? "" : "btn-ghost"}"
+        data-switch-workspace="${esc(m.familyId)}"
+        ${m.familyId === state.familyId ? "disabled" : ""}>
+        ${m.familyId === state.familyId ? "● " : ""}${esc(m.label || "Workspace")}
+        (${esc(m.role || "editor")})</button>`).join("")}</div>` : "";
   return `<div class="card form-grid share-panel">
     <div class="section-label" style="margin:0">👥 Sharing & people</div>
+    <p class="hint" style="margin:0">You are in
+      <strong>${esc(workspaceLabel())}</strong> as
+      ${owner ? "👑 owner" : "✏️ editor"} ·
+      ${state.members.length} member(s). Changes here update live
+      for everyone in this workspace.</p>
+    ${switcher}
     <p class="hint" style="margin:0">Editors can view and edit
       🛒 Groceries and 🍽️ Dine Out. <strong>💰 Money is visible
       only to the owner</strong> — enforced by the database rules,
@@ -751,7 +865,9 @@ function bindSharePanel() {
   if (jf) jf.addEventListener("submit", async (e) => {
     e.preventDefault();
     try { await joinWithCode($("#join-code").value); }
-    catch (err) { console.error(err); toast("Could not join — check the code / rules."); }
+    catch (err) { console.error(err);
+      toast("Could not join (" + (err.code || err.message || "error") +
+            ") — check the code, then tap ↻ Refresh."); }
   });
   $$("[data-remove-member]").forEach((b) => b.onclick = async () => {
     if (await confirmDialog("Remove this member? They will lose access " +
@@ -767,6 +883,10 @@ function bindSharePanel() {
       catch (e) { console.error(e); toast("Could not leave."); }
     }
   };
+  $$("[data-switch-workspace]").forEach((b) => b.onclick = async () => {
+    try { await switchWorkspace(b.dataset.switchWorkspace); }
+    catch (e) { console.error(e); toast("Could not switch workspace."); }
+  });
   const ow = $("[data-own-workspace]");
   if (ow) ow.onclick = async () => {
     try { await switchToOwnWorkspace(); }
@@ -838,6 +958,7 @@ async function handleLogout() {
   state.moneyLoaded = false; state.familyId = null;
   state.role = null; state.ownerUid = null; state.members = [];
   state.memberProfiles = {}; state.showShare = false;
+  state.memberships = []; state.workspaceError = null;
   state.familyDocLoaded = false;
   state.productsLoaded = false; state.seedVersion = 0;
   seedMergeAttempted = false;
@@ -1285,6 +1406,7 @@ let segregationQueued = false;
 // category list. Idempotent; safe to call on every snapshot.
 async function segregateGroceries() {
   if (!state.user || !state.familyDocLoaded) return;
+  if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
   if (segregating) { segregationQueued = true; return; }
   segregating = true;
   try {
@@ -2079,7 +2201,19 @@ function moneySummary(ym) {
     overallSpent: comp[4]?.actual || 0,
     balance: comp[5]?.actual || 0,
     groupSpent, subSpent, groupBudget, subBudget,
-    overallBudget, overallBudgetSpent: comp[4]?.actual || 0 };
+    overallBudget, overallBudgetSpent: comp[4]?.actual || 0,
+    // Budget Adjustment, visible: balance/over-budget this month
+    // adjusts next month's starting balance (sheet chain row2 =
+    // previous row5 on each sheet; row148/149 are the plugs).
+    adjustment: {
+      sheet148: comp[148]?.budget || 0,
+      sheet149: comp[149]?.budget || 0,
+      variance: comp[7]?.actual || 0,
+      carry: (comp[5]?.actual || 0) - (comp[5]?.budget || 0),
+      nextMonth: /^\d{4}-\d{2}$/.test(ym) ? shiftMonth(ym, 1) : null,
+      nextStartingBudget: all[shiftMonth(ym, 1)]?.comp[2]?.budget
+        ?? (comp[5]?.budget || 0),
+      nextStartingActual: comp[5]?.actual || 0 } };
 }
 // Overall-budget spent this month = ALL money out (expenses incl.
 // groceries/dine out + loan paid + investment).
@@ -2384,8 +2518,11 @@ function render() {
 
   const view = $("#view");
   const shareHtml = sharePanelHtml();
-  const liveHtml = state.section === "groceries" &&
-      state.tab !== "add" ? liveBadgeHtml() : "";
+  const liveHtml = state.workspaceError
+    ? `<div class="card empty">⚠️ ${esc(state.workspaceError)}<br><br>
+       <button type="button" class="btn btn-primary"
+         data-refresh-sync>↻ Try again</button></div>`
+    : liveBadgeHtml();
   if (state.section === "dineout") {
     view.innerHTML = dineoutView(); bindDineout();
   }
@@ -3402,17 +3539,32 @@ async function addMissingSeed(markVersion) {
     demoStore.save();
     return fresh.length;
   }
-  const batch = fb.fsMod.writeBatch(fb.db);
-  for (const p of fresh) {
-    batch.set(docRef("products", uid()),
-      { shop: "", price: "", boughtCount: 0, ...p });
+  if (!state.familyId || !state.members.includes(state.user?.uid))
+    throw Object.assign(new Error("not-a-member"),
+      { code: "not-a-member" });
+  // Products only — every write here is member-allowed, so an
+  // invited editor can import. No family-doc/budget/money writes
+  // in this path (those are owner-only and used to poison batches
+  // in older builds when combined). Chunked under batch limits;
+  // the version marker is best-effort AFTER items land, so a
+  // marker hiccup can never fail the whole import.
+  for (let i = 0; i < fresh.length; i += 350) {
+    const batch = fb.fsMod.writeBatch(fb.db);
+    for (const p of fresh.slice(i, i + 350)) {
+      batch.set(docRef("products", uid()),
+        { shop: "", price: "", boughtCount: 0, ...p,
+          updatedAt: Date.now(),
+          updatedBy: state.user.username });
+    }
+    await batch.commit();
   }
   if (markVersion) {
-    batch.set(docRef("products", SEED_MARKER_ID),
-      { seedVersion: SEED_VERSION, hidden: true });
-    state.seedVersion = SEED_VERSION; // optimistic; snapshot confirms
+    try {
+      await fb.fsMod.setDoc(docRef("products", SEED_MARKER_ID),
+        { seedVersion: SEED_VERSION, hidden: true });
+      state.seedVersion = SEED_VERSION;
+    } catch (e) { console.warn("seed marker", e); }
   }
-  await batch.commit();
   return fresh.length;
 }
 
@@ -3426,6 +3578,7 @@ let seedMergeAttempted = false;
 async function maybeMergeSeed() {
   if (!state.user || !state.familyDocLoaded || !state.productsLoaded)
     return;
+  if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
   if (seedMerging || seedMergeAttempted) return;
   if (state.seedVersion >= SEED_VERSION) return;
   seedMerging = true;
@@ -3449,13 +3602,26 @@ async function maybeMergeSeed() {
 }
 
 async function importSeed() {
+  if (!DEMO_MODE && !state.productsLoaded) {
+    toast("Still loading products — wait a second, then import.");
+    return;
+  }
   try {
     const added = await addMissingSeed(true);
     toast(added > 0
-      ? added + " daily essentials imported"
-      : "Daily essentials are already imported");
+      ? added + " daily essentials imported ✓"
+      : "Daily essentials are already here ✓ nothing to add");
     render();
-  } catch (err) { console.error(err); toast("Import failed — try again."); }
+  } catch (err) {
+    console.error(err);
+    toast(err.code === "not-a-member"
+      ? "Import failed: you are not in this workspace yet — " +
+        "tap 👥 and join with the invite code first."
+      : err.code === "permission-denied"
+        ? "Import failed: permission denied — tap 👥 to check " +
+          "you joined the shared workspace, then ↻ Refresh."
+        : "Import failed (" + (err.code || "error") + ") — try again.");
+  }
 }
 
 // ---------- History tab ----------
@@ -3905,6 +4071,41 @@ async function addForecastMonth() {
 // Budget vs Actual table for the selected month: every group/item,
 // budget (forecast) vs actual vs balance, tap an amount to edit it
 // in place. Bars compare budget (light) vs actual (solid).
+// Budget Adjustment — VISIBLE, per sheet rows 143-149 + chain:
+// row148 (in Budget Total Expenses) is the derived plug; row149 =
+// -variance (current month + emergency balance). In plain words:
+// under budget -> positive balance carries INTO next month's
+// starting balance; over budget -> negative, next starting drops.
+// Next Budget starting = this Budget End; next Actual starting =
+// this Actual End; the difference is exactly the adjustment.
+function budgetAdjustmentHtml(ym, s) {
+  const a = s.adjustment || {};
+  const carry = a.carry || 0;
+  const under = carry >= 0;
+  const nextLabel = a.nextMonth ? monthLabel(a.nextMonth) : "next month";
+  return `<div class="bva-row bva-adjustment">
+      <span class="bva-name">⚖️ Budget Adjustment
+        <small class="money-area">${under
+          ? "under budget — balance carries to next month"
+          : "over budget — reduces next month starting"}</small></span>
+      <span class="bva-cell">${money(a.sheet148 || 0)}</span>
+      <span class="bva-cell ${carry < 0 ? "money-over" : ""}">${
+        carry > 0 ? "+" : ""}${money(carry)}</span>
+      <span class="bva-cell"></span></div>
+    <div class="bva-row">
+      <span class="bva-name">↪ Adjustment to ${esc(nextLabel)} starting balance
+        <small class="money-area">Budget starting ${money(a.nextStartingBudget || 0)}
+        ${carry >= 0 ? "+" : "−"} ${money(Math.abs(carry))}
+        = Actual starting ${money(a.nextStartingActual || 0)}</small></span>
+      <span class="bva-cell">${money(a.nextStartingBudget || 0)}</span>
+      <span class="bva-cell"><strong>${money(a.nextStartingActual || 0)}</strong></span>
+      <span class="bva-cell ${carry < 0 ? "money-over" : ""}">${
+        carry > 0 ? "+" : ""}${money(carry)}</span></div>
+    <div class="bva-row"><span class="bva-name">Variance (Actual End − Budget End)</span>
+      <span class="bva-cell"></span>
+      <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${money(s.variance)}</span>
+      <span class="bva-cell"></span></div>`;
+}
 function budgetVsActualHtml(ym, s) {
   const plan = s.plan;
   const comp = s.comp || {};
@@ -3937,14 +4138,7 @@ function budgetVsActualHtml(ym, s) {
     ${rowHtml("Total Income (incl. signed Loan)", 3, { cls: "bva-strong" })}
     ${rowHtml("Total Expenses", 4, { cls: "bva-strong" })}
     ${rowHtml("End Balance", 5, { cls: "bva-strong bva-end" })}
-    ${Math.abs(comp[148]?.budget || 0) > 0.005 ? `<div class="bva-row">
-      <span class="bva-name">Budget Adjustment (auto, sheet equation)</span>
-      <span class="bva-cell">${money(comp[148].budget)}</span>
-      <span class="bva-cell"></span><span class="bva-cell"></span></div>` : ""}
-    <div class="bva-row"><span class="bva-name">Variance (Actual End − Projected End)</span>
-      <span class="bva-cell"></span>
-      <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${money(s.variance)}</span>
-      <span class="bva-cell"></span></div>
+    ${budgetAdjustmentHtml(ym, s)}
   </div>`;
   if (plan && Array.isArray(plan.lines) && plan.lines.some((l) => l.row)) {
     // Every sheet row, in sheet order, grouped as in the sheet.
@@ -4416,6 +4610,13 @@ function endBalanceHeroHtml(ym, s) {
       <span>Variance<br><strong class="${s.variance < 0 ? "money-over" : ""}">${
         money(s.variance)}</strong></span>
     </div>
+    ${s.adjustment ? `<div class="hero-adjustment">⚖️ Budget Adjustment:
+      <strong class="${s.adjustment.carry < 0 ? "money-over" : "money-in"}">${
+        s.adjustment.carry > 0 ? "+" : ""}${money(s.adjustment.carry)}</strong>
+      ${s.adjustment.carry >= 0 ? "under budget" : "over budget"}
+      → ${esc(monthLabel(s.adjustment.nextMonth))} starting
+      <strong>${money(s.adjustment.nextStartingActual)}</strong>
+      (budget starting ${money(s.adjustment.nextStartingBudget)})</div>` : ""}
   </div>`;
 }
 function forecastStripHtml(ym) {
@@ -5083,6 +5284,17 @@ async function boot() {
     enterApp({ uid: "demo", username: "demo" });
   });
   $("#logout-button").addEventListener("click", handleLogout);
+  document.addEventListener("click", async (e) => {
+    const rb = e.target.closest("[data-refresh-sync]");
+    if (!rb) return;
+    rb.disabled = true;
+    try {
+      if (!state.familyId && state.user && !DEMO_MODE)
+        await resolveFamily(state.user);
+      subscribeAll(); render();
+      toast("Live updates reconnected ✓");
+    } catch (err) { console.error(err); toast("Reconnect failed — check connection."); }
+  });
   const shareBtn = $("#share-button");
   if (shareBtn) shareBtn.addEventListener("click", () => {
     state.showShare = !state.showShare; render();

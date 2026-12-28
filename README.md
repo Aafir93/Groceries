@@ -420,3 +420,13 @@ dine out recorded in the app afterwards add on top (see v11).
   field (editors then see budget + app spending only).
 - Template Apply sets a forecast month's Food/Living budget from
   the Single/Family template — that becomes that month's pool.
+
+## Sharing live sync (v12)
+
+New sign-ups get their own workspace; joining with an invite code
+switches that phone into the shared workspace immediately and all
+Groceries/Dine Out changes then update live both ways. The 👥 panel
+shows which workspace you are in and lets you switch between your
+own and shared workspaces. The Live badge has a ↻ Refresh button to
+reconnect listeners. Editors can import the daily essentials;
+Money remains owner-only.

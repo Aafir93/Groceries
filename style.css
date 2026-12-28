@@ -510,3 +510,7 @@ body{background:linear-gradient(180deg,#eef6f0,#f7faf7 220px)}
 .inhand-total{font-size:1.08rem}
 .tally-row{border-radius:12px;padding:10px 8px}
 .tally-neg{background:#fdecea}.tally-pos{background:#e8f7ee}
+
+.bva-adjustment{background:rgba(46,125,50,.08);font-weight:600}
+.hero-adjustment{margin-top:8px;font-size:.92rem}
+.live-badge .btn{margin-left:6px;padding:2px 8px}
