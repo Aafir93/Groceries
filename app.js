@@ -123,6 +123,7 @@ const state = {
 };
 let inlineEditing = false; // an in-place editor is open; hold re-renders
 let renderPending = false;
+let lastRenderSig = null;  // skip DOM replacement when nothing changed
 let forecastScrollLeft = 0; // preserved across live re-renders
 let moneyUnsub = null;      // owner-only Money listener (dynamic)
 let moneyFamilyId = null;
@@ -349,6 +350,17 @@ function subscribeAll() {
                    (!state.ownerUid && state.members.length === 1 &&
                     state.user && state.members[0] === state.user.uid)
       ? "owner" : "editor";
+    // Keep the stored membership label/role in step with the live
+    // family doc (owner profile may arrive after joining), and
+    // persist the correction so next login starts clear too.
+    if (state.user) {
+      const before = JSON.stringify((state.memberships || [])
+        .find((m) => m.familyId === fid) || null);
+      rememberMembership(fid, data, state.user);
+      const after = JSON.stringify((state.memberships || [])
+        .find((m) => m.familyId === fid) || null);
+      if (before !== after) persistUserPointer(state.user);
+    }
     if (data.groceryBudget != null)
       state.groceryBudget = Number(data.groceryBudget) || null;
     if (data.dineoutBudget != null)
@@ -469,15 +481,54 @@ function stopSubscriptions() {
   moneyFamilyId = null;
   state.subscribedFamilyId = null;
 }
+function ownerDisplayName() {
+  if (isOwner() && state.user) return state.user.username || "";
+  const ownerProf = state.memberProfiles[state.ownerUid] || {};
+  return ownerProf.username ||
+    (ownerProf.email || "").split("@")[0] || "";
+}
 function workspaceLabel() {
+  // Live role/owner wins over any stored membership label: a stale
+  // "My workspace" label must never make an editor look like the
+  // owner (that read as "2 owners" on the two phones).
+  if (isOwner()) return "My workspace";
+  if (state.role === "editor") {
+    const ownerName = ownerDisplayName();
+    if (ownerName) return ownerName + "'s workspace";
+    const m = (state.memberships || []).find(
+      (x) => x.familyId === state.familyId);
+    if (m && m.label && m.label !== "My workspace") return m.label;
+    return "Shared workspace";
+  }
   const m = (state.memberships || []).find(
     (x) => x.familyId === state.familyId);
-  if (m && m.label) return m.label;
-  const ownerProf = state.memberProfiles[state.ownerUid] || {};
-  const ownerName = ownerProf.username ||
-    (ownerProf.email || "").split("@")[0];
-  if (isOwner()) return "My workspace";
-  return ownerName ? ownerName + "'s workspace" : "Shared workspace";
+  return (m && m.label) || "Workspace";
+}
+function membershipButtonLabel(m) {
+  if (m.role === "owner") return "🏠 My workspace (Owner)";
+  const label = m.label && m.label !== "My workspace"
+    ? m.label : "Shared workspace";
+  return "👥 " + label + " (Editor)";
+}
+// If this phone is sitting in its OWN workspace while it also
+// belongs to a shared one, say so loudly with a one-tap switch —
+// otherwise both phones show "My workspace 👑 Owner" and neither
+// sees the other's list.
+function sharedWorkspaceBannerHtml() {
+  if (DEMO_MODE || !isOwner()) return "";
+  const shared = (state.memberships || []).find(
+    (m) => m.role === "editor" && m.familyId !== state.familyId);
+  if (!shared) return "";
+  return `<div class="card" role="status">
+    <strong>👥 You also belong to ${esc(
+      shared.label && shared.label !== "My workspace"
+        ? shared.label : "a shared workspace")}</strong>
+    <p class="hint" style="margin:6px 0 10px">Right now you are in
+      🏠 My workspace (Owner) — this list is only yours. Switch to
+      the shared workspace to see and edit the family list live.</p>
+    <button type="button" class="btn btn-primary"
+      data-switch-workspace="${esc(shared.familyId)}">
+      Switch to ${esc(membershipButtonLabel(shared))}</button></div>`;
 }
 // Live-sharing indicator: workspace + role + last server snapshot.
 function liveBadgeHtml() {
@@ -489,10 +540,14 @@ function liveBadgeHtml() {
   const pending = Object.values(state.sync).some((x) => x.pending);
   const who = state.members.length > 1
     ? ` · ${state.members.length} people` : "";
+  const ownerName = ownerDisplayName();
   return `<div class="live-badge" role="status">
     <span class="live-dot ${navigator.onLine ? "" : "off"}"></span>
-    ${pending ? "Syncing…" : "Live"} · ${esc(workspaceLabel())}${who} · ${
-    isOwner() ? "👑 Owner" : "✏️ Editor"}${
+    ${pending ? "Syncing…" : "Live"} · ${
+    isOwner() ? "🏠 My workspace" : "👥 " + esc(workspaceLabel())}${who} · ${
+    isOwner() ? "👑 Owner (you)"
+      : "✏️ Editor (you)" + (ownerName
+          ? " · 👑 Owner: " + esc(ownerName) : "")}${
     t ? ` · updated ${esc(t)}` : ""}
     <button type="button" class="btn btn-small btn-ghost"
       data-refresh-sync title="Reconnect live updates">↻ Refresh</button></div>`;
@@ -559,6 +614,7 @@ function showApp() {
 // the owner's workspace for Groceries + Dine Out only; Money is
 // owner-only in the UI and in Firestore rules.
 function resetWorkspaceData() {
+  lastRenderSig = null;
   stopSubscriptions();
   state.products = []; state.items = []; state.history = [];
   state.dineout = []; state.money = []; state.budgets = {};
@@ -580,8 +636,12 @@ function rememberMembership(familyId, data, user) {
   const ownerProf = (data.memberProfiles || {})[ownerUid] || {};
   const ownerName = ownerProf.username ||
     (ownerProf.email || "").split("@")[0];
+  const prev = (state.memberships || []).find(
+    (m) => m.familyId === familyId);
   const label = role === "owner" ? "My workspace"
-    : (ownerName ? ownerName + "'s workspace" : "Shared workspace");
+    : (ownerName ? ownerName + "'s workspace"
+       : (prev && prev.label && prev.label !== "My workspace"
+           ? prev.label : "Shared workspace"));
   const rest = (state.memberships || [])
     .filter((m) => m.familyId !== familyId);
   state.memberships = [...rest, { familyId, label, role }];
@@ -816,7 +876,11 @@ function sharePanelHtml() {
         data-remove-member="${esc(uid)}">Remove</button>` : ""}
     </div>`;
   }).join("");
-  const known = [...(state.memberships || [])];
+  // Current workspace entry always reflects the LIVE role/label,
+  // never a stale stored one.
+  const known = (state.memberships || []).map((m) =>
+    m.familyId === state.familyId && state.role
+      ? { ...m, role: state.role, label: workspaceLabel() } : m);
   if (state.user && !known.some((m) => m.familyId === state.user.uid))
     known.push({ familyId: state.user.uid, label: "My workspace",
                  role: "owner" });
@@ -826,15 +890,18 @@ function sharePanelHtml() {
         m.familyId === state.familyId ? "" : "btn-ghost"}"
         data-switch-workspace="${esc(m.familyId)}"
         ${m.familyId === state.familyId ? "disabled" : ""}>
-        ${m.familyId === state.familyId ? "● " : ""}${esc(m.label || "Workspace")}
-        (${esc(m.role || "editor")})</button>`).join("")}</div>` : "";
+        ${m.familyId === state.familyId ? "● " : ""}${esc(membershipButtonLabel(m))}</button>`).join("")}</div>` : "";
   return `<div class="card form-grid share-panel">
     <div class="section-label" style="margin:0">👥 Sharing & people</div>
     <p class="hint" style="margin:0">You are in
-      <strong>${esc(workspaceLabel())}</strong> as
-      ${owner ? "👑 owner" : "✏️ editor"} ·
-      ${state.members.length} member(s). Changes here update live
-      for everyone in this workspace.</p>
+      <strong>${owner ? "🏠 My workspace"
+        : "👥 " + esc(workspaceLabel())}</strong> as
+      ${owner ? "👑 Owner (you)"
+        : "✏️ Editor (you)" + (ownerDisplayName()
+            ? " · 👑 Owner: " + esc(ownerDisplayName()) : "")} ·
+      ${state.members.length} member(s). Only ONE person is the
+      owner. Changes here update live for everyone in this
+      workspace.</p>
     ${switcher}
     <p class="hint" style="margin:0">Editors can view and edit
       🛒 Groceries and 🍽️ Dine Out. <strong>💰 Money is visible
@@ -956,6 +1023,7 @@ async function handleLogin(event) {
 }
 
 async function handleLogout() {
+  lastRenderSig = null;
   stopSubscriptions();
   state.user = null;
   state.products = []; state.items = []; state.history = [];
@@ -1539,6 +1607,7 @@ function openInlineEditor(el, currentValue, type, onSave) {
       catch (err) { console.error(err); toast("Could not save — try again."); }
     }
     renderPending = false;
+    lastRenderSig = null; // editor mutated DOM; always repaint
     render();
   };
   if (okBtn) okBtn.onclick = (e) => { e.stopPropagation(); finish(true); };
@@ -2521,37 +2590,86 @@ function render() {
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
   // own End Balance hero; no duplicate budget card there.
-  const slot = $("#budget-slot");
-  if (slot) {
-    slot.innerHTML = state.section === "money" ? "" : foodPoolCardHtml();
-    bindBudget();
-  }
+  const slotHtml = state.section === "money" ? "" : foodPoolCardHtml();
 
-  const view = $("#view");
+  // Compose the WHOLE view first, set innerHTML ONCE, then bind.
+  // The old order bound handlers and THEN prepended the live
+  // badge / share panel with `view.innerHTML = x + view.innerHTML`,
+  // which re-parses the DOM and silently destroys every handler
+  // just bound — Add/List/Shop/Finish taps were dead for owner
+  // and editor alike. Never touch innerHTML after binding.
   const shareHtml = sharePanelHtml();
+  const bannerHtml = sharedWorkspaceBannerHtml();
   const liveHtml = state.workspaceError
     ? `<div class="card empty">⚠️ ${esc(state.workspaceError)}<br><br>
        <button type="button" class="btn btn-primary"
          data-refresh-sync>↻ Try again</button></div>`
     : liveBadgeHtml();
+  let contentHtml = "";
+  let binder = null;
   if (state.section === "dineout") {
-    view.innerHTML = dineoutView(); bindDineout();
+    contentHtml = dineoutView(); binder = bindDineout;
+  } else if (state.section === "money") {
+    contentHtml = moneyView(); binder = bindMoney;
+  } else if (state.tab === "add") {
+    contentHtml = addView(); binder = bindAdd;
+  } else if (state.tab === "list") {
+    contentHtml = listView(); binder = bindList;
+  } else if (state.tab === "shop") {
+    contentHtml = shopView(); binder = bindShop;
+  } else if (state.tab === "products") {
+    contentHtml = productsView(); binder = bindProducts;
+  } else if (state.tab === "history") {
+    contentHtml = historyView(); binder = bindHistory;
   }
-  else if (state.section === "money") {
-    view.innerHTML = moneyView(); bindMoney();
+  const viewHtml = shareHtml + bannerHtml + liveHtml + contentHtml;
+
+  // Metadata-only snapshots (sync stamps, badge clock) must not
+  // replace the DOM under the user's finger mid-tap. If the
+  // visible HTML is unchanged apart from the badge time, keep
+  // the existing nodes (and their handlers/focus/scroll).
+  const sig = (slotHtml + "\n" + viewHtml)
+    .replace(/updated [^<·]+/g, "updated ");
+  if (sig === lastRenderSig && $("#view").innerHTML) {
+    renderTemplatePopup();
+    return;
   }
-  else if (state.tab === "add") view.innerHTML = addView(), bindAdd();
-  else if (state.tab === "list") view.innerHTML = listView(), bindList();
-  else if (state.tab === "shop") view.innerHTML = shopView(), bindShop();
-  else if (state.tab === "products") view.innerHTML = productsView(), bindProducts();
-  else if (state.tab === "history") view.innerHTML = historyView(), bindHistory();
-  if (liveHtml) view.innerHTML = liveHtml + view.innerHTML;
-  if (shareHtml) {
-    view.innerHTML = shareHtml + view.innerHTML;
-    bindSharePanel();
-  }
+  lastRenderSig = sig;
+
+  // Preserve scroll + focused field across a real re-render.
+  const scrollY = window.scrollY;
+  const active = document.activeElement;
+  const activeId = active && active.id &&
+    $("#view").contains(active) ? active.id : null;
+  const activeValue = activeId && "value" in active
+    ? active.value : null;
+  const selStart = activeId && active.selectionStart != null
+    ? active.selectionStart : null;
+  const selEnd = activeId && active.selectionEnd != null
+    ? active.selectionEnd : null;
+
+  const slot = $("#budget-slot");
+  if (slot) { slot.innerHTML = slotHtml; bindBudget(); }
+  const view = $("#view");
+  view.innerHTML = viewHtml;
+  if (binder) binder();
+  bindSharePanel(); // share panel + shared-workspace banner buttons
   bindInlineEdits(view);
   renderTemplatePopup();
+
+  if (activeId) {
+    const el = document.getElementById(activeId);
+    if (el) {
+      if (activeValue !== null && "value" in el &&
+          el.value !== activeValue) el.value = activeValue;
+      el.focus({ preventScroll: true });
+      if (selStart !== null && el.setSelectionRange) {
+        try { el.setSelectionRange(selStart, selEnd); } catch (e) {}
+      }
+    }
+  }
+  if (window.scrollY !== scrollY)
+    window.scrollTo({ top: scrollY });
 }
 
 function optionsHtml(values, selected, labelFn = cap) {
@@ -2725,7 +2843,8 @@ function sectionHeroHtml(kind) {
     <div class="hero-label">${title}</div>
     <div class="hero-amount">${main}</div>
     <div class="hero-sub"><span>${sub}</span></div>
-  </div>${liveBadgeHtml()}`;
+  </div>`;
+  // No live badge here: render() prepends the single badge.
 }
 function addView() {
   return sectionHeroHtml("groceries") + `
@@ -4817,7 +4936,7 @@ function forecastStripHtml(ym) {
           ${state.showForecastList ? "Chips" : "☰ All"}</button>
       </span></div>
     <div class="forecast-chips" id="forecast-chips">${rows.map(chip).join("")}</div>
-    <p class="hint forecast-hint">Swipe sideways to see every month →</p>
+    <p class="hint forecast-hint">Drag or swipe sideways to see every month →</p>
     ${list}</div>`;
 }
 function moneyView() {
@@ -5086,6 +5205,45 @@ function bindMoney() {
     chipsEl.addEventListener("scroll",
       () => { forecastScrollLeft = chipsEl.scrollLeft; },
       { passive: true });
+    // Mouse drag-to-scroll (desktop): click + drag the strip.
+    // Touch keeps native swipe. A real drag must not also fire
+    // the chip click (jump to month) on release.
+    let drag = null;
+    let suppressClickUntil = 0;
+    chipsEl.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "touch") return; // native swipe
+      if (e.button != null && e.button !== 0) return;
+      drag = { x: e.clientX, left: chipsEl.scrollLeft, moved: false };
+      try { chipsEl.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    chipsEl.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const dx = e.clientX - drag.x;
+      if (!drag.moved && Math.abs(dx) > 4) {
+        drag.moved = true;
+        chipsEl.classList.add("dragging");
+      }
+      if (drag.moved) {
+        e.preventDefault();
+        chipsEl.scrollLeft = drag.left - dx;
+        forecastScrollLeft = chipsEl.scrollLeft;
+      }
+    });
+    const endDrag = () => {
+      if (drag && drag.moved)
+        suppressClickUntil = Date.now() + 250;
+      drag = null;
+      chipsEl.classList.remove("dragging"); // scroll-snap settles
+    };
+    chipsEl.addEventListener("pointerup", endDrag);
+    chipsEl.addEventListener("pointercancel", endDrag);
+    chipsEl.addEventListener("click", (e) => {
+      if (Date.now() < suppressClickUntil) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+    chipsEl.addEventListener("dragstart", (e) => e.preventDefault());
   }
   $$("[data-forecast-scroll]").forEach((b) => b.onclick = () => {
     const el = $("#forecast-chips");

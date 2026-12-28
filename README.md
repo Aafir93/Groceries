@@ -444,3 +444,25 @@ Money remains owner-only.
   Budget settles it back — exactly the sheet row-31 equations.
   Runs once on load (owner only, marker stored with accounts);
   older history is untouched.
+
+## Tap fix + workspace labels (v14)
+
+- **Grocery taps work again**: render() now composes the whole view
+  (share panel + live badge + tab content) and sets `innerHTML`
+  once before binding handlers. Previously the badge/panel were
+  prepended after binding via `innerHTML = x + innerHTML`, which
+  re-parsed the DOM and destroyed the Add/List/Shop/Finish
+  handlers for owner and editor. Metadata-only snapshots no
+  longer replace the DOM mid-tap; scroll/focus are preserved.
+- **One owner, clearly labelled**: owner sees "🏠 My workspace ·
+  👑 Owner (you)"; editor sees "👥 {owner}'s workspace · ✏️ Editor
+  (you) · 👑 Owner: {owner}". Labels derive from the live
+  ownerUid/role, never a stale stored label. The member list
+  crowns only the actual owner. If a phone is in its own
+  workspace but also belongs to a shared one, a banner offers a
+  one-tap switch; switcher buttons read "🏠 My workspace (Owner)"
+  vs "👥 {owner}'s workspace (Editor)".
+- **End Balance strip drags by mouse** too: click + drag on
+  desktop (grab cursor), touch swipe unchanged, arrows and
+  ☰ All list kept, scroll-snap settles after release, and a
+  drag does not trigger the chip's jump-to-month click.

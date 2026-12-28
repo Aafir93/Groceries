@@ -537,3 +537,9 @@ body{background:linear-gradient(180deg,#eef6f0,#f7faf7 220px)}
 .template-dialog-body .bva-row {
   grid-template-columns: 1.4fr 1fr 1fr 0.2fr;
 }
+
+/* End Balance strip: mouse drag-to-scroll */
+.forecast-chips{cursor:grab;user-select:none;-webkit-user-select:none}
+.forecast-chips .forecast-chip{cursor:grab}
+.forecast-chips.dragging{cursor:grabbing;scroll-snap-type:none}
+.forecast-chips.dragging .forecast-chip{cursor:grabbing}
