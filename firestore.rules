@@ -3,8 +3,9 @@ rules_version = '2';
 // Family Groceries security rules.
 // Only signed-in users whose UID is listed in
 // families/{familyId}.members may read or write that family's
-// products, items and history. Members may also update ONLY the
-// monthlyBudget field on the family document (shared budget).
+// products, items, history and dineout entries. Members may also
+// update ONLY the monthlyBudget and categories fields on the family
+// document (shared budget + renamable category names).
 // Everything else is denied.
 //
 // Paste this into Firebase Console > Firestore Database > Rules,
@@ -22,17 +23,23 @@ service cloud.firestore {
 
     match /families/{familyId} {
       // Members may read the family document itself (to check access
-      // and load the shared monthly budget).
-      // Nobody may create/delete it from the app, and the only field
-      // members may change is monthlyBudget — manage members in the
-      // Firebase Console.
+      // and load the shared monthly budget + category names).
+      // Nobody may create/delete it from the app, and the only fields
+      // members may change are monthlyBudget and categories — manage
+      // members in the Firebase Console.
       allow read: if isFamilyMember(familyId);
       allow update: if isFamilyMember(familyId)
         && request.resource.data.diff(resource.data)
-             .affectedKeys().hasOnly(['monthlyBudget'])
-        && request.resource.data.monthlyBudget is number
-        && request.resource.data.monthlyBudget >= 0
-        && request.resource.data.monthlyBudget < 10000000;
+             .affectedKeys().hasOnly(['monthlyBudget', 'categories'])
+        && (!request.resource.data.diff(resource.data)
+              .affectedKeys().hasAny(['monthlyBudget'])
+            || (request.resource.data.monthlyBudget is number
+                && request.resource.data.monthlyBudget >= 0
+                && request.resource.data.monthlyBudget < 10000000))
+        && (!request.resource.data.diff(resource.data)
+              .affectedKeys().hasAny(['categories'])
+            || (request.resource.data.categories is list
+                && request.resource.data.categories.size() <= 50));
       allow create, delete: if false;
 
       match /products/{productId} {
@@ -42,6 +49,9 @@ service cloud.firestore {
         allow read, write: if isFamilyMember(familyId);
       }
       match /history/{tripId} {
+        allow read, write: if isFamilyMember(familyId);
+      }
+      match /dineout/{entryId} {
         allow read, write: if isFamilyMember(familyId);
       }
     }

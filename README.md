@@ -5,7 +5,9 @@ A shared family grocery list that:
 - installs on iPhone/Android home screens like a real app (it's a PWA),
 - syncs live between family members' phones,
 - keeps working offline and syncs when you're back online,
-- has five tabs: **Add, List, Shop, Products, History**,
+- has two top-level sections — **🛒 Groceries** (Add, List, Shop,
+  Products, History) and **🍽️ Dine Out** — with one shared monthly
+  budget monitoring both,
 - is protected by a family username + password login.
 
 It's plain HTML/CSS/JavaScript — no build step. The website is hosted
@@ -180,28 +182,46 @@ store — changes sync when the phone is back online.
 
 ## Everyday use
 
-- **Add** — browse/search all preset products (grouped by category)
-  and tap one to add it with its preset details; tap again or use +/−
-  to change quantity. Searching for something that isn't a product yet
-  offers to add it as a new product (name prefilled; category, unit and
-  price optional) and put it on the list.
+Two top-level sections sit above the tabs: **🛒 Groceries** (Add, List,
+Shop, Products, History) and **🍽️ Dine Out**. One monthly budget
+monitors both together and is always visible under the switcher.
+
+- **Add** — one tab per category, each showing that category's preset
+  products; tap one to add it with its preset details, tap again or
+  use +/− for quantity. Search looks across all categories, and
+  searching for something that isn't a product yet offers to add it
+  as a new product (name prefilled; price optional).
 - **List** — the shared list, grouped by shop, with quantity steppers
   and an estimated total.
 - **Shop** — big tap-to-check rows grouped under category headings.
   Prices are shown when set but are always optional.
   **Finish shopping** first asks for the total you actually paid
   (prefilled from item prices, editable, or leave empty to use the
-  priced sum), then moves checked items to History.
+  priced sum), then moves checked items to History (one entry per
+  item, even if duplicate rows were on the list).
 - **Products** — your saved presets (name, category, unit, usual price),
   so adding to the list is one tap. Manage/search/import them here.
-- **History** — past trips, monthly spend, and **Buy again**.
-- **Monthly budget** — set/edit it from the budget card on the List,
-  Shop or History tab. It is shared with the whole family (stored as
-  `monthlyBudget` on the family document) and shows spent vs remaining
-  for the current month. Note: sharing the budget needs the current
+- **History** — past trips and **Buy again**.
+- **Dine Out** — record eating out with what/where + amount (date and
+  note optional). Entries are stored in `families/{familyId}/dineout`
+  and count into the monthly budget together with groceries.
+- **Categories** — rename any category to your own words with the ✏️
+  on its heading (or in Products → Categories, where you can also add
+  new ones). Renaming updates products, list, Shop and History
+  everywhere. The category list is shared (stored as `categories` on
+  the family document).
+- **Inline editing** — tap a name, quantity, price or amount to edit
+  it right where it is; ✓, Enter or tapping away saves. ✏️ on a row
+  opens its extra fields in place under the row.
+- **Monthly budget** — set/edit it from the budget card under the
+  Groceries/Dine Out switcher. It is shared with the whole family
+  (stored as `monthlyBudget` on the family document), shows spent vs
+  remaining with a Groceries/Dine out breakdown, and counts grocery
+  trips + dine-out entries together. Note: the shared budget,
+  category names and dine-out entries need the current
   `firestore.rules` published in Firebase (Firestore → Rules →
-  Publish); until then a budget is kept on that phone only and the app
-  says so.
+  Publish); until then budget/categories are kept on that phone only
+  and the app says so.
 
 ## Making changes later
 

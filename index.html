@@ -77,6 +77,16 @@
       </div>
     </header>
 
+    <!-- Top-level sections: Groceries and Dine Out sit "outside",
+         above the inner grocery tabs. Budget covers both together. -->
+    <div class="section-switcher" role="tablist" aria-label="Section">
+      <button type="button" data-section="groceries" class="active">
+        🛒 Groceries</button>
+      <button type="button" data-section="dineout">
+        🍽️ Dine Out</button>
+    </div>
+    <div id="budget-slot" class="budget-slot"></div>
+
     <main id="view" class="view" aria-live="polite"></main>
 
     <nav class="tab-bar" aria-label="Main">
