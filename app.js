@@ -1,5 +1,6 @@
 // ============================================================
-//  Family Groceries — original vanilla JS app.
+//  Our Family Basket — original vanilla JS app.
+//  Groceries • Dine Out • Budget, shared by the whole family.
 //  Firebase Auth + Cloud Firestore when config.js is filled in;
 //  localStorage demo mode while config.js has placeholders.
 // ============================================================
@@ -11,24 +12,57 @@ const DEMO_MODE =
   !FB.apiKey || String(FB.apiKey).includes("YOUR_") ||
   !FB.projectId || String(FB.projectId).includes("YOUR_");
 
-const DEFAULT_CATEGORIES = ["produce", "dairy", "meat", "bakery", "pantry",
-  "frozen", "drinks", "household", "personal care", "other"];
-const CATEGORY_EMOJI = {
-  produce: "🥦", dairy: "🥛", meat: "🍗", bakery: "🍞", pantry: "🥫",
-  frozen: "🧊", drinks: "🧃", household: "🧺",
-  "personal care": "🧴", other: "🛒"
-};
+// Segregated categories in shop order: Vegetables and Fruits are
+// separate (they used to be lumped together as "Produce").
+const DEFAULT_CATEGORY_DEFS = [
+  { key: "vegetables", name: "Vegetables", emoji: "🥦" },
+  { key: "fruits", name: "Fruits", emoji: "🍎" },
+  { key: "dairy", name: "Dairy", emoji: "🥛" },   // incl. eggs
+  { key: "meat", name: "Meat", emoji: "🍗" },     // incl. seafood
+  { key: "bakery", name: "Bakery", emoji: "🍞" },
+  { key: "pantry", name: "Pantry", emoji: "🥫" },
+  { key: "spices", name: "Spices", emoji: "🌶️" },
+  { key: "snacks", name: "Snacks", emoji: "🍪" },
+  { key: "frozen", name: "Frozen", emoji: "🧊" },
+  { key: "drinks", name: "Drinks", emoji: "🧃" },
+  { key: "baby & kids", name: "Baby & Kids", emoji: "🍼" },
+  { key: "household", name: "Household", emoji: "🧺" },
+  { key: "personal care", name: "Personal Care", emoji: "🧴" },
+  { key: "other", name: "Other", emoji: "🛒" }
+];
+const DEFAULT_CATEGORIES = DEFAULT_CATEGORY_DEFS.map((c) => c.key);
+const CATEGORY_EMOJI = Object.fromEntries(
+  DEFAULT_CATEGORY_DEFS.map((c) => [c.key, c.emoji]));
+// Old combined / catch-all categories whose items get auto-segregated
+// by name. A specific category the family chose is never overridden.
+const COMBINED_CATEGORIES = new Set(["produce", "fresh produce",
+  "fruits & vegetables", "vegetables & fruits", "fruit & veg",
+  "veg & fruit", "fruits and vegetables", "vegetables and fruits"]);
+const GENERIC_CATEGORIES = new Set(["", "other", "uncategorized",
+  "uncategorised", "general", "misc", "miscellaneous", "none"]);
 const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
-  "bottle", "can", "bag", "dozen"];
+  "bottle", "can", "bag", "jar", "dozen"];
+// Catalogue seed version. When this increases, the app auto-adds
+// seed items missing from the family's Products once (marker doc
+// in the products collection); deleted items stay deleted.
+const SEED_VERSION = 2;
+const SEED_MARKER_ID = "__seed_version__";
+const BUDGETS_MARKER_ID = "__budgets__";
 
 const state = {
-  section: "groceries",    // "groceries" | "dineout" (top-level switcher)
+  section: "groceries",    // "groceries" | "dineout" | "money" (top switcher)
   tab: "list",
   user: null,              // { uid, username }
   products: [],
   items: [],
   history: [],
   dineout: [],
+  money: [],               // Money entries (income/expense/loan/investment)
+  budgets: {},             // separate monthly budgets: {groupKey|group/sub: amt}
+  moneyMonth: null,        // "YYYY-MM" shown in Money, null = current month
+  moneyForm: { type: "expense", group: "daily-living",
+               sub: "Food/Living Expense", direction: "paid" },
+  expandedMoneyId: null,
   categories: null,        // [{name, emoji}] custom list, or null = defaults
   expandedItemId: null,    // list row with inline details open
   expandedProductId: null, // product row with inline details open
@@ -39,7 +73,10 @@ const state = {
   addSearch: "",
   addCategory: "all",
   showNewProduct: false,
-  newProductName: ""
+  newProductName: "",
+  familyDocLoaded: false,  // categories/budget snapshot has arrived
+  productsLoaded: false,   // products snapshot has arrived
+  seedVersion: 0           // catalogue seed version already merged
 };
 let inlineEditing = false; // an in-place editor is open; hold re-renders
 let renderPending = false;
@@ -129,14 +166,15 @@ const demoStore = {
       const raw = localStorage.getItem(this.key);
       if (raw) return JSON.parse(raw);
     } catch (e) { /* fall through */ }
-    return { products: [], items: [], history: [], dineout: [],
-             categories: null, budget: null };
+    return { products: [], items: [], history: [], dineout: [], money: [],
+             budgets: {}, categories: null, budget: null, seedVersion: 0 };
   },
   save() {
     localStorage.setItem(this.key, JSON.stringify({
       products: state.products, items: state.items, history: state.history,
-      dineout: state.dineout, categories: state.categories,
-      budget: state.budget
+      dineout: state.dineout, money: state.money, budgets: state.budgets,
+      categories: state.categories,
+      budget: state.budget, seedVersion: state.seedVersion
     }));
   }
 };
@@ -181,8 +219,15 @@ function subscribeAll() {
     state.items = data.items || [];
     state.history = data.history || [];
     state.dineout = data.dineout || [];
+    state.money = data.money || [];
+    state.budgets = data.budgets || {};
     state.categories = data.categories || null;
     state.budget = data.budget ?? null;
+    state.seedVersion = Number(data.seedVersion) || 0;
+    state.familyDocLoaded = true;
+    state.productsLoaded = true;
+    segregateGroceries(); // auto-sort Produce/Other items by name
+    maybeMergeSeed();     // add new daily essentials once
     render();
     return;
   }
@@ -191,6 +236,7 @@ function subscribeAll() {
     unsubscribers.push(onSnapshot(colRef(name), (snap) => {
       state[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       if (sortFn) state[key].sort(sortFn);
+      segregateGroceries();
       render();
     }, (err) => {
       console.error(name, err);
@@ -219,12 +265,45 @@ function subscribeAll() {
       const local = localStorage.getItem("fgBudgetLocal");
       state.budget = local !== null ? (Number(local) || null) : null;
     }
+    state.familyDocLoaded = true;
+    segregateGroceries();
+    maybeMergeSeed();
     render();
   }, (err) => console.error("family doc", err)));
-  watch("products", "products", byName);
+  // Products carry a hidden seed-version marker doc (not a real
+  // product) so catalogue auto-merge runs once per seed version
+  // for the whole family without needing a family-doc field.
+  unsubscribers.push(onSnapshot(colRef("products"), (snap) => {
+    const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const marker = docs.find((d) => d.id === SEED_MARKER_ID);
+    state.seedVersion = marker ? (Number(marker.seedVersion) || 0) : 0;
+    state.products = docs.filter((d) => d.id !== SEED_MARKER_ID)
+      .sort(byName);
+    state.productsLoaded = true;
+    segregateGroceries();
+    maybeMergeSeed();
+    render();
+  }, (err) => {
+    console.error("products", err);
+    toast("Could not load products — check family membership & rules.");
+  }));
   watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
   watch("dineout", "dineout", (a, b) => (b.date || 0) - (a.date || 0));
+  // Money entries; a hidden marker doc holds the separate category
+  // budgets (same trick as the seed marker — no family-doc field).
+  unsubscribers.push(onSnapshot(colRef("money"), (snap) => {
+    const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID);
+    if (marker && marker.budgets && typeof marker.budgets === "object")
+      state.budgets = marker.budgets;
+    state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID)
+      .sort((a, b) => (b.date || 0) - (a.date || 0));
+    render();
+  }, (err) => {
+    console.error("money", err);
+    toast("Could not load Money — publish the updated Firestore rules.");
+  }));
   void query; void orderBy;
 }
 
@@ -329,8 +408,12 @@ async function handleLogout() {
   stopSubscriptions();
   state.user = null;
   state.products = []; state.items = []; state.history = [];
-  state.dineout = []; state.categories = null;
-  state.budget = null;
+  state.dineout = []; state.money = []; state.budgets = {};
+  state.moneyMonth = null; state.expandedMoneyId = null;
+  state.categories = null;
+  state.budget = null; state.familyDocLoaded = false;
+  state.productsLoaded = false; state.seedVersion = 0;
+  seedMergeAttempted = false;
   if (DEMO_MODE) {
     localStorage.removeItem("familyGroceriesDemoUser");
     showLogin();
@@ -352,8 +435,8 @@ const catKey = (name) => String(name || "other").trim().toLowerCase();
 function allCategories() {
   const list = [];
   const seen = new Set();
-  const push = (name, emoji) => {
-    const key = catKey(name);
+  const push = (name, emoji, keyOverride) => {
+    const key = keyOverride || catKey(name);
     if (!key || seen.has(key)) return;
     seen.add(key);
     list.push({ key, name: String(name).trim(),
@@ -365,11 +448,24 @@ function allCategories() {
       else if (c && c.name) push(c.name, c.emoji);
     }
   } else {
-    for (const c of DEFAULT_CATEGORIES) push(cap(c), CATEGORY_EMOJI[c]);
+    for (const c of DEFAULT_CATEGORY_DEFS) push(c.name, c.emoji, c.key);
   }
-  // Categories found on data but not in the list still show up.
+  // Categories found on data but not in the list still show up,
+  // known ones in shop order (Vegetables/Fruits early).
+  const extra = [];
   for (const x of [...state.products, ...state.items]) {
-    if (x.category) push(cap(x.category), CATEGORY_EMOJI[catKey(x.category)]);
+    if (x.category && !seen.has(catKey(x.category)) &&
+        !extra.some((k) => k === catKey(x.category)))
+      extra.push(catKey(x.category));
+  }
+  extra.sort((a, b) => {
+    const ia = DEFAULT_CATEGORIES.indexOf(a);
+    const ib = DEFAULT_CATEGORIES.indexOf(b);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+  for (const key of extra) {
+    const def = DEFAULT_CATEGORY_DEFS.find((c) => c.key === key);
+    push(def ? def.name : cap(key), CATEGORY_EMOJI[key], key);
   }
   return list;
 }
@@ -494,6 +590,346 @@ async function renameCategory(oldKey, newName) {
 }
 
 // ============================================================
+//  Auto-segregation — every grocery in its proper category.
+//  Vegetables and Fruits are separate; the old combined "Produce"
+//  (and blank/Other) items are re-sorted by name on load, and new
+//  items get their category suggested from their name. A specific
+//  category the family deliberately set is never overridden.
+// ============================================================
+// Ordered rules: specific compounds first (chilli powder -> Spices,
+// orange juice -> Drinks, banana chips -> Snacks, coconut milk ->
+// Pantry), then the plain item. Matching is whole-word/phrase,
+// case-insensitive, and plural-forgiving.
+const CATEGORY_RULES = [
+  ["baby & kids", ["baby", "diaper", "diapers", "nappy", "nappies",
+    "pull up", "pull ups", "pullup", "baby wipes", "wet wipes",
+    "wipes", "feeding bottle", "baby bottle", "pacifier", "kids",
+    "children", "infant", "formula"]],
+  ["frozen", ["frozen", "ice cream", "icecream", "sorbet", "gelato",
+    "popsicle", "ice lolly", "french fries", "fries", "nuggets",
+    "fish fillet", "fish fillets"]],
+  ["household", ["dish soap", "dishwashing", "laundry", "detergent",
+    "washing powder", "fabric softener", "toilet paper", "toilet roll",
+    "trash bag", "garbage bag", "bin bag", "bleach", "disinfectant",
+    "floor cleaner", "glass cleaner", "bathroom cleaner",
+    "kitchen cleaner", "paper towel", "kitchen towel", "tissue paper",
+    "aluminium foil", "aluminum foil", "cling film", "cling wrap",
+    "baking paper", "batteries", "battery", "light bulb", "matches",
+    "candle", "sponge", "mop", "broom", "air freshener",
+    "insecticide", "mosquito coil", "mosquito spray", "cleaning",
+    "toilet cleaner", "kitchen roll", "tissue", "tissues",
+    "stain remover", "drain cleaner", "scrub brush", "gloves",
+    "plastic wrap", "zip bag", "zip bags", "dustbin",
+    "washing liquid", "dish liquid"]],
+  ["personal care", ["shampoo", "conditioner", "toothpaste",
+    "toothbrush", "body wash", "shower gel", "deodorant", "perfume",
+    "body lotion", "lotion", "moisturizer", "moisturiser", "razor",
+    "shaving", "sanitary pad", "sanitary", "face wash", "hand wash",
+    "hand soap", "body soap", "cotton wool", "cotton buds",
+    "cotton pads", "cotton balls", "bandage", "plaster",
+    "mouthwash", "hair oil", "sunscreen", "nail cutter", "hair gel",
+    "face cream", "hand cream", "body spray", "lip balm",
+    "after shave", "aftershave", "soap"]],
+  ["spices", ["chilli powder", "chili powder", "chilli flakes",
+    "chili flakes", "dried chilli", "dried chili", "curry powder",
+    "turmeric", "cumin", "coriander powder", "coriander seed",
+    "mustard seed", "fennel", "fenugreek", "cardamom", "cloves",
+    "clove", "cinnamon", "nutmeg", "black pepper", "pepper powder",
+    "white pepper", "garam masala", "masala", "paprika", "saffron",
+    "bay leaf", "bay leaves", "maldive fish", "umbalakada",
+    "star anise", "asafoetida", "hing", "stock cube", "soup cube",
+    "seasoning", "spice", "spices", "curry paste", "chilli paste",
+    "sambol", "pol sambol", "seeni sambol"]],
+  ["drinks", ["coconut water", "king coconut", "orange juice",
+    "apple juice", "mango juice", "fruit juice", "juice", "soda",
+    "cola", "coke", "pepsi", "sprite", "fanta", "lemonade",
+    "soft drink", "mineral water", "drinking water", "energy drink",
+    "chocolate milk", "milkshake", "lassi", "faluda", "iced tea", "water"]],
+  ["pantry", ["coconut milk", "coconut cream", "coconut oil",
+    "olive oil", "cooking oil", "vegetable oil", "sunflower oil",
+    "sesame oil", "mustard oil", "peanut butter", "tomato paste",
+    "tomato sauce", "tomato puree", "baked beans", "soy sauce",
+    "soya sauce", "fish sauce", "oyster sauce", "chilli sauce",
+    "hot sauce", "ketchup", "mayonnaise", "mustard sauce", "vinegar",
+    "tamarind paste", "canned", "tinned", "dried fish", "sprats",
+    "rice", "basmati", "flour", "atta", "sugar", "jaggery", "salt",
+    "pasta", "spaghetti", "macaroni", "noodles", "noodle",
+    "vermicelli", "string hoppers", "oats", "oatmeal", "cereal",
+    "cornflakes", "lentils", "lentil", "dhal", "dal", "chickpeas",
+    "chickpea", "kadala", "kidney beans", "black beans", "soya meat",
+    "soya chunks", "tea", "coffee", "cocoa", "baking powder",
+    "baking soda", "yeast", "semolina", "couscous", "quinoa",
+    "olives", "olive", "honey", "jam", "marmalade", "nutella", "oil", "ghee",
+    "coconut powder", "desiccated coconut", "milk powder",
+    "powdered milk", "condensed milk"]],
+  ["snacks", ["banana chips", "potato chips", "chips", "crisps",
+    "biscuits", "biscuit", "cookies", "cookie", "crackers", "cracker",
+    "chocolate", "candy", "candies", "sweets", "toffee", "popcorn",
+    "cashew", "cashews", "peanuts", "peanut", "almonds", "almond",
+    "walnuts", "walnut", "pistachio", "mixed nuts", "nuts",
+    "chewing gum", "snack", "murukku", "mixture", "vadai", "vade",
+    "raisins", "raisin", "dried fruit", "dried fruits"]],
+  ["bakery", ["bread", "buns", "bun", "cake", "pastry", "pastries",
+    "croissant", "muffin", "muffins", "donut", "doughnut", "bagel",
+    "tortilla", "pita", "roti", "paratha", "naan", "rusk", "rusks",
+    "sandwich", "pie", "tart", "bakery", "samoli", "khubz", "kuboos"]],
+  ["meat", ["chicken", "beef", "mutton", "lamb", "pork", "bacon",
+    "ham", "sausage", "sausages", "meatballs", "meatball",
+    "minced meat", "mince", "turkey", "duck", "fish", "tuna",
+    "salmon", "sardines", "sardine", "mackerel", "prawns", "prawn",
+    "shrimps", "shrimp", "crab", "lobster", "squid", "cuttlefish",
+    "octopus", "anchovy", "anchovies", "seafood", "meat"]],
+  ["dairy", ["milk", "cheese", "yogurt", "yoghurt", "curd", "butter",
+    "margarine", "cream", "eggs", "egg", "paneer", "whey", "laban",
+    "labneh", "mozzarella"]],
+  ["vegetables", ["banana blossom", "banana heart", "banana leaves",
+    "banana leaf", "lemon grass", "lemongrass", "curry leaves",
+    "curry leaf", "coriander leaves", "coriander leaf", "mint leaves",
+    "mint leaf", "pandan leaves", "rampe", "ash plantain", "plantain",
+    "breadfruit", "sweet potato", "sweet potatoes", "green beans",
+    "long beans", "yard long beans", "winged beans", "winged bean",
+    "cluster beans", "french beans", "broad beans", "snow peas",
+    "green peas", "baby corn", "sweet corn", "bell pepper",
+    "capsicum", "green chilli", "green chili", "red chilli",
+    "red chili", "chillies", "chilies", "chilli", "chili",
+    "ladies fingers", "lady fingers", "ladys fingers", "okra",
+    "bitter gourd", "snake gourd", "ash gourd", "bottle gourd",
+    "ridge gourd", "drumstick", "drumsticks", "murunga",
+    "spring onions", "spring onion", "tomatoes", "tomato", "onions",
+    "onion", "shallots", "shallot", "potatoes", "potato", "garlic",
+    "ginger", "carrots", "carrot", "cucumber", "cabbage",
+    "cauliflower", "broccoli", "pumpkin", "beans", "bean", "peas",
+    "pea", "corn", "brinjal", "brinjals", "eggplant", "aubergine",
+    "leeks", "leek", "beetroot", "beet", "radish", "celery",
+    "lettuce", "spinach", "kale", "mushrooms", "mushroom",
+    "zucchini", "courgette", "squash", "yam", "manioc", "cassava",
+    "kohila", "gotukola", "mukunuwenna", "kankun", "moringa",
+    "parsley", "basil", "mint", "coriander", "turnip", "parsnip", "artichoke",
+    "asparagus", "lotus root", "taro", "colocasia", "arrowroot",
+    "jackfruit seeds", "vegetables", "vegetable", "veggies"]],
+  ["fruits", ["passion fruit", "dragon fruit", "star fruit",
+    "wood apple", "mango", "mangoes", "banana", "bananas", "papaya",
+    "pineapple", "watermelon", "melon", "grapes", "grape", "orange",
+    "oranges", "apple", "apples", "lemon", "lemons", "lime", "limes",
+    "pear", "pears", "peach", "peaches", "plum", "plums", "cherry",
+    "cherries", "strawberry", "strawberries", "blueberry",
+    "blueberries", "raspberry", "raspberries", "blackberry",
+    "blackberries", "kiwi", "avocado", "coconut", "coconuts",
+    "jackfruit", "rambutan", "mangosteen", "durian", "guava",
+    "pomegranate", "fig", "figs", "dates", "apricot", "apricots",
+    "nectarine", "tangerine", "mandarin", "grapefruit", "lychee",
+    "litchi", "longan", "carambola", "ambarella", "nelli",
+    "gooseberry", "tamarind", "king coconut", "fruits", "fruit"]]
+];
+
+// If the family renamed a category (e.g. Vegetables -> "Veg"), new
+// segregated items should land in their renamed category, not a
+// duplicate. Map each standard key to names that mean the same.
+const CATEGORY_ALIASES = {
+  vegetables: ["vegetables", "vegetable", "veg", "veggies", "veggie"],
+  fruits: ["fruits", "fruit"],
+  dairy: ["dairy", "dairy & eggs", "dairy and eggs", "eggs & dairy"],
+  meat: ["meat", "meat & seafood", "meat and seafood",
+         "seafood & meat", "meat & fish"],
+  bakery: ["bakery", "bread & bakery"],
+  pantry: ["pantry", "dry goods", "pantry / dry goods",
+           "pantry & dry goods"],
+  spices: ["spices", "spice"],
+  snacks: ["snacks", "snack"],
+  frozen: ["frozen", "freezer"],
+  drinks: ["drinks", "drink", "beverages", "beverage"],
+  "baby & kids": ["baby & kids", "baby and kids", "baby", "kids",
+                  "baby care", "children", "kids & baby"],
+  household: ["household", "home", "cleaning"],
+  "personal care": ["personal care", "personal", "toiletries",
+                    "bathroom"],
+  other: ["other"]
+};
+
+function normalizeItemName(name) {
+  const irregular = { chillies: "chilli", chilies: "chili",
+    tomatoes: "tomato", potatoes: "potato", mangoes: "mango",
+    leaves: "leaf", ladies: "lady", loaves: "loaf",
+    sweets: "sweets" }; // keep plural: sweet potato is a vegetable
+  return String(name || "").toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim().split(/\s+/).filter(Boolean)
+    .map((w) => {
+      if (irregular[w]) return irregular[w];
+      if (w.length > 3 && w.endsWith("ies")) return w.slice(0, -3) + "y";
+      if (w.length > 3 && w.endsWith("oes")) return w.slice(0, -2);
+      if (/(ses|xes|zes|ches|shes)$/.test(w)) return w.slice(0, -2);
+      if (w.length > 2 && w.endsWith("s") && !w.endsWith("ss"))
+        return w.slice(0, -1);
+      return w;
+    }).join(" ");
+}
+
+// Best category key for an item name, or null if unrecognized.
+function guessCategory(name) {
+  const padded = " " + normalizeItemName(name) + " ";
+  if (padded.trim().length < 2) return null;
+  // "Baby" vegetables are vegetables, not Baby & Kids.
+  if (/ baby (corn|spinach|potato|carrot|onion|leek|beetroot) /.test(padded))
+    return "vegetables";
+  for (const [category, keywords] of CATEGORY_RULES) {
+    for (const kw of keywords) {
+      if (padded.includes(" " + normalizeItemName(kw) + " "))
+        return category;
+    }
+  }
+  return null;
+}
+
+// Resolve a standard key to the family's actual category key,
+// honouring renames (Vegetables -> "Veg" keeps receiving vegetables).
+function resolveCategoryKey(standardKey) {
+  const aliases = CATEGORY_ALIASES[standardKey] || [standardKey];
+  const existing = (Array.isArray(state.categories) &&
+                    state.categories.length)
+    ? state.categories.map((c) => catKey(typeof c === "string" ? c : c.name))
+    : DEFAULT_CATEGORIES;
+  return aliases.find((a) => existing.includes(a)) || standardKey;
+}
+
+const isAutoSegregatable = (category) => {
+  const key = String(category || "").trim().toLowerCase();
+  return COMBINED_CATEGORIES.has(key) || GENERIC_CATEGORIES.has(key);
+};
+
+// Build the updated shared category list: Produce split into
+// Vegetables + Fruits (kept only if unrecognized items remain in
+// it), Spices/Snacks ensured, family renames and order preserved.
+function segregatedCategoryList(keepProduce) {
+  const current = (Array.isArray(state.categories) &&
+                   state.categories.length)
+    ? state.categories.map((c) => typeof c === "string"
+        ? { name: c, emoji: CATEGORY_EMOJI[catKey(c)] || "🛒" }
+        : { name: c.name, emoji: c.emoji || "🛒" })
+    : DEFAULT_CATEGORY_DEFS.map((c) => ({ name: c.name, emoji: c.emoji }));
+  const list = [];
+  const seen = new Set();
+  const pushEntry = (name, emoji) => {
+    const key = catKey(name);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    list.push({ name, emoji: emoji || CATEGORY_EMOJI[key] || "🛒" });
+  };
+  const pushDef = (key) => {
+    const def = DEFAULT_CATEGORY_DEFS.find((c) => c.key === key);
+    // Don't duplicate a renamed equivalent (e.g. "Veg").
+    if ((CATEGORY_ALIASES[key] || [key]).some((a) => seen.has(a))) return;
+    if (def) pushEntry(def.name, def.emoji);
+  };
+  for (const entry of current) {
+    if (COMBINED_CATEGORIES.has(catKey(entry.name))) {
+      pushDef("vegetables");
+      pushDef("fruits");
+      if (keepProduce) pushEntry(entry.name, entry.emoji);
+    } else {
+      pushEntry(entry.name, entry.emoji);
+    }
+  }
+  // Ensure the segregated categories exist, in shop order.
+  for (const key of ["vegetables", "fruits", "spices", "snacks",
+                     "baby & kids"]) {
+    if ((CATEGORY_ALIASES[key] || [key]).some((a) => seen.has(a)))
+      continue;
+    const def = DEFAULT_CATEGORY_DEFS.find((c) => c.key === key);
+    const order = DEFAULT_CATEGORIES.indexOf(key);
+    let at = list.findIndex((c) => {
+      const idx = DEFAULT_CATEGORIES.indexOf(catKey(c.name));
+      return idx !== -1 && idx > order;
+    });
+    if (at === -1) at = list.length;
+    list.splice(at, 0, { name: def.name, emoji: def.emoji });
+    seen.add(key);
+  }
+  return list;
+}
+
+let segregating = false;
+let segregationQueued = false;
+
+// Re-sort existing products/items/history that sit in the old
+// combined Produce or a generic category into their proper
+// category by name, persist the changes, and update the shared
+// category list. Idempotent; safe to call on every snapshot.
+async function segregateGroceries() {
+  if (!state.user || !state.familyDocLoaded) return;
+  if (segregating) { segregationQueued = true; return; }
+  segregating = true;
+  try {
+    const updates = []; // [collection, id, patch]
+    const plan = (doc, collection) => {
+      if (!isAutoSegregatable(doc.category)) return;
+      const guessed = guessCategory(doc.name);
+      if (!guessed) return;
+      const target = resolveCategoryKey(guessed);
+      if (catKey(doc.category) === target) return;
+      doc.category = target; // optimistic; snapshot confirms
+      updates.push([collection, doc.id, { category: target }]);
+    };
+    for (const p of state.products) plan(p, "products");
+    for (const i of state.items) plan(i, "items");
+    for (const trip of state.history) {
+      let changed = false;
+      for (const i of trip.items || []) {
+        if (!isAutoSegregatable(i.category)) continue;
+        const guessed = guessCategory(i.name);
+        if (!guessed) continue;
+        const target = resolveCategoryKey(guessed);
+        if (catKey(i.category) !== target) {
+          i.category = target;
+          changed = true;
+        }
+      }
+      if (changed) updates.push(["history", trip.id, { items: trip.items }]);
+    }
+
+    // Produce stays only if something unrecognized still sits in it.
+    const keepProduce = [...state.products, ...state.items]
+      .some((x) => COMBINED_CATEGORIES.has(
+        String(x.category || "").trim().toLowerCase()));
+    const newList = segregatedCategoryList(keepProduce);
+    const listChanged = JSON.stringify(newList) !==
+      JSON.stringify((Array.isArray(state.categories) &&
+                      state.categories.length)
+        ? state.categories.map((c) => typeof c === "string"
+            ? { name: c, emoji: CATEGORY_EMOJI[catKey(c)] || "🛒" }
+            : { name: c.name, emoji: c.emoji || "🛒" })
+        : DEFAULT_CATEGORY_DEFS.map(
+            (c) => ({ name: c.name, emoji: c.emoji })));
+
+    if (!updates.length && !listChanged) return;
+
+    if (DEMO_MODE) {
+      if (listChanged) state.categories = newList;
+      demoStore.save();
+      render();
+      return;
+    }
+    for (let n = 0; n < updates.length; n += 400) {
+      const batch = fb.fsMod.writeBatch(fb.db);
+      for (const [col, id, patch] of updates.slice(n, n + 400))
+        batch.update(docRef(col, id), patch);
+      await batch.commit();
+    }
+    if (listChanged) await saveCategories(newList);
+    if (updates.length) render();
+  } catch (err) {
+    console.error("segregateGroceries", err);
+  } finally {
+    segregating = false;
+    if (segregationQueued) {
+      segregationQueued = false;
+      segregateGroceries();
+    }
+  }
+}
+
+// ============================================================
 //  Inline editing — tap a value, edit it right there, ✓/Enter/
 //  tapping away saves. No full edit screen for quick changes.
 //  Markup: <span data-inline="items:ID:quantity:number">2</span>
@@ -586,9 +1022,19 @@ function startInlineEdit(el) {
       }
     } else {
       value = raw;
-      if (!value) { toast("Name can't be empty"); return; }
+      if (!value && field !== "note") {
+        toast("Name can't be empty"); return;
+      }
     }
     await updateDocById(collection, id, { [field]: value });
+    // Renamed to something recognizable while sitting in Produce/
+    // Other? Re-segregate it into its proper category.
+    if (field === "name" &&
+        (collection === "products" || collection === "items") &&
+        isAutoSegregatable(doc.category) && guessCategory(value)) {
+      await updateDocById(collection, id,
+        { category: resolveCategoryKey(guessCategory(value)) });
+    }
     toast("Saved ✓");
   });
 }
@@ -603,24 +1049,139 @@ function startCategoryRename(el) {
 }
 
 // ============================================================
-//  Monthly budget — groceries + dine out, monitored together
+//  Money structure — Aafir's own finance categories.
+//  Every group (and every item in it) can have its own separate
+//  monthly budget, plus one overall monthly budget (monthlyBudget
+//  on the family doc, shared with the Groceries/Dine Out card).
 // ============================================================
-function inCurrentMonth(dateMs) {
-  const now = new Date();
+const MONEY_STRUCTURE = [
+  { type: "income", groups: [
+    { key: "income", name: "Income", emoji: "💵", subs: [
+      "Salary", "Item Sold", "Selma's Income", "Loan-Rate Change",
+      "Gift", "Settlement"] } ] },
+  { type: "expense", groups: [
+    { key: "home", name: "Home", emoji: "🏠", area: "Living Country", subs: [
+      "Rent", "Other Room Related"] },
+    { key: "daily-living", name: "Daily Living", emoji: "🛒",
+      area: "Living Country", subs: [
+      "Food/Living Expense", "Phone", "Out Door", "Clothing", "Barber",
+      "Selma (Requirement)", "My Children"] },
+    { key: "transportation", name: "Transportation", emoji: "🚗",
+      area: "Living Country", subs: [
+      "Metro", "Taxi", "Car", "Petrol", "Car Maintenance", "Isthimara",
+      "Traffic Violation", "License", "Travelling"] },
+    { key: "entertainment", name: "Entertainment", emoji: "🎬",
+      area: "Living Country", subs: [
+      "Netflix", "Other Entertainment", "Family Entertainment",
+      "Badminton"] },
+    { key: "misc", name: "Misc Expense", emoji: "🧾",
+      area: "Living Country", subs: [
+      "Medical (Own)", "Family Visit (Visa & Ticket)",
+      "Family Visit Renewal", "Family Medical", "Umrah/Haj",
+      "Phone/iWatch", "Friends & Family Treat etc", "Office",
+      "Saudi Work Visa & Travelling", "Purchased Personal Item"] },
+    { key: "wedding", name: "Wedding", emoji: "💍",
+      area: "Living Country", subs: ["Total Wedding Expenses"] },
+    { key: "travel-sl", name: "Travel to SL", emoji: "✈️", area: "Other",
+      subs: ["Airfare & Exit Re-entry", "Vacation Expense", "Purchasing",
+      "SL Transportation/Expense", "Airport to AKP (Both Way)"] },
+    { key: "sl-expenses", name: "SL Expenses", emoji: "🇱🇰", area: "Other",
+      subs: ["To Home", "Family (Other Expense)", "Festival",
+      "Friends (Sri Lanka)", "SLT", "To Baby", "To Selma"] },
+    { key: "education", name: "Education", emoji: "🎓", area: "Other",
+      subs: ["Degree", "Professional (MRICS & etc)"] },
+    { key: "other", name: "Other", emoji: "🤲", area: "Other",
+      subs: ["Sathka / Zakath"] } ] },
+  { type: "loan", groups: [
+    { key: "loan", name: "Loan", emoji: "🤝", subs: [
+      "Dheen", "Safnas", "Hafik", "Rasad", "Rayees", "Mufazir",
+      "Abdullah", "Short Term (Splitwise)", "Father", "Selma", "Mujees",
+      "Rusana Aunty", "Deposit", "Other"] } ] },
+  { type: "investment", groups: [
+    { key: "investment", name: "Investment", emoji: "📈", subs: [
+      "Real Estate", "Vellamai"] } ] }
+];
+const MONEY_TYPES = { income: "Income", expense: "Expense",
+                      loan: "Loan", investment: "Investment" };
+const moneyGroups = (type) =>
+  (MONEY_STRUCTURE.find((t) => t.type === type) || { groups: [] }).groups;
+const allMoneyGroups = () =>
+  MONEY_STRUCTURE.flatMap((t) => t.groups.map((g) => ({ ...g, type: t.type })));
+const moneyGroupByKey = (key) => allMoneyGroups().find((g) => g.key === key);
+const subSlug = (sub) => String(sub || "").toLowerCase()
+  .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+const budgetKey = (groupKey, sub) =>
+  sub ? groupKey + "/" + subSlug(sub) : groupKey;
+
+// ---------- month helpers ----------
+function monthKeyOf(dateMs) {
   const d = new Date(dateMs);
-  return d.getFullYear() === now.getFullYear() &&
-         d.getMonth() === now.getMonth();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
 }
-function monthSpentBreakdown() {
+const currentMonthKey = () => monthKeyOf(Date.now());
+const inMonth = (dateMs, ym) => monthKeyOf(dateMs) === ym;
+function shiftMonth(ym, delta) {
+  const [y, m] = ym.split("-").map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  return monthKeyOf(d.getTime());
+}
+function monthLabel(ym) {
+  const [y, m] = ym.split("-").map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString(undefined,
+    { month: "long", year: "numeric" });
+}
+function inCurrentMonth(dateMs) { return inMonth(dateMs, currentMonthKey()); }
+
+// Groceries + dine out for a month. These auto-count ONCE as
+// Daily Living → Food/Living Expense in Money (never also as
+// manual transactions), so nothing is double counted.
+function foodBreakdown(ym) {
   const groceries = state.history
-    .filter((t) => inCurrentMonth(t.date))
+    .filter((t) => inMonth(t.date, ym))
     .reduce((sum, t) => sum + (Number(t.total) || 0), 0);
   const dineout = state.dineout
-    .filter((e) => inCurrentMonth(e.date))
+    .filter((e) => inMonth(e.date, ym))
     .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
   return { groceries, dineout, total: groceries + dineout };
 }
-function monthSpent() { return monthSpentBreakdown().total; }
+function monthSpentBreakdown() { return foodBreakdown(currentMonthKey()); }
+
+// Full Money totals for one month.
+function moneySummary(ym) {
+  const entries = state.money.filter((e) => inMonth(e.date, ym));
+  const sum = (fn) => entries.filter(fn)
+    .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+  const income = sum((e) => e.type === "income");
+  const loanPaid = sum((e) => e.type === "loan" && e.direction !== "borrowed");
+  const loanBorrowed = sum((e) => e.type === "loan" && e.direction === "borrowed");
+  const investment = sum((e) => e.type === "investment");
+  const manualExpenses = sum((e) => e.type === "expense");
+  const food = foodBreakdown(ym);
+  const expenses = manualExpenses + food.total; // auto food included once
+  const overallSpent = expenses + loanPaid + investment; // all money out
+  const balance = income + loanBorrowed - overallSpent;
+  // Spent per group and per item (for separate budgets).
+  const groupSpent = {}, subSpent = {};
+  const add = (group, sub, amt) => {
+    groupSpent[group] = (groupSpent[group] || 0) + amt;
+    if (sub) {
+      const k = budgetKey(group, sub);
+      subSpent[k] = (subSpent[k] || 0) + amt;
+    }
+  };
+  for (const e of entries) {
+    if (e.type === "income") continue;
+    if (e.type === "loan" && e.direction === "borrowed") continue;
+    add(e.group, e.sub, Number(e.amount) || 0);
+  }
+  add("daily-living", "Food/Living Expense", food.total);
+  return { entries, income, expenses, manualExpenses, food, loanPaid,
+           loanBorrowed, investment, overallSpent, balance,
+           groupSpent, subSpent };
+}
+// Overall-budget spent this month = ALL money out (expenses incl.
+// groceries/dine out + loan paid + investment).
+function monthSpent() { return moneySummary(currentMonthKey()).overallSpent; }
 
 async function saveBudget(value) {
   // value: number > 0, or null to clear.
@@ -648,9 +1209,10 @@ async function saveBudget(value) {
 
 async function editBudget() {
   const entered = await amountDialog({
-    title: "Monthly budget",
-    message: "How much do you want to spend each month on groceries " +
-             "and dine out together?",
+    title: "Overall monthly budget",
+    message: "Your overall monthly budget — everything together: " +
+             "groceries, dine out, all expenses, loan payments and " +
+             "investment. Separate category budgets live in 💰 Money.",
     value: state.budget ? String(state.budget) : "",
     okLabel: "Save budget",
     hint: "Leave empty (or 0) to remove the budget."
@@ -665,12 +1227,15 @@ async function editBudget() {
 }
 
 function budgetCardHtml() {
-  const { groceries, dineout, total: spent } = monthSpentBreakdown();
-  const breakdown = `🛒 Groceries ${money(groceries)} · ` +
-                    `🍽️ Dine out ${money(dineout)}`;
+  const s = moneySummary(currentMonthKey());
+  const spent = s.overallSpent;
+  const other = spent - s.food.total;
+  const breakdown = `🛒 Groceries ${money(s.food.groceries)} · ` +
+                    `🍽️ Dine out ${money(s.food.dineout)}` +
+                    (other > 0 ? ` · 💰 Other ${money(other)}` : "");
   if (!state.budget) {
     return `<div class="card budget-card">
-      <div class="budget-head"><span>💰 Monthly budget</span>
+      <div class="budget-head"><span>💰 Overall monthly budget</span>
         <button type="button" class="btn btn-small" data-edit-budget>
           Set budget</button></div>
       <p class="hint" style="margin:4px 0 0">Spent this month:
@@ -681,7 +1246,7 @@ function budgetCardHtml() {
   const pct = Math.min(100, Math.round(spent / state.budget * 100));
   const over = remaining < 0;
   return `<div class="card budget-card">
-    <div class="budget-head"><span>💰 Monthly budget</span>
+    <div class="budget-head"><span>💰 Overall monthly budget</span>
       <button type="button" class="btn btn-small btn-ghost" data-edit-budget>
         Edit</button></div>
     <div class="budget-remaining ${over ? "over" : ""}">
@@ -710,7 +1275,7 @@ function render() {
   const tabBar = $(".tab-bar");
   if (tabBar) tabBar.hidden = state.section !== "groceries";
   document.body.classList.toggle("dineout-section",
-    state.section === "dineout");
+    state.section === "dineout" || state.section === "money");
   $$(".tab-bar button").forEach((b) =>
     b.classList.toggle("active", b.dataset.tab === state.tab));
   const open = state.items.filter((i) => !i.checked).length;
@@ -718,14 +1283,17 @@ function render() {
   badge.hidden = open === 0;
   badge.textContent = open;
 
-  // Budget monitors groceries + dine out together and stays visible
-  // in both top-level sections.
+  // Overall budget monitors everything together and stays visible
+  // in all top-level sections.
   const slot = $("#budget-slot");
   if (slot) { slot.innerHTML = budgetCardHtml(); bindBudget(); }
 
   const view = $("#view");
   if (state.section === "dineout") {
     view.innerHTML = dineoutView(); bindDineout();
+  }
+  else if (state.section === "money") {
+    view.innerHTML = moneyView(); bindMoney();
   }
   else if (state.tab === "add") view.innerHTML = addView(), bindAdd();
   else if (state.tab === "list") view.innerHTML = listView(), bindList();
@@ -789,9 +1357,9 @@ function addResultsHtml() {
   if (!state.products.length) {
     html += `<div class="card empty"><span class="big">🥦</span>
       No products yet. Products are your saved presets — import the
-      starter set, or add your own below.<br><br>
+      daily essentials set, or add your own below.<br><br>
       <button type="button" class="btn btn-primary" id="add-seed-import">
-        Import starter products (${(window.SEED_PRODUCTS || []).length})</button>
+        Import daily essentials (${(window.SEED_PRODUCTS || []).length} items)</button>
       </div>`;
   } else if (!visible.length) {
     html += `<div class="card empty"><span class="big">🔍</span>
@@ -874,7 +1442,12 @@ function newProductFormHtml() {
       <div class="form-row">
         <label class="field">Category
           <select id="new-category">${categoryOptionsHtml(
-            state.addCategory === "all" ? "other" : state.addCategory)}</select>
+            // Auto-segregate from the name (banana -> Fruits) unless
+            // a specific category tab was chosen; still editable.
+            guessCategory(state.newProductName)
+              ? resolveCategoryKey(guessCategory(state.newProductName))
+              : (state.addCategory === "all" ? "other"
+                 : state.addCategory))}</select>
         </label>
         <label class="field">Price each (optional)
           <input id="new-price" type="number" min="0" step="any" placeholder="0.00">
@@ -1002,12 +1575,25 @@ function bindAdd() {
 
   const newForm = $("#new-product-form");
   if (newForm) {
+    // Category follows the name (auto-segregation) until the user
+    // picks a category themselves.
+    const catSelect = $("#new-category");
+    catSelect.addEventListener("change", () =>
+      catSelect.dataset.touched = "1");
+    $("#new-name").addEventListener("input", (e) => {
+      if (catSelect.dataset.touched) return;
+      const guessed = guessCategory(e.target.value);
+      if (guessed) catSelect.value = resolveCategoryKey(guessed);
+    });
     $("#new-cancel").onclick = () => { state.showNewProduct = false; render(); };
     newForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       const name = $("#new-name").value.trim();
       if (!name) return;
-      const category = $("#new-category").value;
+      let category = $("#new-category").value;
+      if (!$("#new-category").dataset.touched &&
+          isAutoSegregatable(category) && guessCategory(name))
+        category = resolveCategoryKey(guessCategory(name));
       const data = {
         name,
         emoji: $("#new-emoji").value.trim() || categoryEmoji(category),
@@ -1086,12 +1672,28 @@ async function addItem(data) {
   let product = data.productId
     ? state.products.find((p) => p.id === data.productId)
     : findProductByName(data.name);
+  // Auto-segregate: a preset's specific category wins; otherwise a
+  // Produce/blank/Other category is sorted by name (banana -> Fruits).
+  const guessed = guessCategory(data.name);
+  let category = data.category;
+  if (product && !isAutoSegregatable(product.category)) {
+    category = product.category;
+  } else if (isAutoSegregatable(category) && guessed) {
+    category = resolveCategoryKey(guessed);
+  } else if (product && isAutoSegregatable(category) &&
+             !isAutoSegregatable(product.category)) {
+    category = product.category;
+  }
   if (!product) {
     product = await createDoc("products", {
-      name: data.name, emoji: data.emoji, category: data.category,
+      name: data.name, emoji: data.emoji, category,
       unit: data.unit, shop: data.shop || "",
       price: data.price ?? "", boughtCount: 0
     });
+  } else if (isAutoSegregatable(product.category) &&
+             !isAutoSegregatable(category)) {
+    product.category = category;
+    await updateDocById("products", product.id, { category });
   }
   // Already on the list? Merge into that row instead of creating a
   // duplicate (the old behaviour behind the double History entries).
@@ -1109,13 +1711,16 @@ async function addItem(data) {
     };
     if (!(Number(existing.price) > 0) && Number(data.price) > 0)
       patch.price = data.price;
+    if (isAutoSegregatable(existing.category) &&
+        !isAutoSegregatable(category))
+      patch.category = category;
     if (!existing.productId) patch.productId = product.id;
     await updateDocById("items", existing.id, patch);
     return { ...existing, ...patch };
   }
   return createDoc("items", {
     productId: product.id, name: data.name, emoji: data.emoji,
-    category: data.category, quantity: data.quantity, unit: data.unit,
+    category, quantity: data.quantity, unit: data.unit,
     shop: data.shop || "", price: data.price ?? "", note: data.note || "",
     checked: false, createdAt: Date.now(),
     createdBy: state.user ? state.user.username : ""
@@ -1264,7 +1869,7 @@ function shopView() {
   // Group under category headings, in a sensible shop order.
   const groups = new Map();
   for (const item of state.items) {
-    const key = (item.category || "other").toLowerCase();
+    const key = catKey(item.category);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
@@ -1502,13 +2107,13 @@ function productsView() {
                value="${esc(state.productSearch)}" autocomplete="off"></label>
       ${categoryTabsHtml(state.productCategory, "cat")}
       <button id="seed-import" class="btn btn-ghost btn-block" type="button">
-        Import starter products (${(window.SEED_PRODUCTS || []).length} common staples)
+        Import daily essentials (${(window.SEED_PRODUCTS || []).length} items — adds only missing ones)
       </button>
     </div>
 
     ${visible.length === 0 ? `<div class="card empty">
       <span class="big">🥦</span>No products match.<br>
-      Add one above or import the starter set.</div>` : ""}
+      Add one above or import the daily essentials set.</div>` : ""}
     ${ordered.map((cat) => groupTitleHtml(cat) +
       groups.get(cat).sort(byName).map((p) => {
         const expanded = state.expandedProductId === p.id;
@@ -1555,14 +2160,27 @@ function productsView() {
 }
 
 function bindProducts() {
+  // Category follows the name (auto-segregation) until the user
+  // picks a category themselves.
+  const prodCat = $("#prod-category");
+  prodCat.addEventListener("change", () => prodCat.dataset.touched = "1");
+  $("#prod-name").addEventListener("input", (e) => {
+    if (prodCat.dataset.touched) return;
+    const guessed = guessCategory(e.target.value);
+    if (guessed) prodCat.value = resolveCategoryKey(guessed);
+  });
   $("#product-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    let category = $("#prod-category").value;
+    const prodName = $("#prod-name").value.trim();
+    if (!$("#prod-category").dataset.touched &&
+        isAutoSegregatable(category) && guessCategory(prodName))
+      category = resolveCategoryKey(guessCategory(prodName));
     const data = {
-      name: $("#prod-name").value.trim(),
-      emoji: $("#prod-emoji").value.trim() ||
-        categoryEmoji($("#prod-category").value),
+      name: prodName,
+      emoji: $("#prod-emoji").value.trim() || categoryEmoji(category),
       unit: $("#prod-unit").value,
-      category: $("#prod-category").value,
+      category,
       shop: $("#prod-shop").value.trim(),
       price: $("#prod-price").value === "" ? "" : Number($("#prod-price").value)
     };
@@ -1642,25 +2260,84 @@ function bindProducts() {
   });
 }
 
-async function importSeed() {
-  const seed = window.SEED_PRODUCTS || [];
-  const existing = new Set(state.products.map((p) => p.name.toLowerCase()));
-  const fresh = seed.filter((p) => !existing.has(p.name.toLowerCase()));
-  if (!fresh.length) { toast("Starter products are already imported"); return; }
+// Seed items missing from the catalogue, by normalized name, so
+// existing products (and the family's edits/prices) are untouched.
+function missingSeedProducts() {
+  const existing = new Set(state.products.map(
+    (p) => normalizeItemName(p.name)));
+  // Honour renamed categories (Vegetables -> "Veg") on import.
+  return (window.SEED_PRODUCTS || [])
+    .filter((p) => !existing.has(normalizeItemName(p.name)))
+    .map((p) => ({ ...p, category: resolveCategoryKey(p.category) }));
+}
+
+// Add missing seed items; optionally stamp the seed version so the
+// auto-merge never re-adds items the family later deletes. The
+// marker is a hidden doc in the products collection — members may
+// write products under the current rules, so no rules change and
+// no family-doc field is needed.
+async function addMissingSeed(markVersion) {
+  const fresh = missingSeedProducts();
+  if (DEMO_MODE) {
+    for (const p of fresh)
+      state.products.push({ id: uid(), shop: "", price: "",
+                            boughtCount: 0, ...p });
+    if (markVersion) state.seedVersion = SEED_VERSION;
+    demoStore.save();
+    return fresh.length;
+  }
+  const batch = fb.fsMod.writeBatch(fb.db);
+  for (const p of fresh) {
+    batch.set(docRef("products", uid()),
+      { shop: "", price: "", boughtCount: 0, ...p });
+  }
+  if (markVersion) {
+    batch.set(docRef("products", SEED_MARKER_ID),
+      { seedVersion: SEED_VERSION, hidden: true });
+    state.seedVersion = SEED_VERSION; // optimistic; snapshot confirms
+  }
+  await batch.commit();
+  return fresh.length;
+}
+
+let seedMerging = false;
+let seedMergeAttempted = false;
+
+// One-time auto-merge per seed version: when the catalogue grows
+// (e.g. the LuLu-style daily essentials incl. Baby & Kids), the
+// new items appear in Products/Add by themselves, once, for the
+// whole family. Deleted items do not come back.
+async function maybeMergeSeed() {
+  if (!state.user || !state.familyDocLoaded || !state.productsLoaded)
+    return;
+  if (seedMerging || seedMergeAttempted) return;
+  if (state.seedVersion >= SEED_VERSION) return;
+  seedMerging = true;
+  seedMergeAttempted = true;
   try {
-    if (DEMO_MODE) {
-      for (const p of fresh)
-        state.products.push({ id: uid(), shop: "", price: "", boughtCount: 0, ...p });
-      demoStore.save();
-    } else {
-      const batch = fb.fsMod.writeBatch(fb.db);
-      for (const p of fresh) {
-        batch.set(docRef("products", uid()),
-          { shop: "", price: "", boughtCount: 0, ...p });
-      }
-      await batch.commit();
+    const hadCatalogue = state.products.length > 0;
+    const added = await addMissingSeed(true);
+    if (added > 0) {
+      toast(hadCatalogue
+        ? added + " daily essentials added to Products 🍼"
+        : "Daily essentials catalogue ready (" + added + " items)");
+      render();
     }
-    toast(fresh.length + " starter products imported");
+  } catch (err) {
+    // Leave seedVersion unstamped; next sign-in retries. The
+    // manual import button in Products/Add still works.
+    console.error("maybeMergeSeed", err);
+  } finally {
+    seedMerging = false;
+  }
+}
+
+async function importSeed() {
+  try {
+    const added = await addMissingSeed(true);
+    toast(added > 0
+      ? added + " daily essentials imported"
+      : "Daily essentials are already imported");
     render();
   } catch (err) { console.error(err); toast("Import failed — try again."); }
 }
@@ -1795,8 +2472,8 @@ function dineoutView() {
         <input id="dineout-note" placeholder="e.g. with family"></label>
       <button class="btn btn-primary btn-block" type="submit">
         Add dine out</button>
-      <p class="hint" style="margin:0">Counts into the same monthly
-        budget as groceries, above.</p>
+      <p class="hint" style="margin:0">Counts into the overall budget
+        above, and as Daily Living → Food/Living Expense in 💰 Money.</p>
     </form>
     <div class="total-bar"><span>Dine out this month</span>
       <span class="amount">${money(monthTotal)}</span></div>
@@ -1884,6 +2561,368 @@ function bindDineout() {
     if (e && await confirmDialog(
       `Delete dine-out entry “${e.name}” (${money(e.amount)})?`, "Delete")) {
       await deleteDocById("dineout", e.id);
+      toast("Entry deleted");
+    }
+  });
+}
+
+
+// ---------- Money (top-level section) ----------
+// Income / Expense / Loan / Investment with Aafir's full structure.
+// Separate monthly budget per group AND per item, plus the overall
+// budget (monthlyBudget). Groceries + dine out auto-count once as
+// Daily Living → Food/Living Expense; they are not transactions.
+async function saveBudgets() {
+  if (DEMO_MODE) { demoStore.save(); render(); return; }
+  try {
+    await fb.fsMod.setDoc(docRef("money", BUDGETS_MARKER_ID),
+      { budgets: state.budgets }, { merge: true });
+  } catch (err) {
+    console.error(err);
+    toast("Budget kept on this phone — publish the updated " +
+          "Firestore rules to share it.");
+  }
+  render();
+}
+
+async function editSeparateBudget(key, label) {
+  const current = Number(state.budgets[key]) || 0;
+  const entered = await amountDialog({
+    title: label + " budget",
+    message: "Separate monthly budget for " + label + ".",
+    value: current ? String(current) : "",
+    okLabel: "Save budget",
+    hint: "Leave empty (or 0) to remove this budget."
+  });
+  if (entered === null) return;
+  const n = Number(entered);
+  if (entered !== "" && (!Number.isFinite(n) || n < 0)) {
+    toast("Please enter a valid amount"); return;
+  }
+  if (!entered || n === 0) delete state.budgets[key];
+  else state.budgets[key] = Math.round(n * 100) / 100;
+  await saveBudgets();
+  toast("Budget saved ✓");
+}
+
+function budgetProgressHtml(spent, budget) {
+  if (!budget) return "";
+  const pct = Math.min(100, Math.round(spent / budget * 100));
+  const remaining = budget - spent;
+  return `<div class="progress-wrap" style="margin-top:6px">
+      <div class="progress-bar ${remaining < 0 ? "over" : ""}"
+        style="width:${pct}%"></div></div>
+    <div class="meta">${money(spent)} of ${money(budget)} (${pct}%) · ` +
+    (remaining >= 0
+      ? `<strong>${money(remaining)} remaining</strong>`
+      : `<strong class="money-over">${money(-remaining)} over</strong>`) +
+    `</div>`;
+}
+
+function moneyView() {
+  const ym = state.moneyMonth || currentMonthKey();
+  const s = moneySummary(ym);
+  const isCurrent = ym === currentMonthKey();
+  const f = state.moneyForm;
+  const groups = moneyGroups(f.type);
+  if (!groups.some((g) => g.key === f.group)) f.group = groups[0].key;
+  const group = groups.find((g) => g.key === f.group);
+  if (!group.subs.includes(f.sub)) f.sub = group.subs[0];
+  const todayStr = dateInputValue(Date.now());
+
+  const summaryCard = (label, value, cls = "") => `
+    <div class="money-summary-card ${cls}">
+      <span>${label}</span><strong>${money(value)}</strong></div>`;
+  const overallRemaining = state.budget ? state.budget - s.overallSpent : null;
+
+  // Separate budgets: every group + every item.
+  const budgetGroups = allMoneyGroups().filter((g) => g.type !== "income");
+  const budgetsHtml = budgetGroups.map((g) => {
+    const spent = s.groupSpent[g.key] || 0;
+    const budget = Number(state.budgets[g.key]) || 0;
+    const subs = g.subs.map((sub) => {
+      const k = budgetKey(g.key, sub);
+      const subSpentAmt = s.subSpent[k] || 0;
+      const subBudget = Number(state.budgets[k]) || 0;
+      return `<div class="money-sub-row">
+        <span class="money-sub-name">${esc(sub)}</span>
+        <span class="money-sub-spent">${money(subSpentAmt)}${
+          subBudget ? " / " + money(subBudget) : ""}</span>
+        <button type="button" class="btn btn-small btn-ghost"
+          data-budget-key="${esc(k)}" data-budget-label="${esc(sub)}">
+          ${subBudget ? "Edit" : "Set budget"}</button>
+      </div>${subBudget ? budgetProgressHtml(subSpentAmt, subBudget) : ""}`;
+    }).join("");
+    return `<div class="card money-budget-card">
+      <div class="budget-head">
+        <span>${g.emoji} ${esc(g.name)}${
+          g.area ? ` <small class="money-area">${esc(g.area)}</small>` : ""}</span>
+        <button type="button" class="btn btn-small ${budget ? "btn-ghost" : ""}"
+          data-budget-key="${esc(g.key)}" data-budget-label="${esc(g.name)}">
+          ${budget ? "Edit budget" : "Set budget"}</button>
+      </div>
+      <div class="meta">Spent <strong>${money(spent)}</strong>${
+        budget ? "" : " · no separate budget set"}</div>
+      ${budgetProgressHtml(spent, budget)}
+      <div class="money-subs">${subs}</div>
+    </div>`;
+  }).join("");
+
+  // Entries grouped by type, then group.
+  const entryHtml = (e) => {
+    const g = moneyGroupByKey(e.group);
+    const borrowed = e.type === "loan" && e.direction === "borrowed";
+    const sign = e.type === "income" || borrowed ? "+" : "−";
+    const expanded = state.expandedMoneyId === e.id;
+    const dateLabel = new Date(e.date).toLocaleDateString(undefined,
+      { day: "numeric", month: "short" });
+    return `<div class="row">
+      <div class="emoji">${g ? g.emoji : "💰"}</div>
+      <div class="main">
+        <div class="name">${esc(e.sub)}${
+          e.type === "loan" ? ` <small class="money-area">${
+            borrowed ? "borrowed" : "paid"}</small>` : ""}</div>
+        <div class="meta">${esc(dateLabel)} · ${
+          g ? esc(g.name) : esc(e.group)} ·
+          <span data-inline="money:${esc(e.id)}:note:text">${
+            e.note ? esc(e.note) : "＋ note"}</span></div>
+      </div>
+      <div class="dineout-amount ${sign === "+" ? "money-in" : ""}">${sign}<span
+        data-inline="money:${esc(e.id)}:amount:number">${money(e.amount)}</span></div>
+      <div class="row-actions">
+        <button type="button" class="icon-btn" data-edit-money="${esc(e.id)}"
+                aria-label="More details" aria-expanded="${expanded}">✏️</button>
+        <button type="button" class="icon-btn" data-del-money="${esc(e.id)}"
+                aria-label="Delete entry">🗑️</button>
+      </div>
+    </div>
+    ${expanded ? `<form class="card details-form" data-money-details="${esc(e.id)}">
+      <div class="form-row">
+        <label class="field">Date
+          <input name="date" type="date" value="${esc(dateInputValue(e.date))}"></label>
+        <label class="field">Note (optional)
+          <input name="note" value="${esc(e.note || "")}"></label>
+      </div>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-ghost" data-details-cancel>Cancel</button>
+        <button type="submit" class="btn btn-primary">Save</button>
+      </div>
+    </form>` : ""}`;
+  };
+
+  const autoFoodHtml = s.food.total > 0 ? `<div class="row money-auto-row">
+      <div class="emoji">🛒</div>
+      <div class="main">
+        <div class="name">Groceries + Dine Out <small class="money-area">auto</small></div>
+        <div class="meta">Daily Living · Food/Living Expense ·
+          🛒 ${money(s.food.groceries)} · 🍽️ ${money(s.food.dineout)}
+          — counted automatically, not a manual entry</div>
+      </div>
+      <div class="dineout-amount">−${money(s.food.total)}</div>
+    </div>` : "";
+
+  const typeSections = MONEY_STRUCTURE.map(({ type }) => {
+    const list = s.entries.filter((e) => e.type === type)
+      .sort((a, b) => (b.date || 0) - (a.date || 0));
+    if (!list.length && !(type === "expense" && autoFoodHtml)) return "";
+    const total = type === "income" ? s.income
+      : type === "expense" ? s.expenses
+      : type === "loan" ? s.loanPaid - s.loanBorrowed
+      : s.investment;
+    return `<div class="group-title">${MONEY_TYPES[type]} — ${money(total)}</div>` +
+      (type === "expense" ? autoFoodHtml : "") +
+      list.map(entryHtml).join("");
+  }).join("");
+
+  return `<h2>💰 Money</h2>
+    <div class="money-month-nav">
+      <button type="button" class="btn btn-small" data-money-month="-1"
+        aria-label="Previous month">‹</button>
+      <strong>${esc(monthLabel(ym))}</strong>
+      <button type="button" class="btn btn-small" data-money-month="1"
+        aria-label="Next month">›</button>
+      ${isCurrent ? "" : `<button type="button" class="btn btn-small btn-ghost"
+        data-money-month="0">This month</button>`}
+    </div>
+    <div class="money-summary">
+      ${summaryCard("💵 Income", s.income, "in")}
+      ${summaryCard("🧾 Expenses", s.expenses)}
+      ${summaryCard("🤝 Loan paid", s.loanPaid)}
+      ${summaryCard("📈 Investment", s.investment)}
+      ${s.loanBorrowed ? summaryCard("🤝 Loan borrowed", s.loanBorrowed, "in") : ""}
+      ${summaryCard("⚖️ Balance", s.balance, s.balance >= 0 ? "in" : "over")}
+    </div>
+    <div class="card budget-card">
+      <div class="budget-head"><span>💰 Overall budget — ${esc(monthLabel(ym))}</span>
+        <button type="button" class="btn btn-small btn-ghost" data-edit-budget>
+          ${state.budget ? "Edit" : "Set budget"}</button></div>
+      ${state.budget ? `
+        <div class="budget-remaining ${overallRemaining < 0 ? "over" : ""}">
+          ${overallRemaining < 0
+            ? money(-overallRemaining) + " over budget"
+            : money(overallRemaining) + " remaining"}</div>
+        ${budgetProgressHtml(s.overallSpent, state.budget)}
+        <p class="hint">Overall spent = expenses ${money(s.expenses)} +
+          loan paid ${money(s.loanPaid)} + investment ${money(s.investment)}.</p>`
+      : `<p class="hint">Spent <strong>${money(s.overallSpent)}</strong> in
+          ${esc(monthLabel(ym))}. Set an overall budget to see remaining.</p>`}
+    </div>
+
+    <form id="money-form" class="card form-grid">
+      <div class="section-label" style="margin:0">Add entry</div>
+      <div class="form-row">
+        <label class="field">Type
+          <select id="money-type">${Object.entries(MONEY_TYPES).map(([v, l]) =>
+            `<option value="${v}" ${f.type === v ? "selected" : ""}>${l}</option>`
+          ).join("")}</select></label>
+        <label class="field">Category
+          <select id="money-group">${groups.map((g) =>
+            `<option value="${esc(g.key)}" ${f.group === g.key ? "selected" : ""}>${
+              g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>
+      </div>
+      <label class="field">Item
+        <select id="money-sub">${group.subs.map((sub) =>
+          `<option value="${esc(sub)}" ${f.sub === sub ? "selected" : ""}>${
+            esc(sub)}</option>`).join("")}</select></label>
+      ${f.type === "loan" ? `<label class="field">Direction
+        <select id="money-direction">
+          <option value="paid" ${f.direction === "paid" ? "selected" : ""}>
+            Paid — money out</option>
+          <option value="borrowed" ${f.direction === "borrowed" ? "selected" : ""}>
+            Borrowed — money in</option>
+        </select></label>` : ""}
+      <div class="form-row">
+        <label class="field">Amount
+          <input id="money-amount" type="number" min="0" step="any"
+                 inputmode="decimal" required placeholder="0.00"></label>
+        <label class="field">Date
+          <input id="money-date" type="date" value="${todayStr}"></label>
+      </div>
+      <label class="field">Note (optional)
+        <input id="money-note" autocomplete="off" placeholder="e.g. June rent"></label>
+      <button class="btn btn-primary btn-block" type="submit">Add entry</button>
+      <p class="hint" style="margin:0">Groceries and dine out are added
+        automatically under Daily Living → Food/Living Expense — don't
+        enter them again here.</p>
+    </form>
+
+    <div class="section-label">Entries — ${esc(monthLabel(ym))}</div>
+    ${typeSections || `<div class="card empty"><span class="big">💰</span>
+      No entries in ${esc(monthLabel(ym))} yet.<br>Add income, expenses,
+      loan payments or investment above.</div>`}
+
+    <div class="section-label">Separate budgets</div>
+    <p class="hint" style="margin-bottom:10px">Every category and every
+      item can have its own monthly budget, separate from the overall
+      budget above.</p>
+    ${budgetsHtml}`;
+}
+
+async function addMoneyEntry({ type, group, sub, direction, amount, date, note }) {
+  const entry = {
+    type, group, sub,
+    direction: type === "loan" ? (direction === "borrowed" ? "borrowed" : "paid") : "",
+    amount: Math.round((Number(amount) || 0) * 100) / 100,
+    date: Number(date) || Date.now(),
+    note: String(note || "").trim(),
+    addedBy: state.user ? state.user.username : "",
+    createdAt: Date.now()
+  };
+  if (!(entry.amount > 0) || !MONEY_TYPES[type] || !moneyGroupByKey(group))
+    return null;
+  return createDoc("money", entry);
+}
+
+function bindMoney() {
+  $$("[data-money-month]").forEach((b) => b.onclick = () => {
+    const delta = Number(b.dataset.moneyMonth);
+    const ym = state.moneyMonth || currentMonthKey();
+    state.moneyMonth = delta === 0 ? null : shiftMonth(ym, delta);
+    if (state.moneyMonth === currentMonthKey()) state.moneyMonth = null;
+    render();
+  });
+  bindBudget(); // overall budget Edit button inside Money view
+  $$("[data-budget-key]").forEach((b) => b.onclick = () =>
+    editSeparateBudget(b.dataset.budgetKey, b.dataset.budgetLabel));
+
+  const typeSel = $("#money-type"), groupSel = $("#money-group"),
+        subSel = $("#money-sub"), dirSel = $("#money-direction");
+  if (typeSel) typeSel.onchange = () => {
+    state.moneyForm.type = typeSel.value;
+    state.moneyForm.group = moneyGroups(typeSel.value)[0].key;
+    state.moneyForm.sub = moneyGroups(typeSel.value)[0].subs[0];
+    render();
+  };
+  if (groupSel) groupSel.onchange = () => {
+    state.moneyForm.group = groupSel.value;
+    const g = moneyGroupByKey(groupSel.value);
+    state.moneyForm.sub = g ? g.subs[0] : "";
+    render();
+  };
+  if (subSel) subSel.onchange = () => { state.moneyForm.sub = subSel.value; };
+  if (dirSel) dirSel.onchange = () => {
+    state.moneyForm.direction = dirSel.value;
+  };
+
+  const form = $("#money-form");
+  if (form) form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const amount = Number($("#money-amount").value);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast("Please enter the amount"); return;
+    }
+    const dateVal = $("#money-date").value;
+    const date = dateVal
+      ? new Date(dateVal + "T12:00:00").getTime() : Date.now();
+    try {
+      const saved = await addMoneyEntry({
+        type: state.moneyForm.type, group: state.moneyForm.group,
+        sub: state.moneyForm.sub, direction: state.moneyForm.direction,
+        amount, date, note: $("#money-note").value });
+      if (!saved) { toast("Please check the entry"); return; }
+      // Jump to the entry's month so it is visible straight away.
+      const ym = monthKeyOf(date);
+      state.moneyMonth = ym === currentMonthKey() ? null : ym;
+      toast("Entry added 💰");
+      render();
+    } catch (err) {
+      console.error(err);
+      toast("Could not save — publish the updated Firestore rules " +
+            "if this is the first Money entry.");
+    }
+  });
+
+  $$("[data-edit-money]").forEach((b) => b.onclick = () => {
+    state.expandedMoneyId =
+      state.expandedMoneyId === b.dataset.editMoney
+        ? null : b.dataset.editMoney;
+    render();
+  });
+  $$("[data-money-details]").forEach((formEl) => {
+    formEl.querySelector("[data-details-cancel]").onclick = () => {
+      state.expandedMoneyId = null; render();
+    };
+    formEl.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const get = (n) => formEl.querySelector(`[name="${n}"]`).value;
+      const dateVal = get("date");
+      try {
+        await updateDocById("money", formEl.dataset.moneyDetails, {
+          note: get("note").trim(),
+          date: dateVal ? new Date(dateVal + "T12:00:00").getTime()
+                        : Date.now()
+        });
+        state.expandedMoneyId = null;
+        toast("Saved ✓"); render();
+      } catch (err) { console.error(err); toast("Could not save."); }
+    });
+  });
+  $$("[data-del-money]").forEach((b) => b.onclick = async () => {
+    const e = state.money.find((x) => x.id === b.dataset.delMoney);
+    if (e && await confirmDialog(
+      `Delete ${MONEY_TYPES[e.type] || ""} entry “${e.sub}” (${money(e.amount)})?`,
+      "Delete")) {
+      await deleteDocById("money", e.id);
       toast("Entry deleted");
     }
   });

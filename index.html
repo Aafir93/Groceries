@@ -4,14 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0e3b2e">
-  <meta name="description" content="A shared family grocery list that syncs in real time and works offline.">
-  <title>Family Groceries</title>
+  <meta name="description" content="Our Family Basket — groceries, dine out and budget, shared by the whole family. Syncs in real time and works offline.">
+  <title>Our Family Basket</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Groceries">
+  <meta name="apple-mobile-web-app-title" content="Family Basket">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -20,8 +20,8 @@
   <main id="login-screen" class="login-screen" hidden>
     <div class="login-card">
       <img class="login-logo" src="icons/icon-192.png" alt="" width="84" height="84">
-      <h1>Family Groceries</h1>
-      <p class="login-sub">Sign in with your family login</p>
+      <h1>Our Family Basket</h1>
+      <p class="login-sub">Groceries • Dine Out • Money<br>Sign in with your family login</p>
 
       <div id="demo-banner" class="demo-banner" hidden>
         <strong>Demo mode</strong> — Firebase is not set up yet, so data
@@ -61,7 +61,7 @@
       <div class="header-title">
         <img src="icons/icon-192.png" alt="" width="34" height="34">
         <div>
-          <strong>Family Groceries</strong>
+          <strong>Our Family Basket</strong>
           <small id="header-user"></small>
         </div>
       </div>
@@ -77,13 +77,15 @@
       </div>
     </header>
 
-    <!-- Top-level sections: Groceries and Dine Out sit "outside",
-         above the inner grocery tabs. Budget covers both together. -->
+    <!-- Top-level sections sit "outside", above the inner grocery
+         tabs. The overall budget covers everything together. -->
     <div class="section-switcher" role="tablist" aria-label="Section">
       <button type="button" data-section="groceries" class="active">
         🛒 Groceries</button>
       <button type="button" data-section="dineout">
         🍽️ Dine Out</button>
+      <button type="button" data-section="money">
+        💰 Money</button>
     </div>
     <div id="budget-slot" class="budget-slot"></div>
 

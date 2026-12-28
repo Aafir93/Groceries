@@ -345,3 +345,33 @@ body.dineout-section .view {
 
 /* ---------- Dine Out ---------- */
 .dineout-amount { font-weight: 800; color: var(--green-900); flex: none; }
+
+/* ---------- Money ---------- */
+.section-switcher { grid-template-columns: 1fr 1fr 1fr; }
+.section-switcher button { padding: 13px 4px; font-size: .98rem; }
+.money-month-nav {
+  display: flex; align-items: center; gap: 10px; margin: 0 2px 12px;
+}
+.money-month-nav strong { color: var(--green-900); font-size: 1.05rem; }
+.money-summary {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px;
+}
+.money-summary-card {
+  background: var(--card); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 12px 14px; display: grid; gap: 2px;
+}
+.money-summary-card span { color: var(--muted); font-size: .85rem; font-weight: 700; }
+.money-summary-card strong { font-size: 1.2rem; color: var(--green-900); }
+.money-summary-card.in strong { color: var(--green-600); }
+.money-summary-card.over strong, .money-over { color: var(--danger); }
+.money-in { color: var(--green-600); }
+.money-area { color: var(--muted); font-weight: 600; font-size: .8rem; }
+.money-budget-card .meta { color: var(--muted); font-size: .88rem; margin-top: 4px; }
+.money-subs { margin-top: 10px; display: grid; gap: 2px; }
+.money-sub-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 0;
+  border-top: 1px solid var(--sage-100);
+}
+.money-sub-name { flex: 1; min-width: 0; font-weight: 600; font-size: .92rem; }
+.money-sub-spent { font-weight: 700; color: var(--green-900); font-size: .92rem; }
+.money-auto-row { border: 1.5px dashed var(--sage-200); }

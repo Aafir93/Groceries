@@ -1,13 +1,16 @@
-# Family Groceries — your own installable grocery app
+# Our Family Basket — your own installable family app
+
+**Groceries • Dine Out • Money** — one shared basket for the whole family.
 
 A shared family grocery list that:
 
 - installs on iPhone/Android home screens like a real app (it's a PWA),
 - syncs live between family members' phones,
 - keeps working offline and syncs when you're back online,
-- has two top-level sections — **🛒 Groceries** (Add, List, Shop,
-  Products, History) and **🍽️ Dine Out** — with one shared monthly
-  budget monitoring both,
+- has three top-level sections — **🛒 Groceries** (Add, List, Shop,
+  Products, History), **🍽️ Dine Out** and **💰 Money** (income,
+  expenses, loans, investment) — with separate budgets per category
+  and one overall monthly budget monitoring everything,
 - is protected by a family username + password login.
 
 It's plain HTML/CSS/JavaScript — no build step. The website is hosted
@@ -176,15 +179,16 @@ It now opens full-screen from its own icon, and works offline in the
 store — changes sync when the phone is back online.
 
 **First-time tip:** open the **Products** tab and tap
-**“Import starter products”** once, so nobody starts with an empty catalogue.
+**“Import daily essentials”** once, so nobody starts with an empty catalogue. (New catalogue items are also auto-added once when the app updates; items you delete stay deleted.)
 
 ---
 
 ## Everyday use
 
-Two top-level sections sit above the tabs: **🛒 Groceries** (Add, List,
-Shop, Products, History) and **🍽️ Dine Out**. One monthly budget
-monitors both together and is always visible under the switcher.
+Three top-level sections sit above the tabs: **🛒 Groceries** (Add, List,
+Shop, Products, History), **🍽️ Dine Out** and **💰 Money**. One overall
+monthly budget monitors everything together and is always visible under
+the switcher.
 
 - **Add** — one tab per category, each showing that category's preset
   products; tap one to add it with its preset details, tap again or
@@ -205,19 +209,42 @@ monitors both together and is always visible under the switcher.
 - **Dine Out** — record eating out with what/where + amount (date and
   note optional). Entries are stored in `families/{familyId}/dineout`
   and count into the monthly budget together with groceries.
-- **Categories** — rename any category to your own words with the ✏️
-  on its heading (or in Products → Categories, where you can also add
-  new ones). Renaming updates products, list, Shop and History
-  everywhere. The category list is shared (stored as `categories` on
-  the family document).
+- **Categories** — groceries are segregated into Vegetables, Fruits,
+  Dairy, Meat, Bakery, Pantry, Spices, Snacks, Frozen, Drinks,
+  Baby & Kids (diapers, wipes, baby food…), Household, Personal Care
+  and Other. The preset catalogue covers ~200 major daily-use items,
+  hypermarket-style. Items left in the old combined
+  "Produce" (or blank/Other) are automatically re-sorted into their
+  proper category by name — tomato → Vegetables, mango → Fruits —
+  and new items get their category suggested from their name (still
+  editable). A category you deliberately set is never overridden.
+  Rename any category to your own words with the ✏️ on its heading
+  (or in Products → Categories, where you can also add new ones);
+  renaming updates products, list, Shop and History everywhere, and
+  auto-sorted items follow your renamed category. The category list
+  is shared (stored as `categories` on the family document).
 - **Inline editing** — tap a name, quantity, price or amount to edit
   it right where it is; ✓, Enter or tapping away saves. ✏️ on a row
   opens its extra fields in place under the row.
-- **Monthly budget** — set/edit it from the budget card under the
-  Groceries/Dine Out switcher. It is shared with the whole family
-  (stored as `monthlyBudget` on the family document), shows spent vs
-  remaining with a Groceries/Dine out breakdown, and counts grocery
-  trips + dine-out entries together. Note: the shared budget,
+- **Money** — income, expenses, loans and investment in your own
+  structure (Salary, Selma's Income…; Home, Daily Living,
+  Transportation, Entertainment, Misc, Wedding, Travel to SL, SL
+  Expenses, Education, Sathka/Zakath; loans per person — Paid or
+  Borrowed; Real Estate, Vellamai). Pick a month with ‹ › to see
+  income, expenses, loan paid, investment and balance. Entries are
+  stored in `families/{familyId}/money`; tap an amount/note to edit
+  it inline, 🗑️ deletes. **Groceries + dine out count automatically**
+  as Daily Living → Food/Living Expense (shown as an "auto" line) —
+  never enter them again as Money entries, so nothing double-counts.
+- **Budgets — separate + overall.** Every Money category *and* every
+  item in it can have its own separate monthly budget (Money →
+  Separate budgets → Set budget), showing spent vs budget, remaining
+  and a progress bar; these are shared (hidden `__budgets__` doc in
+  the money collection). The **overall monthly budget** (budget card
+  under the switcher, stored as `monthlyBudget` on the family
+  document) covers everything: overall spent = all expenses
+  (including groceries + dine out) + loan paid + investment. Note:
+  Money entries, separate budgets, the shared overall budget,
   category names and dine-out entries need the current
   `firestore.rules` published in Firebase (Firestore → Rules →
   Publish); until then budget/categories are kept on that phone only
@@ -260,7 +287,7 @@ monitors both together and is always visible under the switcher.
 | `style.css` | Mobile-first dark-green styling |
 | `app.js` | All app logic (auth, sync, tabs) |
 | `config.js` | **Your** Firebase config + family ID — edit this |
-| `seed.js` | Starter product list |
+| `seed.js` | Daily-essentials catalogue (~200 items, incl. Baby & Kids / diapers) |
 | `manifest.json` | Makes it installable |
 | `sw.js` | Offline app-shell cache (never caches Firebase data) |
 | `icons/` | Home-screen icons (192px + 512px) |

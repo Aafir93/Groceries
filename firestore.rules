@@ -1,9 +1,9 @@
 rules_version = '2';
 
-// Family Groceries security rules.
+// Our Family Basket security rules.
 // Only signed-in users whose UID is listed in
 // families/{familyId}.members may read or write that family's
-// products, items, history and dineout entries. Members may also
+// products, items, history, dineout and money entries. Members may also
 // update ONLY the monthlyBudget and categories fields on the family
 // document (shared budget + renamable category names).
 // Everything else is denied.
@@ -52,6 +52,9 @@ service cloud.firestore {
         allow read, write: if isFamilyMember(familyId);
       }
       match /dineout/{entryId} {
+        allow read, write: if isFamilyMember(familyId);
+      }
+      match /money/{entryId} {
         allow read, write: if isFamilyMember(familyId);
       }
     }

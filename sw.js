@@ -1,11 +1,11 @@
-// Family Groceries service worker.
+// Our Family Basket service worker.
 // Caches ONLY the app shell (HTML/CSS/JS/icons) so the app opens
 // instantly and offline. Firebase / Google API requests are never
 // cached here — Firestore handles its own offline cache.
 //
 // Bump CACHE_VERSION whenever you change app files, so phones
 // pick up the new version.
-const CACHE_VERSION = "family-groceries-v3";
+const CACHE_VERSION = "family-groceries-v6";
 const APP_SHELL = [
   "./",
   "./index.html",
