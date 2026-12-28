@@ -661,3 +661,24 @@ Money remains owner-only.
   Dine Out and Money) — no native dropdown.
 - Overall neater/cleaner spacing and softer shadows; all functions,
   equations, live sharing, red negatives and dark mode unchanged.
+
+## v25 — Short month picker + Money search/tabs frozen at top
+
+- Month selector is short now: tap the month pill and pick the
+  **Year separately** (‹ year pills › for the years present), then
+  tap one of **12 short month pills** (Jan–Dec, 4×3 grid). Past =
+  blue, this month = green, forecast = violet; a dot means that
+  month has data, faded months can still be opened as a new view.
+  Previous 1/2 are small links under the grid. No long dropdown
+  list — same picker in Groceries, Dine Out and Money.
+- Money **search is at the top, frozen with all the category
+  tabs**: one sticky pane directly under the compact header holds
+  the month row, the search bar, every category tab (sideways
+  scroll with faded edges) and the editable search results — all
+  always visible while scrolling, before the End Balance hero.
+- Every tab bar drags by mouse click-drag (grab cursor, click
+  suppressed after a real drag, plain click still selects): Money
+  category tabs, grocery category tabs, section switcher when it
+  overflows, forecast strip, Money month nav, year pills, bottom
+  tab bar, last-6-months strip, end-balance chart and every other
+  horizontal chip/tab row. Touch keeps native swipe.

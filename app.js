@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v24";
+const APP_VERSION = "v25";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -128,6 +128,7 @@ const state = {
   newItemDraft: null,      // Money ＋ New item draft (auto-saves)
   templateApplyWhich: null, // "single" | "family" in template popup
   monthPicker: null,       // "food" | "money" month popover open
+  monthPickerYear: null,   // year shown in short month picker
   saveStatus: ""           // Saving… / ✓ Saved indicator text
 };
 let inlineEditing = false; // an in-place editor is open; hold re-renders
@@ -2279,8 +2280,9 @@ function availableMoneyMonths() {
   });
 }
 
-// ---------- Colorful month picker (v24) ----------
-// Custom gradient pill + popover (no native Windows-98 select).
+// ---------- Short month picker (v25) ----------
+// Separate Year pills + Jan–Dec grid (no long dropdown list).
+// Custom gradient pill + compact popover.
 // Past = slate blue, current = green/teal, forecast = violet/amber.
 function monthKind(ym) {
   if (!/^\d{4}-\d{2}$/.test(ym)) return "past";
@@ -2292,25 +2294,66 @@ const MONTH_KIND_TAG = { past: "🗂️ Past", current: "📍 Now",
 function monthPickerHtml(kind, months, selected, labelFn) {
   const open = state.monthPicker === kind;
   const selKind = monthKind(selected);
-  const pop = open ? `<div class="month-popover" role="listbox"
-      aria-label="Choose month">
-    <div class="month-popover-legend">
+  const dated = months.filter((k) => /^\d{4}-\d{2}$/.test(k));
+  const special = months.filter((k) => !/^\d{4}-\d{2}$/.test(k));
+  const selectedYear = /^\d{4}-\d{2}$/.test(selected)
+    ? Number(selected.slice(0, 4)) : new Date().getFullYear();
+  const pickerYear = state.monthPickerYear || selectedYear;
+  const years = [...new Set([
+    ...dated.map((k) => Number(k.slice(0, 4))),
+    selectedYear, pickerYear,
+    new Date().getFullYear()])].sort((a, b) => a - b);
+  const hasData = new Set(dated);
+  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const pop = open ? `<div class="month-popover month-popover-short"
+      role="dialog" aria-label="Choose month">
+    <div class="month-year-row">
+      <button type="button" class="month-year-arrow"
+        data-month-year="${kind}|${pickerYear - 1}"
+        aria-label="Previous year">‹</button>
+      <div class="month-year-pills" role="group" aria-label="Year">
+        ${years.map((y) => `<button type="button"
+          class="month-year-pill ${y === pickerYear ? "selected" : ""}"
+          data-month-year="${kind}|${y}"
+          aria-pressed="${y === pickerYear}">${y}</button>`).join("")}
+      </div>
+      <button type="button" class="month-year-arrow"
+        data-month-year="${kind}|${pickerYear + 1}"
+        aria-label="Next year">›</button>
+    </div>
+    <div class="month-grid-short" role="listbox"
+      aria-label="Month in ${pickerYear}">
+      ${monthNames.map((name, i) => {
+        const k = pickerYear + "-" + String(i + 1).padStart(2, "0");
+        const mk = monthKind(k);
+        return `<button type="button" role="option"
+          aria-selected="${k === selected}"
+          class="month-short ${mk} ${k === selected ? "selected" : ""} ${
+            hasData.has(k) ? "has-data" : "no-data"}"
+          data-month-pick="${kind}|${k}"
+          title="${esc(monthLabel(k))}${hasData.has(k) ? "" : " — new view"}">
+          <span>${name}</span>${k === selected
+            ? '<span class="month-short-check">✓</span>'
+            : hasData.has(k)
+              ? '<span class="month-short-dot" aria-hidden="true"></span>'
+              : ""}
+        </button>`; }).join("")}
+    </div>
+    <div class="month-popover-legend month-legend-short">
       <span class="mk past">● Past</span>
       <span class="mk current">● This month</span>
-      <span class="mk forecast">● Forecast</span></div>
-    <div class="month-popover-grid">${months.map((k) => {
-      const mk = monthKind(k);
-      return `<button type="button" role="option"
-        aria-selected="${k === selected}"
-        class="month-option ${mk} ${k === selected ? "selected" : ""}"
-        data-month-pick="${kind}|${esc(k)}">
-        <span class="month-option-name">${esc(labelFn(k))}</span>
-        <span class="month-option-tag">${MONTH_KIND_TAG[mk]}</span>
-        ${k === selected ? '<span class="month-option-check">✓</span>' : ""}
-      </button>`; }).join("")}</div></div>` : "";
+      <span class="mk forecast">● Forecast</span>
+      <span class="mk dot-key">• has data</span></div>
+    ${special.length ? `<div class="month-special-row">${
+      special.map((k) => `<button type="button"
+        class="month-special ${k === selected ? "selected" : ""}"
+        data-month-pick="${kind}|${esc(k)}">${esc(labelFn(k))}${
+          k === selected ? " ✓" : ""}</button>`).join("")}</div>` : ""}
+  </div>` : "";
   return `<div class="month-picker-wrap">
     <button type="button" class="month-pill ${selKind}"
-      data-month-picker="${kind}" aria-haspopup="listbox"
+      data-month-picker="${kind}" aria-haspopup="dialog"
       aria-expanded="${open}">
       <span class="month-pill-name">${esc(labelFn(selected))}</span>
       <span class="month-pill-tag">${MONTH_KIND_TAG[selKind]}</span>
@@ -3293,6 +3336,7 @@ function render() {
   const sig = (slotHtml + "\n" + viewHtml)
     .replace(/updated [^<·]+/g, "updated ");
   if (sig === lastRenderSig && $("#view").innerHTML) {
+    markDragScrollable();
     renderTemplatePopup();
     return;
   }
@@ -3323,6 +3367,7 @@ function render() {
   const view = $("#view");
   view.innerHTML = viewHtml;
   if (binder) binder();
+  markDragScrollable();
   bindSharePanel(); // share panel + shared-workspace banner buttons
   bindInlineEdits(view);
   renderTemplatePopup();
@@ -6800,8 +6845,22 @@ function moneyView() {
         <button type="button" class="btn btn-small ${state.showMoneyMore ? "" : "btn-ghost"}"
           data-money-more aria-expanded="${state.showMoneyMore}">⚙️ More</button>
       </div>
-      ${livingToggle}
+      <div class="money-freeze" aria-label="Money search and categories">
+        <div class="money-searchbar">
+          <span class="money-search-icon" aria-hidden="true">🔎</span>
+          <input id="money-search" autocomplete="off"
+            value="${esc(state.moneySearch)}"
+            placeholder="Search item — petrol, Selma, rent…"
+            aria-label="Search Money items">
+          ${state.moneySearch ? `<button type="button"
+            class="money-search-clear" data-clear-money-search
+            aria-label="Clear search">✕</button>` : ""}
+        </div>
+        ${moneyCatTabsHtml(ym, s, "tabs")}
+        ${moneySearchResultsHtml(ym, s)}
+      </div>
     </div>
+    ${livingToggle}
     ${endBalanceHeroHtml(ym, s)}
     ${forecastStripHtml(ym)}
     ${accountsHtml()}
@@ -6891,21 +6950,6 @@ function moneyView() {
     ${typeSections ? `<div class="section-label">Entries — ${esc(planLabel(ym))}</div>
       ${typeSections}` : ""}
     <div class="section-label">Budget vs Actual — ${esc(planLabel(ym))}</div>
-    <div class="money-freeze"${livingToggle
-      ? ' style="--freeze-top:calc(var(--topbar-h) + 95px)"' : ""}>
-      ${moneyCatTabsHtml(ym, s, "tabs")}
-      <div class="money-searchbar">
-        <span class="money-search-icon" aria-hidden="true">🔎</span>
-        <input id="money-search" autocomplete="off"
-          value="${esc(state.moneySearch)}"
-          placeholder="Search item — petrol, Selma, rent…"
-          aria-label="Search Money items">
-        ${state.moneySearch ? `<button type="button"
-          class="money-search-clear" data-clear-money-search
-          aria-label="Clear search">✕</button>` : ""}
-      </div>
-      ${moneySearchResultsHtml(ym, s)}
-    </div>
     ${moneyCatTabsHtml(ym, s, "summary")}
     ${budgetVsActualHtml(ym, s)}`;
 }
@@ -7002,45 +7046,7 @@ function bindMoney() {
     chipsEl.addEventListener("scroll",
       () => { forecastScrollLeft = chipsEl.scrollLeft; },
       { passive: true });
-    // Mouse drag-to-scroll (desktop): click + drag the strip.
-    // Touch keeps native swipe. A real drag must not also fire
-    // the chip click (jump to month) on release.
-    let drag = null;
-    let suppressClickUntil = 0;
-    chipsEl.addEventListener("pointerdown", (e) => {
-      if (e.pointerType === "touch") return; // native swipe
-      if (e.button != null && e.button !== 0) return;
-      drag = { x: e.clientX, left: chipsEl.scrollLeft, moved: false };
-      try { chipsEl.setPointerCapture(e.pointerId); } catch (err) {}
-    });
-    chipsEl.addEventListener("pointermove", (e) => {
-      if (!drag) return;
-      const dx = e.clientX - drag.x;
-      if (!drag.moved && Math.abs(dx) > 4) {
-        drag.moved = true;
-        chipsEl.classList.add("dragging");
-      }
-      if (drag.moved) {
-        e.preventDefault();
-        chipsEl.scrollLeft = drag.left - dx;
-        forecastScrollLeft = chipsEl.scrollLeft;
-      }
-    });
-    const endDrag = () => {
-      if (drag && drag.moved)
-        suppressClickUntil = Date.now() + 250;
-      drag = null;
-      chipsEl.classList.remove("dragging"); // scroll-snap settles
-    };
-    chipsEl.addEventListener("pointerup", endDrag);
-    chipsEl.addEventListener("pointercancel", endDrag);
-    chipsEl.addEventListener("click", (e) => {
-      if (Date.now() < suppressClickUntil) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    }, true);
-    chipsEl.addEventListener("dragstart", (e) => e.preventDefault());
+    // Mouse drag-to-scroll: generic bindDragScroll() below.
   }
   $$("[data-forecast-scroll]").forEach((b) => b.onclick = () => {
     const el = $("#forecast-chips");
@@ -7510,6 +7516,79 @@ function bindMoney() {
 // ============================================================
 //  Boot
 // ============================================================
+// ---------- Generic mouse drag-to-scroll (all tab bars) ----------
+// Click-drag horizontally scrollable bars with the mouse, not only
+// wheel/swipe: Money category tabs, grocery category tabs, section
+// switcher (when it overflows), forecast strip, Money month nav,
+// year pills, bottom tab bar, last-6-months strip, end-balance
+// chart and every other horizontal chip/tab row. Bound ONCE on
+// document (delegation), so re-renders never kill it. Touch keeps
+// native swipe. A real drag suppresses the click on release; a
+// plain click still works. Dragging only engages when the bar
+// actually overflows, so short bars keep normal button behaviour.
+const DRAG_SCROLL_SELECTOR = ".cat-tabs, .section-switcher, " +
+  ".forecast-chips, .money-month-nav, .month-year-pills, .tab-bar, " +
+  ".month-strip, .end-chart, .quick-amounts, .chips, " +
+  ".living-toggle, .month-special-row, .food-month-bar";
+let dragScrollBound = false;
+let suppressDragClickUntil = 0;
+function markDragScrollable() {
+  $$(DRAG_SCROLL_SELECTOR).forEach((el) => {
+    el.classList.toggle("drag-scrollable",
+      el.scrollWidth > el.clientWidth + 1);
+  });
+}
+function bindDragScroll() {
+  if (dragScrollBound) return;
+  dragScrollBound = true;
+  let drag = null;
+  document.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch") return; // native swipe
+    if (e.button != null && e.button !== 0) return;
+    if (e.target.closest("input, select, textarea, " +
+        "[contenteditable], .inline-editor")) return;
+    const el = e.target.closest(DRAG_SCROLL_SELECTOR);
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+    drag = { el, x: e.clientX, left: el.scrollLeft, moved: false };
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) > 4) {
+      drag.moved = true;
+      drag.el.classList.add("dragging");
+    }
+    if (drag.moved) {
+      e.preventDefault();
+      drag.el.scrollLeft = drag.left - dx;
+      if (drag.el.id === "forecast-chips")
+        forecastScrollLeft = drag.el.scrollLeft;
+    }
+  });
+  const endDrag = () => {
+    if (!drag) return;
+    if (drag.moved) suppressDragClickUntil = Date.now() + 250;
+    drag.el.classList.remove("dragging");
+    drag = null;
+  };
+  document.addEventListener("pointerup", endDrag);
+  document.addEventListener("pointercancel", endDrag);
+  window.addEventListener("resize", markDragScrollable);
+  // Capture phase: runs before delegated click handlers, so a
+  // drag-release never also selects the tab/chip under the mouse.
+  // Suppression is not limited to clicks inside the bar: releasing
+  // outside it makes the click target a common ancestor instead.
+  document.addEventListener("click", (e) => {
+    if (Date.now() < suppressDragClickUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+  document.addEventListener("dragstart", (e) => {
+    if (e.target.closest(DRAG_SCROLL_SELECTOR)) e.preventDefault();
+  });
+}
+
 // CRITICAL TAPS VIA DOCUMENT DELEGATION — bound once, never
 // re-bound. Direct per-render bindings died whenever a snapshot
 // re-render replaced the DOM (or an innerHTML prepend re-parsed
@@ -7519,13 +7598,24 @@ let globalTapsBound = false;
 function bindGlobalTaps() {
   if (globalTapsBound) return;
   globalTapsBound = true;
+  bindDragScroll();
   document.addEventListener("click", async (e) => {
     if (!state.user) return;
     if (e.target.closest(".inline-editor")) return;
+    const monthYear = e.target.closest("[data-month-year]");
+    if (monthYear) {
+      const [kind, year] = monthYear.dataset.monthYear.split("|");
+      state.monthPicker = kind;
+      state.monthPickerYear = Math.min(2100,
+        Math.max(1900, Number(year) || new Date().getFullYear()));
+      render();
+      return;
+    }
     const monthPick = e.target.closest("[data-month-pick]");
     if (monthPick) {
       const [kind, target] = monthPick.dataset.monthPick.split("|");
       state.monthPicker = null;
+      state.monthPickerYear = null;
       if (kind === "money")
         state.moneyMonth = target === currentMonthKey() ? null : target;
       else
@@ -7536,13 +7626,24 @@ function bindGlobalTaps() {
     const monthToggle = e.target.closest("[data-month-picker]");
     if (monthToggle) {
       const kind = monthToggle.dataset.monthPicker;
-      state.monthPicker = state.monthPicker === kind ? null : kind;
+      if (state.monthPicker === kind) {
+        state.monthPicker = null;
+        state.monthPickerYear = null;
+      } else {
+        state.monthPicker = kind;
+        const sel = kind === "money"
+          ? (state.moneyMonth || currentMonthKey())
+          : selectedFoodMonth();
+        state.monthPickerYear = /^\d{4}-\d{2}$/.test(sel)
+          ? Number(sel.slice(0, 4)) : new Date().getFullYear();
+      }
       render();
       return;
     }
     if (state.monthPicker && !e.target.closest(".month-picker-wrap") &&
         e.target.closest("button, a, input, select, [data-section]")) {
       state.monthPicker = null;
+      state.monthPickerYear = null;
       render();
     }
     const preset = e.target.closest(
@@ -7646,7 +7747,8 @@ function bindGlobalTaps() {
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.monthPicker) {
-      state.monthPicker = null; render(); return;
+      state.monthPicker = null; state.monthPickerYear = null;
+      render(); return;
     }
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey &&
