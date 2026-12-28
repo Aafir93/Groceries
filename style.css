@@ -538,6 +538,12 @@ body{background:linear-gradient(180deg,#eef6f0,#f7faf7 220px)}
 /* Dedicated template grid: headings sticky at top of the popup
    scroll area (NOT the Money table offset), columns aligned. */
 .tpl-hint { margin: 12px 0 8px; }
+.tpl-warning {
+  margin: 12px 0 4px; padding: 10px 12px; border-radius: 12px;
+  background: #fff3cd; border: 1.5px solid #e0a800; color: #664d03;
+  font-weight: 600; font-size: .92rem; line-height: 1.4;
+}
+.tpl-reset { cursor: pointer; }
 .tpl-row {
   display: grid; grid-template-columns: minmax(0,1.5fr) .9fr .9fr;
   gap: 8px; align-items: center; padding: 7px 0;

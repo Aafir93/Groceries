@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v16";
+const APP_VERSION = "v17";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -484,7 +484,8 @@ function ensureMoneySubscription() {
         state.monthPlans[d.plan.month] = d.plan;
     }
     const tpl = docs.find((d) => d.id === "__templates__");
-    if (tpl && tpl.templates) state.moneyTemplates = tpl.templates;
+    if (tpl && tpl.templates)
+      state.moneyTemplates = normalizeTemplates(tpl.templates);
     const acct = docs.find((d) => d.id === "__accounts__");
     if (acct && Array.isArray(acct.accounts)) {
       state.accounts = acct.accounts;
@@ -4229,10 +4230,13 @@ async function importBudgetData(data) {
     }
   }
   if (data.parameters?.templates) {
-    state.moneyTemplates = data.parameters.templates;
-    if (!DEMO_MODE) {
-      try { await fb.fsMod.setDoc(docRef("money", "__templates__"),
-        { templates: data.parameters.templates }); } catch (e) {}
+    const tpl = normalizeTemplates(data.parameters.templates);
+    if (tpl) {
+      state.moneyTemplates = tpl;
+      if (!DEMO_MODE) {
+        try { await fb.fsMod.setDoc(docRef("money", "__templates__"),
+          { templates: tpl }); } catch (e) {}
+      }
     }
   }
   if (DEMO_MODE) demoStore.save();
@@ -4670,27 +4674,131 @@ const TEMPLATE_ALIASES = {
   "Sathka/ Sakath": "Sathka / Zakath"
 };
 const templateLabelToSub = (label) => TEMPLATE_ALIASES[label] || label;
+// --- Template integrity -------------------------------------------
+// Single and Family are INDEPENDENT columns. Nothing may copy one
+// into the other: an earlier fallback did exactly that and the
+// stored template ended up with identical columns. Every load /
+// import deep-clones each column separately, edits write only the
+// edited cell, and Apply never writes templates at all. Template
+// amounts live only in the owner's private import file + Firestore,
+// never in this public code.
+function cloneTemplateColumn(col) {
+  const out = {};
+  if (!col || typeof col !== "object" || Array.isArray(col)) return out;
+  for (const [label, v] of Object.entries(col)) {
+    if (v == null) out[label] = null; // blank in Excel = applies as 0
+    else if (Number.isFinite(Number(v)))
+      out[label] = Math.round(Number(v) * 100) / 100;
+  }
+  return out;
+}
+function normalizeTemplates(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (!raw.single && !raw.family) return null;
+  return { single: cloneTemplateColumn(raw.single),
+           family: cloneTemplateColumn(raw.family) };
+}
+// Corruption signature: every row identical across Single/Family.
+function templatesLookCorrupted(tpl) {
+  const t = tpl || state.moneyTemplates;
+  if (!t?.single || !t?.family) return false;
+  const labels = [...new Set([...Object.keys(t.single),
+    ...Object.keys(t.family)])];
+  if (labels.length < 3) return false;
+  const val = (col, l) => col[l] == null ? null : Number(col[l]);
+  return labels.every((l) => val(t.single, l) === val(t.family, l));
+}
 function ensureTemplates() {
-  if (state.moneyTemplates?.single || state.moneyTemplates?.family)
-    return state.moneyTemplates;
-  // Derive from the latest forecast month's budgets.
+  const existing = normalizeTemplates(state.moneyTemplates);
+  if (existing &&
+      (Object.keys(existing.single).length ||
+       Object.keys(existing.family).length)) {
+    state.moneyTemplates = existing;
+    return existing;
+  }
+  // No stored template yet: derive each column from ITS OWN latest
+  // forecast month (Single month -> Single, Family month -> Family).
+  // Never copy one column into the other.
   const future = availableMoneyMonths().filter(isFutureMonth);
-  const src = future.length ? state.monthPlans[future[future.length - 1]]
-                            : null;
-  const family = {};
-  if (src?.lines) for (const l of src.lines)
-    if (!l.isSubtotal && !l.isHeader && l.row && Number(l.budget))
-      family[l.label || l.sub] = Number(l.budget);
-  state.moneyTemplates = { single: { ...family }, family };
+  const derive = (which) => {
+    const months = future.filter((ym) => which === "single"
+      ? /single/i.test(state.monthPlans[ym]?.livingWith || "")
+      : !/single/i.test(state.monthPlans[ym]?.livingWith || ""));
+    const src = months.length
+      ? state.monthPlans[months[months.length - 1]] : null;
+    const col = {};
+    if (src?.lines) for (const l of src.lines)
+      if (!l.isSubtotal && !l.isHeader && l.row && Number(l.budget))
+        col[l.label || l.sub] = Number(l.budget);
+    return col;
+  };
+  state.moneyTemplates = { single: derive("single"),
+                           family: derive("family") };
   return state.moneyTemplates;
 }
-async function saveTemplates() {
+// Write ONLY the edited cell (templates.<which>.<label>), so an
+// edit can never rewrite or copy the other column. Blank = null.
+async function saveTemplateCell(which, label, value) {
+  const tpl = ensureTemplates();
+  tpl[which] = { ...tpl[which], [label]: value };
+  state.moneyTemplates = tpl;
   if (DEMO_MODE) { demoStore.save(); render(); return; }
+  const ref = docRef("money", "__templates__");
   try {
-    await fb.fsMod.setDoc(docRef("money", "__templates__"),
-      { templates: state.moneyTemplates });
-  } catch (err) { console.error(err); toast("Could not save template."); }
+    const { updateDoc, FieldPath } = fb.fsMod;
+    if (updateDoc && FieldPath)
+      await updateDoc(ref, new FieldPath("templates", which, label),
+        value);
+    else throw new Error("FieldPath unavailable");
+  } catch (err) {
+    // Doc may not exist yet (first save): create it with the
+    // current independent columns.
+    try {
+      await fb.fsMod.setDoc(ref, { templates: tpl });
+    } catch (e2) {
+      console.error(e2); toast("Could not save template.");
+    }
+  }
   render();
+}
+// Extract ONLY the templates from a private budget-import file
+// (or a backup). Months/accounts in the file are ignored here.
+function extractTemplatesFromImport(data) {
+  const raw = data?.parameters?.templates || data?.templates ||
+    data?.moneyTemplates || null;
+  const tpl = normalizeTemplates(raw);
+  if (!tpl || (!Object.keys(tpl.single).length &&
+               !Object.keys(tpl.family).length))
+    throw new Error("No templates in that file");
+  if (templatesLookCorrupted(tpl))
+    throw new Error("Templates in that file are identical too");
+  return tpl;
+}
+// Templates-only reset: writes ONLY money/__templates__. Month
+// plans, accounts and everything else stay exactly as they are.
+async function importTemplatesOnly(data) {
+  const tpl = extractTemplatesFromImport(data);
+  state.moneyTemplates = tpl;
+  if (DEMO_MODE) demoStore.save();
+  else await fb.fsMod.setDoc(docRef("money", "__templates__"),
+    { templates: tpl });
+  render();
+  renderTemplatePopup();
+  return tpl;
+}
+async function handleTemplateResetFile(file) {
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    await importTemplatesOnly(data);
+    toast("Template reset from your Excel import file ✓ " +
+      "Single and Family restored. Plans & accounts untouched.");
+  } catch (err) {
+    console.error(err);
+    toast(err?.message === "Templates in that file are identical too"
+      ? "That file's Single/Family are identical too — template not changed."
+      : "Could not reset template — choose your budget-import.json file.");
+  }
 }
 // Sheet forecast Budget formulas are ROW-specific (not every item
 // with a template label): only these rows XLOOKUP the side table.
@@ -4779,6 +4887,7 @@ async function applyTemplate(ym, which) {
         `(${changed} items) ✓`);
   render();
 }
+// Apply writes forecast PLANS only — it must never write templates.
 async function applyTemplatesToForecast() {
   const future = availableMoneyMonths().filter(isFutureMonth)
     .filter((ym) => state.monthPlans[ym]);
@@ -4824,7 +4933,12 @@ function templatesEditorHtml(ym) {
       data-template-edit="${which}|${esc(label)}" title="Tap to edit">${
       v == null ? "—" : money(v)}</span></span>`;
   };
-  return `<p class="hint tpl-hint">Amounts exactly as your Excel
+  const corrupted = templatesLookCorrupted(tpl);
+  return `${corrupted ? `<div class="tpl-warning" role="alert">
+      ⚠️ Template values look corrupted — Single and Family are
+      identical on every row. Reset from your Excel import file
+      below; your months and accounts will not change.</div>` : ""}
+    <p class="hint tpl-hint">Amounts exactly as your Excel
       template table (Budget BW:BY). Edit, then Apply — only future
       forecast months change, each by its Single/Family status.
       Past and current months never change. “—” = blank in Excel
@@ -4840,6 +4954,13 @@ function templatesEditorHtml(ym) {
         TEMPLATE_REFERENCE_ONLY.includes(label)
           ? ' <small class="tpl-ref">ref</small>' : ""}</span>
       ${cell("single", label)}${cell("family", label)}</div>`).join("")}
+    <label class="btn btn-block tpl-reset" style="text-align:center;margin-top:12px">
+      ↺ Reset template from Excel import file
+      <input type="file" accept=".json,application/json" hidden
+        data-template-reset-file></label>
+    <p class="hint" style="margin:6px 0 0">Choose your private
+      budget-import.json — only the Single/Family template is
+      restored. Months, accounts and balances stay untouched.</p>
     <button type="button" class="btn btn-primary btn-block"
       data-apply-templates style="margin-top:12px">
       🔮 Apply templates to forecast months</button>
@@ -4891,22 +5012,28 @@ function closeTemplatePopup() {
   renderTemplatePopup();
 }
 function bindTemplateControls(root, ymNow) {
+  $$("[data-template-reset-file]", root).forEach((input) => {
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      input.value = "";
+      await handleTemplateResetFile(file);
+    };
+  });
   $$("[data-template-edit]", root).forEach((el) => {
     el.onclick = (e) => {
       e.stopPropagation();
       const [which, label] = el.dataset.templateEdit.split("|");
-      const tpl = ensureTemplates();
-      const current = tpl[which]?.[label] ?? "";
+      if (which !== "single" && which !== "family") return;
+      const current = ensureTemplates()[which]?.[label] ?? "";
       openInlineEditor(el, current, "signed", async (raw) => {
         const value = raw === "" ? null : Number(raw);
         if (value !== null && !Number.isFinite(value)) {
           toast("Please enter a valid amount"); return;
         }
-        tpl[which] = tpl[which] || {};
-        if (value === null) delete tpl[which][label];
-        else tpl[which][label] = Math.round(value * 100) / 100;
-        state.moneyTemplates = tpl;
-        await saveTemplates();
+        // Only this cell/column is written — the other column is
+        // never copied or rewritten by an edit.
+        await saveTemplateCell(which, label,
+          value === null ? null : Math.round(value * 100) / 100);
         toast("Template saved ✓ Apply to update forecast");
       });
     };
@@ -5156,6 +5283,8 @@ function moneyView() {
       <div class="form-row">
         <label class="btn btn-small" style="text-align:center">📥 Import budget file
           <input id="budget-import-file" type="file" accept=".json,application/json" hidden></label>
+        <label class="btn btn-small" style="text-align:center">↺ Template only
+          <input id="template-import-file" type="file" accept=".json,application/json" hidden></label>
         <button type="button" class="btn btn-small" data-add-forecast>
           🔮 Add forecast month</button>
       </div>
@@ -5465,6 +5594,12 @@ function bindMoney() {
       console.error(err);
       toast("Import failed — check the file / Firestore rules.");
     }
+  };
+  const tplImportInput = $("#template-import-file");
+  if (tplImportInput) tplImportInput.onchange = async () => {
+    const file = tplImportInput.files && tplImportInput.files[0];
+    tplImportInput.value = "";
+    await handleTemplateResetFile(file);
   };
   $$("[data-add-forecast]").forEach((b) => b.onclick = async () => {
     try { await addForecastMonth(); }

@@ -498,3 +498,18 @@ Money remains owner-only.
   of the popup scroll area, aligned 3-column grid, no drift.
   (The Money table's sticky-heading offset was leaking into the
   popup and moving the headings.)
+
+## v17 — template reset from Excel import + corruption guard
+- If Single and Family template columns are identical on every row
+  (corrupted stored template), the template popup shows a warning:
+  "Template values look corrupted — reset from your Excel import
+  file". Months/accounts are not affected.
+- "↺ Reset template from Excel import file" in the template popup
+  (and "↺ Template only" in Money ⚙️ More) reads the private
+  budget-import.json and restores ONLY the Single/Family template.
+  Month plans, accounts and balances stay untouched. A file whose
+  columns are also identical is refused.
+- Guard: Single/Family are independent columns — loads/imports
+  deep-clone each column, template edits write only the edited
+  cell, Apply never writes templates, and no fallback copies one
+  column into the other. Template amounts are never in public code.
