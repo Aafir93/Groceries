@@ -337,3 +337,35 @@ future months auto-count groceries + dine out as Food.
   chart, JSON backup + CSV export, SINGLE/FAMILY forecast template
   apply (templates come from the private import, stored in
   Firestore — never in app code), PWA update notice.
+
+## Modern Money, bank accounts & templates (v9)
+
+- **Freeze panes**: title bar + Groceries/Dine Out/Money switcher
+  stay visible while scrolling; in Money the month selector (and
+  Single/Family toggle on forecast months) and the
+  Budget | Actual | Bal column headings stick too. Grocery category
+  tabs stick in Add/Products.
+- **End Balance first**: a hero card shows the selected month's End
+  Balance amount (projected for forecast months) with budget/actual
+  ends and variance; a strip underneath shows current + every
+  forecast month's End Balance — tap a month to jump to it.
+- **Cleaner screen**: import/export, chart, loan balances, custom
+  items and templates live under **⚙️ More**; Add entry collapses
+  behind one button. The table itself is unchanged and sheet-exact.
+- **Bank accounts visible**: SAB, SNB, Al Rajhi, Barq, STC Bank,
+  On Hand (KSA) and SL Bank (LKR, with SAR equivalent). Balances
+  come from the private import anchor (or tap a balance to set it;
+  that re-anchors to today). Recording a **🔁 Transfer**
+  (from → to, amount, exchange rate + bank charges for SL) updates
+  both account balances automatically and feeds the sheet Transfer
+  rows (to SL / charges / From Qatar) for that month — only record
+  transfers that are not already in an imported sheet month.
+  KSA→KSA transfers move balances only, no expense.
+- **Single/Family templates editable**: ⚙️ More → edit Single and
+  Family amounts side by side, then **Apply templates to forecast
+  months** — only future months change, each by its Single/Family
+  status; past/current never change. The toggle on a forecast
+  month switches that month and applies its template.
+- No Firestore rules change for v9 (accounts/templates live in the
+  owner-only `money` collection). Re-import the budget file once to
+  load account balance anchors.

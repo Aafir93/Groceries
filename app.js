@@ -67,7 +67,8 @@ const state = {
   monthPlans: {},          // imported/created month plans {monthKey: plan}
   moneyMonth: null,        // "YYYY-MM" shown in Money, null = current month
   moneyForm: { type: "expense", group: "daily-living",
-               sub: "Food/Living Expense", direction: "paid" },
+               sub: "Food/Living Expense", direction: "paid",
+               fromAccount: "sab", toAccount: "sl-bank" },
   expandedMoneyId: null,
   categories: null,        // [{name, emoji}] custom list, or null = defaults
   expandedItemId: null,    // list row with inline details open
@@ -88,6 +89,10 @@ const state = {
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
   moneyTemplates: null,    // SINGLE/FAMILY forecast templates (from import)
+  accounts: null,          // bank/cash accounts [{id,name,currency,anchorBalance,anchorDate}]
+  slBaseRate: 80,          // sheet base rate: LKR per 1 SAR for SL value
+  showMoneyMore: false,    // ⚙️ More tools panel open
+  showAddEntry: false,     // Add entry form expanded
   addSearch: "",
   addCategory: "all",
   showNewProduct: false,
@@ -186,6 +191,7 @@ const demoStore = {
     } catch (e) { /* fall through */ }
     return { products: [], items: [], history: [], dineout: [], money: [],
              budgets: {}, monthPlans: {}, categories: null, budget: null,
+             accounts: null, slBaseRate: 80,
              groceryBudget: null, dineoutBudget: null, seedVersion: 0 };
   },
   save() {
@@ -193,6 +199,7 @@ const demoStore = {
       products: state.products, items: state.items, history: state.history,
       dineout: state.dineout, money: state.money, budgets: state.budgets,
       monthPlans: state.monthPlans, moneyTemplates: state.moneyTemplates,
+      accounts: state.accounts, slBaseRate: state.slBaseRate,
       categories: state.categories,
       budget: state.budget, groceryBudget: state.groceryBudget,
       dineoutBudget: state.dineoutBudget, seedVersion: state.seedVersion
@@ -245,6 +252,8 @@ function subscribeAll() {
     state.budgets = data.budgets || {};
     state.monthPlans = data.monthPlans || {};
     state.moneyTemplates = data.moneyTemplates || null;
+    state.accounts = data.accounts || null;
+    state.slBaseRate = Number(data.slBaseRate) || 80;
     state.categories = data.categories || null;
     state.budget = data.budget ?? null;
     state.groceryBudget = data.groceryBudget ?? null;
@@ -347,8 +356,14 @@ function subscribeAll() {
     }
     const tpl = docs.find((d) => d.id === "__templates__");
     if (tpl && tpl.templates) state.moneyTemplates = tpl.templates;
+    const acct = docs.find((d) => d.id === "__accounts__");
+    if (acct && Array.isArray(acct.accounts)) {
+      state.accounts = acct.accounts;
+      if (Number(acct.slBaseRate) > 0) state.slBaseRate = Number(acct.slBaseRate);
+    }
     state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID &&
-        d.id !== "__templates__" && !d.id.startsWith(PLAN_DOC_PREFIX))
+        d.id !== "__templates__" && d.id !== "__accounts__" &&
+        !d.id.startsWith(PLAN_DOC_PREFIX))
       .sort((a, b) => (b.date || 0) - (a.date || 0));
     render();
   }, (err) => {
@@ -1356,7 +1371,12 @@ function startInlineEdit(el) {
         toast("Name can't be empty"); return;
       }
     }
-    await updateDocById(collection, id, { [field]: value });
+    const patch = { [field]: value };
+    // Editing a transfer amount keeps received amount in sync.
+    if (collection === "money" && field === "amount" &&
+        doc.type === "transfer" && Number(doc.rate) > 0)
+      patch.receivedAmount = Math.round(value * Number(doc.rate) * 100) / 100;
+    await updateDocById(collection, id, patch);
     // Renamed to something recognizable while sitting in Produce/
     // Other? Re-segregate it into its proper category.
     if (field === "name" &&
@@ -1429,10 +1449,14 @@ const MONEY_STRUCTURE = [
       "Rusana Aunty", "Deposit", "Other"] } ] },
   { type: "investment", groups: [
     { key: "investment", name: "Investment", emoji: "📈", subs: [
-      "Real Estate", "Vellamai"] } ] }
+      "Real Estate", "Vellamai"] } ] },
+  { type: "transfer", groups: [
+    { key: "transfer", name: "Transfer", emoji: "🔁", subs: [
+      "To SL", "From SL", "Between accounts"] } ] }
 ];
 const MONEY_TYPES = { income: "Income", expense: "Expense",
-                      loan: "Loan", investment: "Investment" };
+                      loan: "Loan", investment: "Investment",
+                      transfer: "Transfer 🔁" };
 const moneyGroups = (type) =>
   (MONEY_STRUCTURE.find((t) => t.type === type) || { groups: [] }).groups;
 const allMoneyGroups = () =>
@@ -1630,6 +1654,33 @@ function computePlanRows(ym, prevEnd) {
   const customByGroup = {};
   for (const e of entries) {
     const amt = Number(e.amount) || 0;
+    if (e.type === "transfer") {
+      // Sheet Transfer rows: 135 to SL (SAR sent), 136 bank
+      // charges, 139 From Qatar = -(sent x rate / base rate).
+      // KSA->KSA internal transfers move account balances only.
+      const toSl = e.toAccount === "sl-bank";
+      const fromSl = e.fromAccount === "sl-bank";
+      const rate = Number(e.rate) || 0;
+      const sarValue = e.receivedAmount != null && rate > 0
+        ? amt * rate / (Number(state.slBaseRate) || 80)
+        : (rate > 0 ? amt * rate / (Number(state.slBaseRate) || 80) : amt);
+      const addRow = (r, v) => {
+        comp[r] = comp[r] || { budget: 0, actual: 0 };
+        comp[r].actual += v;
+      };
+      if (toSl && !fromSl) {
+        addRow(135, amt);
+        addRow(136, Number(e.charges) || 0);
+        addRow(139, -sarValue);
+      } else if (fromSl && !toSl) {
+        // Reverse: SAR received back from SL.
+        const sar = Number(e.receivedAmount) || amt;
+        addRow(135, -sar);
+        addRow(136, Number(e.charges) || 0);
+        addRow(139, sarValue);
+      }
+      continue;
+    }
     const signed = e.type === "loan"
       ? (e.direction === "borrowed" ? amt : -amt) : amt;
     let r = SUB_ROW[e.sub];
@@ -1958,8 +2009,8 @@ function render() {
   // dine-out budget in Dine Out, overall (owner only) in Money.
   const slot = $("#budget-slot");
   if (slot) {
-    slot.innerHTML = state.section === "money" && isOwner()
-      ? budgetCardHtml()
+    // Money has its own End Balance hero; no duplicate budget card.
+    slot.innerHTML = state.section === "money" ? ""
       : foodBudgetCardHtml(state.section === "dineout" ? "dineout" : "grocery");
     bindBudget();
   }
@@ -3266,40 +3317,6 @@ async function saveBudgets() {
   render();
 }
 
-async function editSeparateBudget(key, label) {
-  const current = Number(state.budgets[key]) || 0;
-  const entered = await amountDialog({
-    title: label + " budget",
-    message: "Separate monthly budget for " + label + ".",
-    value: current ? String(current) : "",
-    okLabel: "Save budget",
-    hint: "Leave empty (or 0) to remove this budget."
-  });
-  if (entered === null) return;
-  const n = Number(entered);
-  if (entered !== "" && (!Number.isFinite(n) || n < 0)) {
-    toast("Please enter a valid amount"); return;
-  }
-  if (!entered || n === 0) delete state.budgets[key];
-  else state.budgets[key] = Math.round(n * 100) / 100;
-  await saveBudgets();
-  toast("Budget saved ✓");
-}
-
-function budgetProgressHtml(spent, budget) {
-  if (!budget) return "";
-  const pct = Math.min(100, Math.round(spent / budget * 100));
-  const remaining = budget - spent;
-  return `<div class="progress-wrap" style="margin-top:6px">
-      <div class="progress-bar ${remaining < 0 ? "over" : ""}"
-        style="width:${pct}%"></div></div>
-    <div class="meta">${money(spent)} of ${money(budget)} (${pct}%) · ` +
-    (remaining >= 0
-      ? `<strong>${money(remaining)} remaining</strong>`
-      : `<strong class="money-over">${money(-remaining)} over</strong>`) +
-    `</div>`;
-}
-
 // ---------- Month plans: Budget vs Actual vs Forecast ----------
 // One plan doc per month in the money collection
 // (__plan_YYYY-MM), imported from the user's private budget file
@@ -3402,6 +3419,16 @@ async function importBudgetData(data) {
       await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + m.month),
         { plan });
   }
+  if (Array.isArray(data.parameters?.accounts)) {
+    state.accounts = data.parameters.accounts;
+    if (Number(data.parameters.slRate) > 0)
+      state.slBaseRate = Number(data.parameters.slRate);
+    if (!DEMO_MODE) {
+      try { await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+        { accounts: state.accounts, slBaseRate: state.slBaseRate }); }
+      catch (e) {}
+    }
+  }
   if (data.parameters?.templates) {
     state.moneyTemplates = data.parameters.templates;
     if (!DEMO_MODE) {
@@ -3465,7 +3492,7 @@ function budgetVsActualHtml(ym, s) {
   // Sheet header rows, exactly as the workbook: Starting, Total
   // Income, Total Expenses, End Balance (+ variance).
   let html = `<div class="card money-budget-card sheet-head-card">
-    <div class="budget-head"><span>📊 Sheet summary — ${esc(planLabel(ym))}</span>
+    <div class="budget-head"><span>📊 Summary — ${esc(planLabel(ym))}</span>
       <span class="meta">${plan?.livingWith
         ? "Living: " + esc(plan.livingWith) : ""}</span></div>
     ${head}
@@ -3477,10 +3504,6 @@ function budgetVsActualHtml(ym, s) {
       <span class="bva-cell"></span>
       <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${money(s.variance)}</span>
       <span class="bva-cell"></span></div>
-    <p class="hint" style="margin:6px 0 0">Equations as in your sheet:
-      Total Income = Income + signed Loan · Total Expenses = Living
-      Country + Other + Wedding + Transfer${plan ? " + Budget Adjustment (Budget)" : ""}
-      · End = Starting + Income − Expenses · next month Starting = this End.</p>
   </div>`;
   if (plan && Array.isArray(plan.lines) && plan.lines.some((l) => l.row)) {
     // Every sheet row, in sheet order, grouped as in the sheet.
@@ -3581,54 +3604,281 @@ function endBalanceChartHtml() {
         <small>${esc(k.slice(2))}</small></div>`).join("")}
     </div></div>`;
 }
-function moneyExtrasHtml(ym, s) {
-  const tpl = state.moneyTemplates;
-  const isForecast = isFutureMonth(ym);
-  return `${endBalanceChartHtml()}${loanCumulativeHtml(ym)}
-  <div class="card form-grid">
-    <div class="section-label" style="margin:0">Tools</div>
-    <div class="form-row">
-      <button type="button" class="btn btn-small" data-export-json>
-        ⬇️ Backup (JSON)</button>
-      <button type="button" class="btn btn-small" data-export-csv>
-        ⬇️ This month (CSV)</button>
-    </div>
-    ${tpl && isForecast && s.plan ? `<div class="form-row">
-      <span class="hint" style="align-self:center">Apply forecast template:</span>
-      <button type="button" class="btn btn-small" data-template="single">SINGLE</button>
-      <button type="button" class="btn btn-small" data-template="family">FAMILY</button>
-    </div>
-    <p class="hint" style="margin:0">Template from your sheet
-      (living: ${esc(s.plan.livingWith || "—")}). Applying overwrites
-      template item budgets for ${esc(planLabel(ym))} only.</p>` : ""}
+// ---------- Bank accounts & transfers ----------
+// Account names are from the sheet's Actual Expense account area
+// (SAB / SNB / Al Rajhi / Barq / STC Bank / On hand KSA / SL Bank).
+// Balances are NEVER in code: they come from the private import
+// (anchor) or the owner typing them. Balance = anchor balance +
+// transfer movements dated after the anchor date, so imported
+// history is not double-counted. Editing a balance re-anchors it
+// to today. Stored in money/__accounts__ (owner-only by rules).
+const DEFAULT_ACCOUNTS = [
+  { id: "sab", name: "SAB", currency: "SAR", emoji: "🏦" },
+  { id: "snb", name: "SNB", currency: "SAR", emoji: "🏦" },
+  { id: "al-rajhi", name: "Al Rajhi", currency: "SAR", emoji: "🏦" },
+  { id: "barq", name: "Barq", currency: "SAR", emoji: "📱" },
+  { id: "stc-bank", name: "STC Bank", currency: "SAR", emoji: "📱" },
+  { id: "on-hand", name: "On Hand (KSA)", currency: "SAR", emoji: "💵" },
+  { id: "sl-bank", name: "SL Bank", currency: "LKR", emoji: "🇱🇰" }
+];
+function accountList() {
+  const saved = Array.isArray(state.accounts) ? state.accounts : [];
+  return DEFAULT_ACCOUNTS.map((d) => {
+    const s = saved.find((a) => a.id === d.id) || {};
+    return { ...d, ...s,
+      anchorBalance: Number(s.anchorBalance) || 0,
+      anchorDate: Number(s.anchorDate) || 0,
+      hasAnchor: s.anchorBalance != null };
+  }).concat(saved.filter((a) =>
+    !DEFAULT_ACCOUNTS.some((d) => d.id === a.id)));
+}
+const accountById = (id) => accountList().find((a) => a.id === id);
+function accountBalance(acct) {
+  let bal = Number(acct.anchorBalance) || 0;
+  for (const e of state.money) {
+    if (e.type !== "transfer" || !(Number(e.date) > (acct.anchorDate || 0)))
+      continue;
+    if (e.fromAccount === acct.id)
+      bal -= (Number(e.amount) || 0) + (Number(e.charges) || 0);
+    if (e.toAccount === acct.id)
+      bal += Number(e.receivedAmount ?? e.amount) || 0;
+  }
+  return Math.round(bal * 100) / 100;
+}
+async function saveAccounts() {
+  if (DEMO_MODE) { demoStore.save(); render(); return; }
+  try {
+    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+      { accounts: state.accounts, slBaseRate: state.slBaseRate });
+  } catch (err) {
+    console.error(err);
+    toast("Accounts kept on this phone — check Firestore rules.");
+  }
+  render();
+}
+async function setAccountBalance(id, value) {
+  const list = accountList().map((a) => a.id === id
+    ? { id: a.id, name: a.name, currency: a.currency, emoji: a.emoji,
+        anchorBalance: Math.round((Number(value) || 0) * 100) / 100,
+        anchorDate: Date.now() }
+    : { id: a.id, name: a.name, currency: a.currency, emoji: a.emoji,
+        anchorBalance: a.anchorBalance, anchorDate: a.anchorDate,
+        ...(a.hasAnchor ? {} : { anchorBalance: undefined }) });
+  state.accounts = list.map((a) => {
+    const { anchorBalance, ...rest } = a;
+    return anchorBalance === undefined ? rest : a;
+  });
+  await saveAccounts();
+  toast("Balance saved ✓");
+}
+function accountsHtml() {
+  const accts = accountList();
+  const ksa = accts.filter((a) => a.currency === "SAR");
+  const sl = accts.filter((a) => a.currency !== "SAR");
+  const ksaTotal = ksa.reduce((t, a) => t + accountBalance(a), 0);
+  const base = Number(state.slBaseRate) || 80;
+  const row = (a) => {
+    const bal = accountBalance(a);
+    const sarEq = a.currency === "LKR"
+      ? ` <small class="money-area">≈ ${money(bal / base)} SAR</small>` : "";
+    return `<div class="account-row">
+      <span class="account-name">${a.emoji || "🏦"} ${esc(a.name)}
+        <small class="money-area">${esc(a.currency)}</small></span>
+      <span class="account-bal ${bal < 0 ? "money-over" : ""}"
+        data-account-bal="${esc(a.id)}" title="Tap to set balance">${
+        a.hasAnchor || bal ? money(bal) : "Set balance"}</span>${sarEq}
+    </div>`;
+  };
+  return `<div class="card accounts-card">
+    <div class="budget-head"><span>🏦 Bank accounts</span>
+      <button type="button" class="btn btn-small" data-new-transfer>
+        🔁 Transfer</button></div>
+    ${ksa.map(row).join("")}
+    <div class="account-row account-total">
+      <span class="account-name">Total in KSA</span>
+      <span class="account-bal">${money(ksaTotal)} SAR</span></div>
+    ${sl.map(row).join("")}
+    <p class="hint" style="margin:6px 0 0">Tap a balance to set it.
+      Transfers update both accounts automatically.</p>
   </div>`;
 }
-function downloadFile(name, text, type) {
-  const blob = new Blob([text], { type });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+
+// ---------- SINGLE / FAMILY forecast templates ----------
+// Template tables from the sheet side area (Budget BW:BY). Labels
+// keep sheet spelling; aliases map them to plan rows. Editing a
+// template + Apply updates ONLY future forecast months, each by
+// its own Single/Family status — past/current never change.
+const TEMPLATE_ALIASES = {
+  "Other Entertaintment": "Other Entertainment",
+  "Car Maintanace": "Car Maintenance",
+  "Family Visit renewel": "Family Visit Renewal",
+  "Family Medicle": "Family Medical",
+  "Sathka/ Sakath": "Sathka / Zakath"
+};
+const templateLabelToSub = (label) => TEMPLATE_ALIASES[label] || label;
+function ensureTemplates() {
+  if (state.moneyTemplates?.single || state.moneyTemplates?.family)
+    return state.moneyTemplates;
+  // Derive from the latest forecast month's budgets.
+  const future = availableMoneyMonths().filter(isFutureMonth);
+  const src = future.length ? state.monthPlans[future[future.length - 1]]
+                            : null;
+  const family = {};
+  if (src?.lines) for (const l of src.lines)
+    if (!l.isSubtotal && !l.isHeader && l.row && Number(l.budget))
+      family[l.label || l.sub] = Number(l.budget);
+  state.moneyTemplates = { single: { ...family }, family };
+  return state.moneyTemplates;
 }
-async function applyTemplate(ym, which) {
-  const tpl = state.moneyTemplates?.[which];
-  const plan = state.monthPlans[ym];
-  if (!tpl || !plan) return;
+async function saveTemplates() {
+  if (DEMO_MODE) { demoStore.save(); render(); return; }
+  try {
+    await fb.fsMod.setDoc(docRef("money", "__templates__"),
+      { templates: state.moneyTemplates });
+  } catch (err) { console.error(err); toast("Could not save template."); }
+  render();
+}
+function applyTemplateToPlan(plan, which) {
+  const tpl = ensureTemplates()[which];
+  if (!tpl || !plan) return 0;
   ensurePlanDeltas(plan);
   let changed = 0;
-  for (const l of plan.lines) {
+  for (const l of plan.lines || []) {
     if (l.isSubtotal || l.isHeader) continue;
-    const v = tpl[l.sub] ?? tpl[l.label];
+    const v = tpl[l.label] ?? tpl[l.sub] ??
+      Object.entries(tpl).find(([k]) =>
+        templateLabelToSub(k) === l.sub)?.[1];
     if (v != null && Number(l.budget) !== Number(v)) {
       l.budget = Number(v); changed++;
     }
   }
   plan.livingWith = which === "single" ? "Single" : "Family";
   plan.edited = true;
+  return changed;
+}
+async function applyTemplate(ym, which) {
+  const plan = state.monthPlans[ym];
+  if (!plan || !isFutureMonth(ym)) return;
+  const changed = applyTemplateToPlan(plan, which);
   await saveMonthPlan(ym);
-  toast(`Template ${which.toUpperCase()} applied (${changed} items) ✓`);
+  toast(`Template ${which.toUpperCase()} applied to ${planLabel(ym)} ` +
+        `(${changed} items) ✓`);
   render();
+}
+async function applyTemplatesToForecast() {
+  const future = availableMoneyMonths().filter(isFutureMonth)
+    .filter((ym) => state.monthPlans[ym]);
+  let months = 0, items = 0;
+  for (const ym of future) {
+    const plan = state.monthPlans[ym];
+    const which = /single/i.test(plan.livingWith || "")
+      ? "single" : "family";
+    items += applyTemplateToPlan(plan, which);
+    months++;
+    if (DEMO_MODE) continue;
+    await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + ym), { plan });
+  }
+  if (DEMO_MODE) demoStore.save();
+  toast(months
+    ? `Forecast updated: ${months} month(s), ${items} item(s) ✓ ` +
+      `Past & current untouched.`
+    : "No forecast months yet — add one first.");
+  render();
+}
+function templatesEditorHtml(ym) {
+  const tpl = ensureTemplates();
+  const labels = [...new Set([...Object.keys(tpl.single || {}),
+                               ...Object.keys(tpl.family || {})])];
+  if (!labels.length) return "";
+  const cell = (which, label) => {
+    const v = tpl[which]?.[label];
+    return `<span class="bva-cell"><span class="bva-amt"
+      data-template-edit="${which}|${esc(label)}" title="Tap to edit">${
+      v == null ? "—" : money(v)}</span></span>`;
+  };
+  return `<div class="section-label" style="margin:14px 0 6px">
+      👤 Single / 👨‍👩‍👧 Family forecast templates</div>
+    <p class="hint" style="margin:0 0 8px">Edit amounts, then Apply —
+      only future forecast months change, each by its Single/Family
+      status. Past and current months never change.</p>
+    <div class="bva-row bva-head"><span class="bva-name">Item</span>
+      <span class="bva-cell">Single</span><span class="bva-cell">Family</span>
+      <span class="bva-cell"></span></div>
+    ${labels.map((label) => `<div class="bva-row">
+      <span class="bva-name">${esc(templateLabelToSub(label))}</span>
+      ${cell("single", label)}${cell("family", label)}
+      <span class="bva-cell"></span></div>`).join("")}
+    <button type="button" class="btn btn-primary btn-block"
+      data-apply-templates>🔮 Apply templates to forecast months</button>
+    ${isFutureMonth(ym) ? `<div class="form-row" style="margin-top:8px">
+      <button type="button" class="btn btn-small" data-template="single">
+        Apply SINGLE to ${esc(planLabel(ym))}</button>
+      <button type="button" class="btn btn-small" data-template="family">
+        Apply FAMILY to ${esc(planLabel(ym))}</button></div>` : ""}`;
+}
+function moneyExtrasHtml(ym, s) {
+  // Collapsed into ⚙️ More: chart, loan balances, export, templates.
+  return `${endBalanceChartHtml()}${loanCumulativeHtml(ym)}
+    <div class="form-row" style="margin-top:10px">
+      <button type="button" class="btn btn-small" data-export-json>
+        ⬇️ Backup (JSON)</button>
+      <button type="button" class="btn btn-small" data-export-csv>
+        ⬇️ This month (CSV)</button>
+    </div>
+    ${templatesEditorHtml(ym)}`;
+}
+function endBalanceHeroHtml(ym, s) {
+  const future = isFutureMonth(ym);
+  const main = future ? s.endBalance.budget : s.endBalance.actual;
+  const mainLabel = future ? "🔮 Projected End Balance"
+    : ym === currentMonthKey() ? "⚖️ End Balance (so far)"
+    : "⚖️ End Balance";
+  const delta = s.endBalance.actual - s.endBalance.budget;
+  return `<div class="card hero-card">
+    <div class="hero-label">${mainLabel} — ${esc(planLabel(ym))}</div>
+    <div class="hero-amount ${main < 0 ? "over" : ""}">${money(main)}</div>
+    <div class="hero-sub">
+      <span>Budget end <strong>${money(s.endBalance.budget)}</strong></span>
+      <span>Actual end <strong>${money(s.endBalance.actual)}</strong></span>
+      <span class="${delta < 0 ? "money-over" : "money-in"}">
+        ${delta >= 0 ? "+" : "−"}${money(Math.abs(delta))} vs budget</span>
+    </div>
+    <div class="hero-mini">
+      <span>Starting<br><strong>${money(s.starting.actual)}</strong></span>
+      <span>Income<br><strong>${money(s.income)}</strong></span>
+      <span>Expenses<br><strong>${money(s.expenses)}</strong></span>
+      <span>Variance<br><strong class="${s.variance < 0 ? "money-over" : ""}">${
+        money(s.variance)}</strong></span>
+    </div>
+  </div>`;
+}
+function forecastStripHtml(ym) {
+  const all = computeAllMonths();
+  const keys = availableMoneyMonths()
+    .filter((k) => k === currentMonthKey() || isFutureMonth(k));
+  if (keys.length < 2) return "";
+  let prev = null;
+  const chips = keys.map((k) => {
+    const c = all[k]?.comp[5] || { budget: 0, actual: 0 };
+    const end = isFutureMonth(k) ? c.budget : c.actual;
+    const delta = prev == null ? null : end - prev;
+    prev = end;
+    const short = new Date(k + "-15T12:00:00").toLocaleDateString(
+      undefined, { month: "short", year: "2-digit" });
+    const living = state.monthPlans[k]?.livingWith;
+    return `<button type="button" class="forecast-chip ${
+        k === ym ? "selected" : ""}" data-jump-month="${esc(k)}">
+      <span class="fc-month">${k === currentMonthKey() ? "📍 " : "🔮 "}${
+        esc(short)}${living ? " · " + esc(living) : ""}</span>
+      <span class="fc-end ${end < 0 ? "money-over" : ""}">${money(end)}</span>
+      ${delta == null ? "" : `<span class="fc-delta ${
+        delta < 0 ? "money-over" : "money-in"}">${
+        delta >= 0 ? "▲ +" : "▼ −"}${money(Math.abs(delta))}</span>`}
+    </button>`;
+  }).join("");
+  return `<div class="forecast-strip" aria-label="End balance by month">
+    <div class="forecast-strip-title">End Balance — current & forecast</div>
+    <div class="forecast-chips">${chips}</div></div>`;
 }
 function moneyView() {
   const ym = state.moneyMonth || currentMonthKey();
@@ -3644,32 +3894,44 @@ function moneyView() {
       groupSubs.push(l.sub);
   if (!groupSubs.includes(f.sub)) f.sub = groupSubs[0];
   const todayStr = dateInputValue(Date.now());
+  const accts = accountList();
+  const fromAcct = accountById(f.fromAccount) || accts[0];
+  const toAcct = accountById(f.toAccount) || accts[accts.length - 1];
+  const crossCurrency = fromAcct && toAcct &&
+    fromAcct.currency !== toAcct.currency;
 
-  const summaryCard = (label, value, cls = "") => `
-    <div class="money-summary-card ${cls}">
-      <span>${label}</span><strong>${money(value)}</strong></div>`;
-  const overallRemaining = s.overallBudget ? s.overallBudget - s.overallBudgetSpent : null;
-
-  // Entries grouped by type, then group.
   const entryHtml = (e) => {
     const g = moneyGroupByKey(e.group);
     const borrowed = e.type === "loan" && e.direction === "borrowed";
+    const isTransfer = e.type === "transfer";
     const sign = e.type === "income" || borrowed ? "+" : "−";
     const expanded = state.expandedMoneyId === e.id;
     const dateLabel = new Date(e.date).toLocaleDateString(undefined,
       { day: "numeric", month: "short" });
+    const title = isTransfer
+      ? `${esc(accountById(e.fromAccount)?.name || e.fromAccount)} → ${
+          esc(accountById(e.toAccount)?.name || e.toAccount)}`
+      : esc(e.sub);
+    const meta = isTransfer
+      ? `${esc(dateLabel)} · 🔁 Transfer${
+          e.receivedAmount != null
+            ? ` · received ${money(e.receivedAmount)} ${
+                esc(accountById(e.toAccount)?.currency || "")}` : ""}${
+          e.rate ? ` · rate ${esc(e.rate)}` : ""}${
+          e.charges ? ` · charges ${money(e.charges)}` : ""}`
+      : `${esc(dateLabel)} · ${g ? esc(g.name) : esc(e.group)}`;
     return `<div class="row">
-      <div class="emoji">${g ? g.emoji : "💰"}</div>
+      <div class="emoji">${isTransfer ? "🔁" : g ? g.emoji : "💰"}</div>
       <div class="main">
-        <div class="name">${esc(e.sub)}${
+        <div class="name">${title}${
           e.type === "loan" ? ` <small class="money-area">${
             borrowed ? "borrowed" : "paid"}</small>` : ""}</div>
-        <div class="meta">${esc(dateLabel)} · ${
-          g ? esc(g.name) : esc(e.group)} ·
+        <div class="meta">${meta} ·
           <span data-inline="money:${esc(e.id)}:note:text">${
             e.note ? esc(e.note) : "＋ note"}</span></div>
       </div>
-      <div class="dineout-amount ${sign === "+" ? "money-in" : ""}">${sign}<span
+      <div class="dineout-amount ${sign === "+" ? "money-in" : ""}">${
+        isTransfer ? "" : sign}<span
         data-inline="money:${esc(e.id)}:amount:number">${money(e.amount)}</span></div>
       <div class="row-actions">
         <button type="button" class="icon-btn" data-edit-money="${esc(e.id)}"
@@ -3692,57 +3954,55 @@ function moneyView() {
     </form>` : ""}`;
   };
 
-  const autoFoodHtml = s.autoFoodCounted && s.food.total > 0 ? `<div class="row money-auto-row">
-      <div class="emoji">🛒</div>
-      <div class="main">
-        <div class="name">Groceries + Dine Out <small class="money-area">auto</small></div>
-        <div class="meta">Daily Living · Food/Living Expense ·
-          🛒 ${money(s.food.groceries)} · 🍽️ ${money(s.food.dineout)}
-          — counted automatically, not a manual entry</div>
-      </div>
-      <div class="dineout-amount">−${money(s.food.total)}</div>
-    </div>` : "";
-
   const typeSections = MONEY_STRUCTURE.map(({ type }) => {
     const list = s.entries.filter((e) => e.type === type)
       .sort((a, b) => (b.date || 0) - (a.date || 0));
-    if (!list.length && !(type === "expense" && autoFoodHtml)) return "";
-    const total = type === "income" ? s.income
-      : type === "expense" ? s.expenses
-      : type === "loan" ? s.loanPaid - s.loanBorrowed
-      : s.investment;
-    return `<div class="group-title">${MONEY_TYPES[type]} — ${money(total)}</div>` +
-      (type === "expense" ? autoFoodHtml : "") +
+    if (!list.length) return "";
+    return `<div class="group-title">${MONEY_TYPES[type]}</div>` +
       list.map(entryHtml).join("");
   }).join("");
 
   const monthsList = availableMoneyMonths();
   const kindLabel = s.plan
-    ? (s.plan.kind === "forecast" ? "🔮 Forecast"
-       : ym === currentMonthKey() ? "📍 Current month" : "🗂️ History")
-    : (isFutureMonth(ym) ? "🔮 Forecast" : "📍 Current month");
-  return `<h2>💰 Money</h2>
-    <div class="money-month-nav">
-      <button type="button" class="btn btn-small" data-money-month="-1"
-        aria-label="Previous month">‹</button>
-      <select id="money-month-select" aria-label="Month">${monthsList.map((k) =>
-        `<option value="${esc(k)}" ${k === ym ? "selected" : ""}>${
-          esc(planLabel(k))}</option>`).join("")}</select>
-      <button type="button" class="btn btn-small" data-money-month="1"
-        aria-label="Next month">›</button>
-      ${isCurrent ? "" : `<button type="button" class="btn btn-small btn-ghost"
-        data-money-month="0">This month</button>`}
+    ? (s.plan.kind === "forecast" || isFutureMonth(ym) ? "🔮 Forecast"
+       : ym === currentMonthKey() ? "📍 Current" : "🗂️ History")
+    : (isFutureMonth(ym) ? "🔮 Forecast" : "📍 Current");
+  const living = /single/i.test(s.plan?.livingWith || "")
+    ? "single" : "family";
+  const livingToggle = isFutureMonth(ym) && s.plan ? `
+    <div class="living-toggle" role="group" aria-label="Single or Family">
+      <button type="button" data-living="single"
+        class="${living === "single" ? "active" : ""}">👤 Single</button>
+      <button type="button" data-living="family"
+        class="${living === "family" ? "active" : ""}">👨‍👩‍👧 Family</button>
+    </div>` : "";
+  const acctOptions = (selected) => accts.map((a) =>
+    `<option value="${esc(a.id)}" ${a.id === selected ? "selected" : ""}>${
+      a.emoji || "🏦"} ${esc(a.name)} (${esc(a.currency)})</option>`).join("");
+
+  return `
+    <div class="money-sticky">
+      <div class="money-month-nav">
+        <button type="button" class="btn btn-small" data-money-month="-1"
+          aria-label="Previous month">‹</button>
+        <select id="money-month-select" aria-label="Month">${monthsList.map((k) =>
+          `<option value="${esc(k)}" ${k === ym ? "selected" : ""}>${
+            esc(planLabel(k))}</option>`).join("")}</select>
+        <button type="button" class="btn btn-small" data-money-month="1"
+          aria-label="Next month">›</button>
+        <span class="money-kind">${kindLabel}</span>
+        ${isCurrent ? "" : `<button type="button" class="btn btn-small btn-ghost"
+          data-money-month="0">Today</button>`}
+        <button type="button" class="btn btn-small ${state.showMoneyMore ? "" : "btn-ghost"}"
+          data-money-more aria-expanded="${state.showMoneyMore}">⚙️ More</button>
+      </div>
+      ${livingToggle}
     </div>
-    <p class="hint" style="text-align:center;margin:0 0 10px">${kindLabel}${
-      s.plan && s.plan.livingWith ? " · Living: " + esc(s.plan.livingWith) : ""}${
-      s.plan && s.plan.startingBalance != null
-        ? " · Starting balance " + money(s.plan.startingBalance) : ""}</p>
-    <div class="card form-grid">
-      <div class="section-label" style="margin:0">Budget file & forecast</div>
-      <p class="hint" style="margin:0">Import your private budget file
-        (history + current + forecast). Re-importing replaces those
-        months — no duplicates. Your amounts stay in your Firebase,
-        never in the app code.</p>
+    ${endBalanceHeroHtml(ym, s)}
+    ${forecastStripHtml(ym)}
+    ${accountsHtml()}
+    ${state.showMoneyMore ? `<div class="card form-grid money-more">
+      <div class="section-label" style="margin:0">⚙️ Tools</div>
       <div class="form-row">
         <label class="btn btn-small" style="text-align:center">📥 Import budget file
           <input id="budget-import-file" type="file" accept=".json,application/json" hidden></label>
@@ -3752,59 +4012,50 @@ function moneyView() {
       ${s.plan && isFutureMonth(ym) ? `<button type="button"
         class="btn btn-small btn-ghost" data-delete-forecast="${esc(ym)}">
         🗑️ Delete this forecast month</button>` : ""}
-      ${s.plan && !s.autoFoodCounted ? `<p class="hint" style="margin:0">
-        ℹ️ This month's Food actual comes from your sheet, so groceries/
-        dine out are not auto-added on top (no double count). Future
-        forecast months auto-count them.</p>` : ""}
-    </div>
-    <div class="money-summary">
-      ${summaryCard("🏦 Starting Balance", s.starting.actual)}
-      ${summaryCard("💵 Total Income", s.income, "in")}
-      ${summaryCard("🧾 Total Expenses", s.expenses)}
-      ${summaryCard("⚖️ End Balance", s.balance, s.balance >= 0 ? "in" : "over")}
-      ${summaryCard("🔮 Projected End (Budget)", s.endBalance.budget)}
-      ${summaryCard("↔️ Variance", s.variance, s.variance >= 0 ? "in" : "over")}
-    </div>
-    <p class="hint" style="text-align:center;margin:0 0 10px">
-      Budget: Income ${money(s.incomeBudget)} · Expenses ${money(s.expensesBudget)}
-      · Loan net ${money(s.loanNet)} (paid ${money(s.loanPaid)} /
-      received ${money(s.loanBorrowed)}) · Transfer ${money(s.transferNet)}</p>
-    ${moneyExtrasHtml(ym, s)}
-    <div class="card budget-card">
-      <div class="budget-head"><span>💰 Overall budget — ${esc(planLabel(ym))}</span>
-        <button type="button" class="btn btn-small btn-ghost" data-edit-budget>
-          ${s.overallBudget ? "Edit" : "Set budget"}</button></div>
-      ${s.overallBudget ? `
-        <div class="budget-remaining ${overallRemaining < 0 ? "over" : ""}">
-          ${overallRemaining < 0
-            ? money(-overallRemaining) + " over budget"
-            : money(overallRemaining) + " remaining"}</div>
-        ${budgetProgressHtml(s.overallBudgetSpent, s.overallBudget)}
-        <p class="hint">Sheet Total Expenses (row 4): Living Country +
-          Other + Wedding + Transfer${s.plan ? " + Budget Adjustment on Budget" : ""}.
-          Food budget = 🛒 ${money(state.groceryBudget || 0)} +
-          🍽️ ${money(state.dineoutBudget || 0)} =
-          ${money(foodBudgetTotal() || 0)}.</p>`
-      : `<p class="hint">Spent <strong>${money(s.overallBudgetSpent)}</strong> in
-          ${esc(planLabel(ym))}. Set an overall budget to see remaining.</p>`}
-    </div>
-
-    <form id="money-form" class="card form-grid">
-      <div class="section-label" style="margin:0">Add entry</div>
+      ${moneyExtrasHtml(ym, s)}
+      <form id="plan-custom-form" class="form-grid">
+        <div class="section-label" style="margin:0">Add custom item to ${esc(planLabel(ym))}</div>
+        <div class="form-row">
+          <label class="field">Category
+            <select id="plan-custom-group">${allMoneyGroups()
+              .filter((g) => g.type !== "transfer").map((g) =>
+              `<option value="${esc(g.key)}" data-type="${g.type}" data-name="${esc(g.name)}">${g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>
+          <label class="field">Item name
+            <input id="plan-custom-name" autocomplete="off" required placeholder="e.g. School fees"></label>
+        </div>
+        <div class="form-row">
+          <label class="field">Budget
+            <input id="plan-custom-budget" type="number" step="any" inputmode="decimal" placeholder="0.00"></label>
+          <label class="field">Actual
+            <input id="plan-custom-actual" type="number" step="any" inputmode="decimal" placeholder="0.00"></label>
+        </div>
+        <button class="btn btn-ghost btn-block" type="submit">Add item</button>
+      </form>
+    </div>` : ""}
+    <button type="button" class="btn btn-primary btn-block add-entry-toggle"
+      data-toggle-add-entry aria-expanded="${state.showAddEntry}">
+      ${state.showAddEntry ? "− Close" : "＋ Add entry / transfer"}</button>
+    ${state.showAddEntry ? `<form id="money-form" class="card form-grid">
       <div class="form-row">
         <label class="field">Type
           <select id="money-type">${Object.entries(MONEY_TYPES).map(([v, l]) =>
             `<option value="${v}" ${f.type === v ? "selected" : ""}>${l}</option>`
           ).join("")}</select></label>
-        <label class="field">Category
+        ${f.type === "transfer" ? `
+        <label class="field">From account
+          <select id="money-from">${acctOptions(f.fromAccount)}</select></label>`
+        : `<label class="field">Category
           <select id="money-group">${groups.map((g) =>
             `<option value="${esc(g.key)}" ${f.group === g.key ? "selected" : ""}>${
-              g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>
+              g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>`}
       </div>
-      <label class="field">Item
+      ${f.type === "transfer" ? `
+      <label class="field">To account
+        <select id="money-to">${acctOptions(f.toAccount)}</select></label>`
+      : `<label class="field">Item
         <select id="money-sub">${groupSubs.map((sub) =>
           `<option value="${esc(sub)}" ${f.sub === sub ? "selected" : ""}>${
-            esc(sub)}</option>`).join("")}</select></label>
+            esc(sub)}</option>`).join("")}</select></label>`}
       ${f.type === "loan" ? `<label class="field">Direction
         <select id="money-direction">
           <option value="paid" ${f.direction === "paid" ? "selected" : ""}>
@@ -3813,73 +4064,147 @@ function moneyView() {
             Borrowed — money in</option>
         </select></label>` : ""}
       <div class="form-row">
-        <label class="field">Amount
+        <label class="field">Amount${f.type === "transfer"
+            ? ` sent (${esc(fromAcct?.currency || "")})` : ""}
           <input id="money-amount" type="number" min="0" step="any"
                  inputmode="decimal" required placeholder="0.00"></label>
         <label class="field">Date
           <input id="money-date" type="date" value="${todayStr}"></label>
       </div>
+      ${f.type === "transfer" && crossCurrency ? `<div class="form-row">
+        <label class="field">Exchange rate (1 ${esc(fromAcct.currency)} = ? ${esc(toAcct.currency)})
+          <input id="money-rate" type="number" min="0" step="any"
+                 inputmode="decimal" placeholder="e.g. 88.10"></label>
+        <label class="field">Bank charges (${esc(fromAcct.currency)}, optional)
+          <input id="money-charges" type="number" min="0" step="any"
+                 inputmode="decimal" placeholder="0.00"></label>
+      </div>
+      <p class="hint" style="margin:0">Received amount is calculated
+        automatically and both account balances update.</p>` : ""}
+      ${f.type === "transfer" && !crossCurrency ? `<label class="field">
+        Bank charges (optional)
+        <input id="money-charges" type="number" min="0" step="any"
+               inputmode="decimal" placeholder="0.00"></label>` : ""}
       <label class="field">Note (optional)
         <input id="money-note" autocomplete="off" placeholder="e.g. June rent"></label>
-      <button class="btn btn-primary btn-block" type="submit">Add entry</button>
-      <p class="hint" style="margin:0">Groceries and dine out are added
-        automatically under Daily Living → Food/Living Expense — don't
-        enter them again here.</p>
-    </form>
-
-    <div class="section-label">App entries — ${esc(planLabel(ym))}</div>
-    <p class="hint" style="margin-bottom:10px">Entries you add here feed
-      the matching sheet row below. The Budget vs Actual table is the
-      sheet itself — totals there are authoritative.</p>
-    ${typeSections || `<div class="card empty"><span class="big">💰</span>
-      No entries in ${esc(planLabel(ym))} yet.<br>Add income, expenses,
-      loan payments or investment above.</div>`}
-
+      <button class="btn btn-primary btn-block" type="submit">${
+        f.type === "transfer" ? "🔁 Record transfer" : "Add entry"}</button>
+    </form>` : ""}
+    ${typeSections ? `<div class="section-label">Entries — ${esc(planLabel(ym))}</div>
+      ${typeSections}` : ""}
     <div class="section-label">Budget vs Actual — ${esc(planLabel(ym))}</div>
-    <label class="field" style="margin-bottom:10px">🔎 Search items
+    <label class="field money-search">🔎
       <input id="money-search" autocomplete="off" value="${esc(state.moneySearch)}"
-        placeholder="e.g. petrol, Selma, rent"></label>
-    <p class="hint" style="margin-bottom:10px">Separate budget for every
-      category and item, plus the overall budget above. Tap any Budget
-      or Actual amount to edit it in place. Loan amounts are signed:
-      positive = received, negative = paid.</p>
-    ${budgetVsActualHtml(ym, s)}
-    <form id="plan-custom-form" class="card form-grid">
-      <div class="section-label" style="margin:0">Add custom item to ${esc(planLabel(ym))}</div>
-      <div class="form-row">
-        <label class="field">Category
-          <select id="plan-custom-group">${allMoneyGroups().map((g) =>
-            `<option value="${esc(g.key)}" data-type="${g.type}" data-name="${esc(g.name)}">${g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>
-        <label class="field">Item name
-          <input id="plan-custom-name" autocomplete="off" required placeholder="e.g. School fees"></label>
-      </div>
-      <div class="form-row">
-        <label class="field">Budget
-          <input id="plan-custom-budget" type="number" step="any" inputmode="decimal" placeholder="0.00"></label>
-        <label class="field">Actual
-          <input id="plan-custom-actual" type="number" step="any" inputmode="decimal" placeholder="0.00"></label>
-      </div>
-      <button class="btn btn-primary btn-block" type="submit">Add item</button>
-    </form>`;
+        placeholder="Search items — petrol, Selma, rent…"></label>
+    ${budgetVsActualHtml(ym, s)}`;
 }
 
-async function addMoneyEntry({ type, group, sub, direction, amount, date, note }) {
+async function addMoneyEntry({ type, group, sub, direction, amount, date,
+                               note, fromAccount, toAccount, rate, charges }) {
+  const amt = Math.round((Number(amount) || 0) * 100) / 100;
+  if (!(amt > 0) || !MONEY_TYPES[type]) return null;
+  if (type === "transfer") {
+    const from = accountById(fromAccount), to = accountById(toAccount);
+    if (!from || !to || from.id === to.id) return null;
+    const r = Number(rate) || 0;
+    const received = from.currency === to.currency ? amt
+      : (r > 0 ? Math.round(amt * r * 100) / 100 : null);
+    if (received == null) return null;
+    return createDoc("money", {
+      type, group: "transfer",
+      sub: to.id === "sl-bank" ? "To SL"
+        : from.id === "sl-bank" ? "From SL" : "Between accounts",
+      direction: "", amount: amt, receivedAmount: received,
+      fromAccount: from.id, toAccount: to.id,
+      rate: r || null,
+      charges: Math.round((Number(charges) || 0) * 100) / 100,
+      date: Number(date) || Date.now(),
+      note: String(note || "").trim(),
+      addedBy: state.user ? state.user.username : "",
+      createdAt: Date.now() });
+  }
   const entry = {
     type, group, sub,
     direction: type === "loan" ? (direction === "borrowed" ? "borrowed" : "paid") : "",
-    amount: Math.round((Number(amount) || 0) * 100) / 100,
+    amount: amt,
     date: Number(date) || Date.now(),
     note: String(note || "").trim(),
     addedBy: state.user ? state.user.username : "",
     createdAt: Date.now()
   };
-  if (!(entry.amount > 0) || !MONEY_TYPES[type] || !moneyGroupByKey(group))
-    return null;
+  if (!moneyGroupByKey(group)) return null;
   return createDoc("money", entry);
 }
 
 function bindMoney() {
   const ymNow = state.moneyMonth || currentMonthKey();
+  $$("[data-jump-month]").forEach((b) => b.onclick = () => {
+    const k = b.dataset.jumpMonth;
+    state.moneyMonth = k === currentMonthKey() ? null : k;
+    render(); window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+  $$("[data-money-more]").forEach((b) => b.onclick = () => {
+    state.showMoneyMore = !state.showMoneyMore; render();
+  });
+  $$("[data-toggle-add-entry]").forEach((b) => b.onclick = () => {
+    state.showAddEntry = !state.showAddEntry; render();
+  });
+  $$("[data-new-transfer]").forEach((b) => b.onclick = () => {
+    state.moneyForm.type = "transfer";
+    state.showAddEntry = true; render();
+    $("#money-amount")?.focus();
+  });
+  $$("[data-account-bal]").forEach((el) => {
+    el.classList.add("inline-editable");
+    el.onclick = () => {
+      const acct = accountById(el.dataset.accountBal);
+      openInlineEditor(el, accountBalance(acct), "signed", async (raw) => {
+        const value = raw === "" ? 0 : Number(raw);
+        if (!Number.isFinite(value)) {
+          toast("Please enter a valid balance"); return;
+        }
+        await setAccountBalance(acct.id, value);
+      });
+    };
+  });
+  $$("[data-living]").forEach((b) => b.onclick = async () => {
+    const which = b.dataset.living;
+    if (!isFutureMonth(ymNow)) return;
+    if (await confirmDialog(
+      `Set ${planLabel(ymNow)} to ${which.toUpperCase()} and apply ` +
+      `that template to its budget?`, "Apply")) {
+      try { await applyTemplate(ymNow, which); }
+      catch (e) { console.error(e); toast("Could not apply template."); }
+    }
+  });
+  $$("[data-template-edit]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const [which, label] = el.dataset.templateEdit.split("|");
+      const tpl = ensureTemplates();
+      const current = tpl[which]?.[label] ?? "";
+      openInlineEditor(el, current, "signed", async (raw) => {
+        const value = raw === "" ? null : Number(raw);
+        if (value !== null && !Number.isFinite(value)) {
+          toast("Please enter a valid amount"); return;
+        }
+        tpl[which] = tpl[which] || {};
+        if (value === null) delete tpl[which][label];
+        else tpl[which][label] = Math.round(value * 100) / 100;
+        state.moneyTemplates = tpl;
+        await saveTemplates();
+        toast("Template saved ✓ Apply to update forecast");
+      });
+    };
+  });
+  $$("[data-apply-templates]").forEach((b) => b.onclick = async () => {
+    if (await confirmDialog(
+      "Apply Single/Family templates to ALL future forecast months? " +
+      "Past and current months will not change.", "Apply to forecast")) {
+      try { await applyTemplatesToForecast(); }
+      catch (e) { console.error(e); toast("Could not apply templates."); }
+    }
+  });
   $$("[data-money-month]").forEach((b) => b.onclick = () => {
     const delta = Number(b.dataset.moneyMonth);
     if (delta === 0) { state.moneyMonth = null; render(); return; }
@@ -3996,7 +4321,8 @@ function bindMoney() {
     downloadFile("our-family-basket-backup.json", JSON.stringify({
       exportedAt: new Date().toISOString(),
       monthPlans: state.monthPlans, money: state.money,
-      budgets: state.budgets, products: state.products,
+      budgets: state.budgets, accounts: state.accounts,
+      moneyTemplates: state.moneyTemplates, products: state.products,
       items: state.items, history: state.history,
       dineout: state.dineout }, null, 2), "application/json");
     toast("Backup downloaded — keep it private 🔒");
@@ -4042,11 +4368,16 @@ function bindMoney() {
     render();
   });
   bindBudget(); // overall budget Edit button inside Money view
-  $$("[data-budget-key]").forEach((b) => b.onclick = () =>
-    editSeparateBudget(b.dataset.budgetKey, b.dataset.budgetLabel));
 
   const typeSel = $("#money-type"), groupSel = $("#money-group"),
-        subSel = $("#money-sub"), dirSel = $("#money-direction");
+        subSel = $("#money-sub"), dirSel = $("#money-direction"),
+        fromSel = $("#money-from"), toSel = $("#money-to");
+  if (fromSel) fromSel.onchange = () => {
+    state.moneyForm.fromAccount = fromSel.value; render();
+  };
+  if (toSel) toSel.onchange = () => {
+    state.moneyForm.toAccount = toSel.value; render();
+  };
   if (typeSel) typeSel.onchange = () => {
     state.moneyForm.type = typeSel.value;
     state.moneyForm.group = moneyGroups(typeSel.value)[0].key;
@@ -4078,8 +4409,18 @@ function bindMoney() {
       const saved = await addMoneyEntry({
         type: state.moneyForm.type, group: state.moneyForm.group,
         sub: state.moneyForm.sub, direction: state.moneyForm.direction,
+        fromAccount: state.moneyForm.fromAccount,
+        toAccount: state.moneyForm.toAccount,
+        rate: $("#money-rate") ? Number($("#money-rate").value) : null,
+        charges: $("#money-charges")
+          ? Number($("#money-charges").value) : null,
         amount, date, note: $("#money-note").value });
-      if (!saved) { toast("Please check the entry"); return; }
+      if (!saved) {
+        toast(state.moneyForm.type === "transfer"
+          ? "Check accounts / exchange rate" : "Please check the entry");
+        return;
+      }
+      state.showAddEntry = false;
       // Jump to the entry's month so it is visible straight away.
       const ym = monthKeyOf(date);
       state.moneyMonth = ym === currentMonthKey() ? null : ym;
