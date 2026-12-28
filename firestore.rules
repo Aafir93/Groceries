@@ -1,0 +1,44 @@
+rules_version = '2';
+
+// Family Groceries security rules.
+// Only signed-in users whose UID is listed in
+// families/{familyId}.members may read or write that family's
+// products, items and history. Everything else is denied.
+//
+// Paste this into Firebase Console > Firestore Database > Rules,
+// then click Publish. See README.md for the full setup.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isFamilyMember(familyId) {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/families/$(familyId))
+        && request.auth.uid in
+             get(/databases/$(database)/documents/families/$(familyId)).data.members;
+    }
+
+    match /families/{familyId} {
+      // Members may read the family document itself (to check access).
+      // Nobody may create/edit/delete it from the app — manage it
+      // in the Firebase Console.
+      allow read: if isFamilyMember(familyId);
+      allow write: if false;
+
+      match /products/{productId} {
+        allow read, write: if isFamilyMember(familyId);
+      }
+      match /items/{itemId} {
+        allow read, write: if isFamilyMember(familyId);
+      }
+      match /history/{tripId} {
+        allow read, write: if isFamilyMember(familyId);
+      }
+    }
+
+    // Deny everything else.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

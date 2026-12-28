@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e3b2e">
+  <meta name="description" content="A shared family grocery list that syncs in real time and works offline.">
+  <title>Family Groceries</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Groceries">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <!-- ============ Login screen ============ -->
+  <main id="login-screen" class="login-screen" hidden>
+    <div class="login-card">
+      <img class="login-logo" src="icons/icon-192.png" alt="" width="84" height="84">
+      <h1>Family Groceries</h1>
+      <p class="login-sub">Sign in with your family login</p>
+
+      <div id="demo-banner" class="demo-banner" hidden>
+        <strong>Demo mode</strong> — Firebase is not set up yet, so data
+        stays on this device only and is not shared. Use any username
+        and password, or tap “Try the demo”. See README.md to go live.
+      </div>
+
+      <form id="login-form" autocomplete="on">
+        <label>
+          Username or email
+          <input id="login-username" name="username" type="text"
+                 autocomplete="username" autocapitalize="none"
+                 autocorrect="off" required placeholder="e.g. aafir or you@gmail.com">
+        </label>
+        <label>
+          Password
+          <input id="login-password" name="password" type="password"
+                 autocomplete="current-password" required placeholder="Password">
+        </label>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button id="login-button" class="btn btn-primary btn-block" type="submit">
+          Sign in
+        </button>
+      </form>
+
+      <button id="demo-button" class="btn btn-ghost btn-block" type="button" hidden>
+        Try the demo
+      </button>
+      <p class="login-net"><span id="login-net-dot" class="net-dot"></span>
+        <span id="login-net-text">Online</span></p>
+    </div>
+  </main>
+
+  <!-- ============ App screen ============ -->
+  <div id="app-screen" hidden>
+    <header class="app-header">
+      <div class="header-title">
+        <img src="icons/icon-192.png" alt="" width="34" height="34">
+        <div>
+          <strong>Family Groceries</strong>
+          <small id="header-user"></small>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="demo-pill" class="demo-pill" hidden>DEMO</span>
+        <span class="net-badge" title="Connection status">
+          <span id="net-dot" class="net-dot"></span>
+          <span id="net-text">Online</span>
+        </span>
+        <button id="logout-button" class="btn btn-small btn-ghost-light" type="button">
+          Log out
+        </button>
+      </div>
+    </header>
+
+    <main id="view" class="view" aria-live="polite"></main>
+
+    <nav class="tab-bar" aria-label="Main">
+      <button type="button" data-tab="add"><span class="tab-icon">➕</span>Add</button>
+      <button type="button" data-tab="list"><span class="tab-icon">📝</span>List
+        <span id="list-badge" class="tab-badge" hidden></span></button>
+      <button type="button" data-tab="shop"><span class="tab-icon">🛒</span>Shop</button>
+      <button type="button" data-tab="products"><span class="tab-icon">🥦</span>Products</button>
+      <button type="button" data-tab="history"><span class="tab-icon">🧾</span>History</button>
+    </nav>
+  </div>
+
+  <!-- Toast + confirm dialog -->
+  <div id="toast" class="toast" role="status" hidden></div>
+  <dialog id="confirm-dialog" class="confirm-dialog">
+    <p id="confirm-message"></p>
+    <div class="confirm-actions">
+      <button id="confirm-cancel" class="btn btn-ghost" type="button">Cancel</button>
+      <button id="confirm-ok" class="btn btn-danger" type="button">Yes, do it</button>
+    </div>
+  </dialog>
+
+  <script src="config.js"></script>
+  <script src="seed.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

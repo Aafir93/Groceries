@@ -1,0 +1,234 @@
+# Family Groceries — your own installable grocery app
+
+A shared family grocery list that:
+
+- installs on iPhone/Android home screens like a real app (it's a PWA),
+- syncs live between family members' phones,
+- keeps working offline and syncs when you're back online,
+- has five tabs: **Add, List, Shop, Products, History**,
+- is protected by a family username + password login.
+
+It's plain HTML/CSS/JavaScript — no build step. The website is hosted
+free on **GitHub Pages**, and the shared data/login live in your own free
+**Firebase** project. Setup takes about 20–30 minutes, once.
+
+> **Just want to try it first?** Open `index.html` (or the GitHub Pages
+> link before you fill in `config.js`) and tap **“Try the demo.”**
+> Demo mode stores data only on that one device and is clearly labeled
+> DEMO. Nothing is shared until Firebase is connected below.
+
+---
+
+## Part 1 — Create your Firebase project (the shared database + login)
+
+1. Go to <https://console.firebase.google.com> and sign in with a Google account.
+2. Click **Add project** (or **Create a project**).
+   - Name it something like `family-groceries`.
+   - Google Analytics is optional — you can turn it off.
+   - Click through to create it.
+
+### Turn on username/password login
+
+3. In the left menu, open **Build → Authentication**, then click **Get started**.
+4. On the **Sign-in method** tab, click **Email/Password**, switch **Enable** on,
+   and click **Save**. (Leave “Email link” off.)
+
+### Create a login for each family member
+
+5. Still in **Authentication**, open the **Users** tab → **Add user**.
+6. For each person, invent a username and use it like this:
+   - **Email:** `username@family.local` — for example `aafir@family.local`,
+     `mother@family.local`. This is not a real email; it's just how the app
+     turns a simple username into a Firebase login.
+   - **Password:** choose a password for that person (at least 6 characters).
+   - Click **Add user**.
+7. After adding each user, **copy their User UID** from the Users list
+   (the long code in the “User UID” column). You'll need every UID in
+   Part 2. Tip: paste them into a note as you go.
+
+### Create the database
+
+8. In the left menu, open **Build → Firestore Database** → **Create database**.
+9. Choose a location near you (it can't be changed later) and click **Next**.
+10. Choose **Start in production mode** → **Create**.
+    (Production mode starts locked — that's good; we add our own rules next.)
+
+### Paste the security rules
+
+11. In **Firestore Database**, open the **Rules** tab.
+12. Delete everything there, then paste the entire contents of the
+    **`firestore.rules`** file from this folder.
+13. Click **Publish**.
+
+These rules mean: only people whose UID you list as family members
+(next part) can read or change your family's list. Everyone else is
+denied — even though the website itself is public.
+
+### Create your family document
+
+14. In **Firestore Database**, open the **Data** tab → **Start collection**.
+15. **Collection ID:** type `families` → **Next**.
+16. **Document ID:** type `our-family`
+    (if you choose a different ID, remember it — it must match
+    `familyId` in `config.js` later).
+17. Add one field:
+    - **Field name:** `members`
+    - **Type:** `array`
+    - Add one value per family member: type **string**, value = that
+      person's **User UID** you copied in step 7.
+18. Click **Save**.
+
+You do **not** need to create `products`, `items`, or `history`
+collections — the app creates them automatically the first time
+someone adds something.
+
+### Get your Firebase config values
+
+19. Click the gear icon ⚙️ (top left, next to “Project Overview”) →
+    **Project settings**.
+20. Scroll to **Your apps** → click the **Web** icon `</>`.
+21. Give the app a nickname like `groceries-web`, click **Register app**
+    (do **not** tick Firebase Hosting — we use GitHub Pages).
+22. Firebase shows a `firebaseConfig` block with values like `apiKey`,
+    `authDomain`, `projectId`, and so on. Keep this tab open for Part 3.
+
+---
+
+## Part 2 — Put your config into the app
+
+23. Open **`config.js`** from this folder in any text editor.
+24. Replace each `YOUR_...` placeholder with the matching value from
+    step 22, keeping the quotes. It should end up looking like:
+
+    ```js
+    window.FAMILY_GROCERIES_CONFIG = {
+      familyId: "our-family",
+      firebase: {
+        apiKey: "AIza....",
+        authDomain: "family-groceries.firebaseapp.com",
+        projectId: "family-groceries",
+        storageBucket: "family-groceries.appspot.com",
+        messagingSenderId: "1234567890",
+        appId: "1:1234567890:web:abcdef"
+      }
+    };
+    ```
+
+25. Make sure `familyId` exactly matches the document ID from step 16.
+26. Save the file.
+
+> Is it safe that these values are visible in a public website? Yes —
+> for Firebase web apps this config is meant to be public. Your data is
+> protected by the login + the security rules from Part 1, not by hiding
+> the config. Never share family members' **passwords** publicly, though.
+
+---
+
+## Part 3 — Publish the website on GitHub Pages (free)
+
+27. Create a free account at <https://github.com> if you don't have one.
+28. Click **+** (top right) → **New repository**.
+    - **Repository name:** `Groceries` (this becomes part of your URL).
+    - Set it to **Public** (required for free GitHub Pages).
+    - Click **Create repository**.
+29. On the new repo page, click **uploading an existing file**
+    (or **Add file → Upload files**).
+30. Drag in **all the files from this folder** — `index.html`, `style.css`,
+    `app.js`, `config.js`, `seed.js`, `manifest.json`, `sw.js`,
+    `firestore.rules`, `README.md`, and the **`icons`** folder.
+    - Important: `index.html` must be at the **top level** of the repo,
+      not inside another folder.
+31. Click **Commit changes**.
+32. In the repo, open **Settings → Pages** (left menu).
+33. Under **Build and deployment → Source**, choose **Deploy from a branch**.
+    Branch: **main**, folder: **/ (root)** → **Save**.
+34. Wait 1–2 minutes, then refresh that Pages settings screen. Your app
+    address will be shown, like:
+
+    `https://YOUR-GITHUB-USERNAME.github.io/Groceries/`
+
+35. Open that address. You should see the dark-green login screen
+    **without** a DEMO banner. Sign in with a username from step 6
+    (just `aafir`, not the `@family.local` part) and its password.
+
+🎉 If the list opens, you're live. Try adding an item, then sign in on
+another phone/browser with a different family login — the item should
+appear there within seconds.
+
+---
+
+## Part 4 — Install it on phones + share with family
+
+Send family members the GitHub Pages link plus **their own** username
+and password (share passwords privately, e.g. in person or a private chat).
+
+**iPhone (Safari):**
+1. Open the link in **Safari**.
+2. Tap **Share** → **Add to Home Screen** → **Add**.
+
+**Android (Chrome):**
+1. Open the link in **Chrome**.
+2. Tap **⋮ menu** → **Install app** (or **Add to Home screen**).
+
+It now opens full-screen from its own icon, and works offline in the
+store — changes sync when the phone is back online.
+
+**First-time tip:** open the **Products** tab and tap
+**“Import starter products”** once, so nobody starts with an empty catalogue.
+
+---
+
+## Everyday use
+
+- **Add** — search an existing product or type a new one; set quantity,
+  unit, category, shop, price, note. New products join the catalogue.
+- **List** — the shared list, grouped by shop, with quantity steppers
+  and an estimated total.
+- **Shop** — big tap-to-check rows while you're in the store.
+  **Finish shopping** moves checked items to History.
+- **Products** — your reusable catalogue, by category, with search.
+- **History** — past trips, monthly spend, and **Buy again**.
+
+## Making changes later
+
+- **Add/remove a family member:** create/delete their user in
+  Firebase **Authentication → Users**, and add/remove their UID in the
+  `members` array of `families/our-family` in Firestore.
+- **Forgot a password:** in **Authentication → Users**, use the ⋮ menu
+  next to that user to reset it (you'll set a new one for them).
+- **Update the app files:** upload the changed files to the GitHub repo
+  again (Add file → Upload files → Commit). If phones keep showing the
+  old version, bump `CACHE_VERSION` in `sw.js` (e.g. `v1` → `v2`) and
+  upload that too.
+
+## Troubleshooting
+
+- **DEMO banner still shows:** `config.js` still has `YOUR_...`
+  placeholders, or the updated file wasn't uploaded to GitHub.
+- **“Sign-in failed”:** the username must match the part before
+  `@family.local` exactly, Email/Password must be enabled (step 4),
+  and the user must exist (step 6).
+- **List won't load / permission error after login:** that person's UID
+  is probably missing from the `members` array (step 17), the rules
+  weren't published (step 13), or `familyId` in `config.js` doesn't
+  match the document ID (step 25).
+- **404 on GitHub Pages:** check `index.html` is at the repo top level
+  and Pages is set to branch `main`, folder `/ (root)` (steps 30–33).
+  Give it a couple of minutes after first enabling.
+- **Old version on a phone:** close and reopen the app; if it persists,
+  bump `CACHE_VERSION` in `sw.js` as described above.
+
+## Files in this folder
+
+| File | What it is |
+|---|---|
+| `index.html` | The page shell (login + five tabs) |
+| `style.css` | Mobile-first dark-green styling |
+| `app.js` | All app logic (auth, sync, tabs) |
+| `config.js` | **Your** Firebase config + family ID — edit this |
+| `seed.js` | Starter product list |
+| `manifest.json` | Makes it installable |
+| `sw.js` | Offline app-shell cache (never caches Firebase data) |
+| `icons/` | Home-screen icons (192px + 512px) |
+| `firestore.rules` | Paste into Firestore → Rules |
+| `README.md` | This guide |
