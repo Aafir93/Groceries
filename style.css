@@ -365,6 +365,10 @@ body.dineout-section .view {
 .money-summary-card.in strong { color: var(--green-600); }
 .money-summary-card.over strong, .money-over { color: var(--danger); }
 .money-in { color: var(--green-600); }
+/* Every negative amount in Money is red (v18). !important so it
+   wins over fc-end / money-sub-spent / hero-mini strong colours. */
+.neg { color: var(--danger) !important; }
+.hero-card .neg { color: #ffb4ab !important; }
 .money-area { color: var(--muted); font-weight: 600; font-size: .8rem; }
 .money-budget-card .meta { color: var(--muted); font-size: .88rem; margin-top: 4px; }
 .money-subs { margin-top: 10px; display: grid; gap: 2px; }

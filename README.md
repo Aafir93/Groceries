@@ -513,3 +513,16 @@ Money remains owner-only.
   deep-clone each column, template edits write only the edited
   cell, Apply never writes templates, and no fallback copies one
   column into the other. Template amounts are never in public code.
+
+## v18 — all negative amounts in Money are red
+- Every minus amount in Money shows in red with its minus sign:
+  End Balance hero (budget/actual/starting/income/expenses/
+  variance/adjustment), forecast chips and ☰ All list (end +
+  change), bank accounts incl. Splitwise, Total in KSA, Total in
+  hand, Variance tally, Budget vs Actual table (Budget, Actual
+  and Bal columns, custom items, food-pool breakdown), Budget
+  Adjustment and next-month starting trace, loan cumulative
+  balances, Single/Family template popup, and Money entries
+  (expense entries red, income green).
+- Positive and zero amounts stay normal; positive Variance tally
+  stays green. Red is by the actual sign of the displayed number.

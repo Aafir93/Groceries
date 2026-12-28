@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v17";
+const APP_VERSION = "v18";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -136,6 +136,19 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const money = (n) => (Math.round((Number(n) || 0) * 100) / 100)
   .toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Money HTML: every negative amount is red (minus sign kept);
+// positive/zero stay normal. mny() for plain amounts, mnySigned()
+// for +x / −x displays. Plain money() stays for toasts/titles/text.
+const mny = (n, suffix = "") => {
+  const v = Math.round((Number(n) || 0) * 100) / 100;
+  return v < 0 ? `<span class="neg">${money(v)}${suffix}</span>`
+               : money(v) + suffix;
+};
+const mnySigned = (n, suffix = "") => {
+  const v = Math.round((Number(n) || 0) * 100) / 100;
+  if (v < 0) return `<span class="neg">−${money(Math.abs(v))}${suffix}</span>`;
+  return (v > 0 ? "+" : "") + money(v) + suffix;
+};
 const itemTotal = (i) => (Number(i.quantity) || 0) * (Number(i.price) || 0);
 const byName = (a, b) => String(a.name).localeCompare(String(b.name));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
@@ -4289,11 +4302,11 @@ function budgetAdjustmentHtml(ym, s) {
         <small class="money-area">${under
           ? "under budget — balance carries to next month"
           : "over budget — reduces next month starting"}</small></span>
-      <span class="bva-cell">${money(a.sheet148 || 0)}</span>
+      <span class="bva-cell">${mny(a.sheet148 || 0)}</span>
       <span class="bva-cell ${carry < 0 ? "money-over" : ""}">
         <span class="bva-amt" data-edit-adjustment="${esc(ym)}"
           title="Tap to update when you check your balance">${
-          carry > 0 ? "+" : ""}${money(carry)}</span>
+mnySigned(carry)}</span>
         <small class="money-area">${a.manual
           ? "✏️ your update · tap to change"
           : "auto · tap to update"}</small></span>
@@ -4302,16 +4315,15 @@ function budgetAdjustmentHtml(ym, s) {
              data-reset-adjustment="${esc(ym)}">↺ auto</button>` : ""}</span></div>
     <div class="bva-row">
       <span class="bva-name">↪ Adjustment to ${esc(nextLabel)} starting balance
-        <small class="money-area">Budget starting ${money(a.nextStartingBudget || 0)}
-        ${carry >= 0 ? "+" : "−"} ${money(Math.abs(carry))}
-        = Actual starting ${money(a.nextStartingActual || 0)}</small></span>
-      <span class="bva-cell">${money(a.nextStartingBudget || 0)}</span>
-      <span class="bva-cell"><strong>${money(a.nextStartingActual || 0)}</strong></span>
-      <span class="bva-cell ${carry < 0 ? "money-over" : ""}">${
-        carry > 0 ? "+" : ""}${money(carry)}</span></div>
+        <small class="money-area">Budget starting ${mny(a.nextStartingBudget || 0)}
+        ${mnySigned(carry)}
+        = Actual starting ${mny(a.nextStartingActual || 0)}</small></span>
+      <span class="bva-cell">${mny(a.nextStartingBudget || 0)}</span>
+      <span class="bva-cell"><strong>${mny(a.nextStartingActual || 0)}</strong></span>
+      <span class="bva-cell">${mnySigned(carry)}</span></div>
     <div class="bva-row"><span class="bva-name">Variance (Actual End − Budget End)</span>
       <span class="bva-cell"></span>
-      <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${money(s.variance)}</span>
+      <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${mny(s.variance)}</span>
       <span class="bva-cell"></span></div>`;
 }
 function budgetVsActualHtml(ym, s) {
@@ -4320,8 +4332,8 @@ function budgetVsActualHtml(ym, s) {
   const q = (state.moneySearch || "").trim().toLowerCase();
   const amt = (row, field, value, editable) => editable
     ? `<span class="bva-amt" data-plan-row="${esc(ym)}|${row}|${field}"
-         title="Tap to edit">${money(value)}</span>`
-    : money(value);
+         title="Tap to edit">${mny(value)}</span>`
+    : mny(value);
   const rowHtml = (label, row, opts = {}) => {
     const v = comp[row] || { budget: 0, actual: 0 };
     const bal = v.budget - v.actual;
@@ -4329,7 +4341,7 @@ function budgetVsActualHtml(ym, s) {
       <span class="bva-name">${esc(label)}${opts.extra || ""}</span>
       <span class="bva-cell">${amt(row, "budget", v.budget, opts.editable)}</span>
       <span class="bva-cell">${amt(row, "actual", v.actual, opts.editable)}</span>
-      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${money(bal)}</span>
+      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
     </div>`;
   };
   const head = `<div class="bva-row bva-head"><span class="bva-name">Item</span>
@@ -4372,8 +4384,8 @@ function budgetVsActualHtml(ym, s) {
       if (l.row === 57 && isCurrentOrFutureMonth(ym) && s.foodDetail)
         extra = ` <small class="money-area">shared Groceries + Dine Out pool` +
           (s.foodDetail.hasBaseline
-            ? ` · sheet base ${money(s.foodDetail.sheetBase)} + new 🛒 ${money(s.foodDetail.groceriesNew)} + 🍽️ ${money(s.foodDetail.dineoutNew)}`
-            : ` · 🛒 ${money(s.foodDetail.groceries)} + 🍽️ ${money(s.foodDetail.dineout)} recorded in app`) +
+            ? ` · sheet base ${mny(s.foodDetail.sheetBase)} + new 🛒 ${mny(s.foodDetail.groceriesNew)} + 🍽️ ${mny(s.foodDetail.dineoutNew)}`
+            : ` · 🛒 ${mny(s.foodDetail.groceries)} + 🍽️ ${mny(s.foodDetail.dineout)} recorded in app`) +
           `</small>`;
       if (l.custom)
         extra += ` <button type="button" class="icon-btn"
@@ -4390,9 +4402,9 @@ function budgetVsActualHtml(ym, s) {
       <div class="budget-head"><span>Custom items</span></div>${head}` +
       customs.map((l) => `<div class="bva-row">
         <span class="bva-name">${esc(l.sub)} <small class="money-area">${esc(l.groupName || l.group)}</small></span>
-        <span class="bva-cell">${money(l.budget)}</span>
-        <span class="bva-cell">${money(l.actual)}</span>
-        <span class="bva-cell">${money((Number(l.budget)||0) - (Number(l.actual)||0))}</span>
+        <span class="bva-cell">${mny(l.budget)}</span>
+        <span class="bva-cell">${mny(l.actual)}</span>
+        <span class="bva-cell">${mny((Number(l.budget)||0) - (Number(l.actual)||0))}</span>
       </div>`).join("") + `</div>`;
     return html;
   }
@@ -4435,7 +4447,7 @@ function loanCumulativeHtml(ym) {
       negative = paid out more than received.</p>` +
     rows.map(([name, v]) => `<div class="money-sub-row">
       <span class="money-sub-name">${esc(name)}</span>
-      <span class="money-sub-spent ${v < 0 ? "money-over" : "money-in"}">${money(v)}</span>
+      <span class="money-sub-spent ${v < 0 ? "money-over" : "money-in"}">${mny(v)}</span>
     </div>`).join("") + `</div>`;
 }
 function endBalanceChartHtml() {
@@ -4620,13 +4632,13 @@ function accountsHtml() {
   const row = (a) => {
     const bal = accountBalance(a);
     const sarEq = a.currency === "LKR"
-      ? ` <small class="money-area">≈ ${money(bal / base)} SAR</small>` : "";
+      ? ` <small class="money-area">≈ ${mny(bal / base, " SAR")}</small>` : "";
     return `<div class="account-row">
       <span class="account-name">${a.emoji || "🏦"} ${esc(a.name)}
         <small class="money-area">${esc(a.currency)}</small></span>
       <span class="account-bal ${bal < 0 ? "money-over" : ""}"
         data-account-bal="${esc(a.id)}" title="Tap to set balance">${
-        a.hasAnchor || bal ? money(bal) : "Set balance"}</span>${sarEq}
+        a.hasAnchor || bal ? mny(bal) : "Set balance"}</span>${sarEq}
     </div>`;
   };
   return `<div class="card accounts-card">
@@ -4636,12 +4648,12 @@ function accountsHtml() {
     ${ksa.map(row).join("")}
     <div class="account-row account-total">
       <span class="account-name">Total in KSA</span>
-      <span class="account-bal">${money(ksaTotal)} SAR</span></div>
+      <span class="account-bal">${mny(ksaTotal, " SAR")}</span></div>
     ${sl.map(row).join("")}
     ${sw ? row(sw) : ""}
     <div class="account-row account-total inhand-total">
       <span class="account-name">💵 Total in hand (all accounts)</span>
-      <span class="account-bal">${money(inHand)} SAR</span></div>
+      <span class="account-bal">${mny(inHand, " SAR")}</span></div>
     <div class="account-row tally-row ${Math.abs(tally) > 0.005
         ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}">
       <span class="account-name">⚖️ Variance (in hand − End Balance tally)
@@ -4651,7 +4663,7 @@ function accountsHtml() {
             ? "money went out — expense not recorded?"
             : "money came in — income not recorded?"}</small></span>
       <span class="account-bal ${tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
-        tally > 0 ? "+" : ""}${money(tally)} SAR</span></div>
+mnySigned(tally, " SAR")}</span></div>
     <p class="hint" style="margin:6px 0 0">Tap a balance to set it.
       Transfers update both accounts automatically. Splitwise
       balance updates Loan → Short Term (Splitwise) in the current
@@ -4931,7 +4943,7 @@ function templatesEditorHtml(ym) {
     const v = tpl[which]?.[label];
     return `<span class="tpl-cell"><span class="bva-amt"
       data-template-edit="${which}|${esc(label)}" title="Tap to edit">${
-      v == null ? "—" : money(v)}</span></span>`;
+      v == null ? "—" : mny(v)}</span></span>`;
   };
   const corrupted = templatesLookCorrupted(tpl);
   return `${corrupted ? `<div class="tpl-warning" role="alert">
@@ -5082,27 +5094,27 @@ function endBalanceHeroHtml(ym, s) {
   const delta = s.endBalance.actual - s.endBalance.budget;
   return `<div class="card hero-card">
     <div class="hero-label">${mainLabel} — ${esc(planLabel(ym))}</div>
-    <div class="hero-amount ${main < 0 ? "over" : ""}">${money(main)}</div>
+    <div class="hero-amount ${main < 0 ? "over" : ""}">${mny(main)}</div>
     <div class="hero-sub">
-      <span>Budget end <strong>${money(s.endBalance.budget)}</strong></span>
-      <span>Actual end <strong>${money(s.endBalance.actual)}</strong></span>
+      <span>Budget end <strong>${mny(s.endBalance.budget)}</strong></span>
+      <span>Actual end <strong>${mny(s.endBalance.actual)}</strong></span>
       <span class="${delta < 0 ? "money-over" : "money-in"}">
-        ${delta >= 0 ? "+" : "−"}${money(Math.abs(delta))} vs budget</span>
+        ${mnySigned(delta)} vs budget</span>
     </div>
     <div class="hero-mini">
-      <span>Starting<br><strong>${money(s.starting.actual)}</strong></span>
-      <span>Income<br><strong>${money(s.income)}</strong></span>
-      <span>Expenses<br><strong>${money(s.expenses)}</strong></span>
+      <span>Starting<br><strong>${mny(s.starting.actual)}</strong></span>
+      <span>Income<br><strong>${mny(s.income)}</strong></span>
+      <span>Expenses<br><strong>${mny(s.expenses)}</strong></span>
       <span>Variance<br><strong class="${s.variance < 0 ? "money-over" : ""}">${
-        money(s.variance)}</strong></span>
+        mny(s.variance)}</strong></span>
     </div>
     ${s.adjustment ? `<div class="hero-adjustment">⚖️ Budget Adjustment:
       <strong class="${s.adjustment.carry < 0 ? "money-over" : "money-in"}">${
-        s.adjustment.carry > 0 ? "+" : ""}${money(s.adjustment.carry)}</strong>
+mnySigned(s.adjustment.carry)}</strong>
       ${s.adjustment.carry >= 0 ? "under budget" : "over budget"}
       → ${esc(monthLabel(s.adjustment.nextMonth))} starting
-      <strong>${money(s.adjustment.nextStartingActual)}</strong>
-      (budget starting ${money(s.adjustment.nextStartingBudget)})</div>` : ""}
+      <strong>${mny(s.adjustment.nextStartingActual)}</strong>
+      (budget starting ${mny(s.adjustment.nextStartingBudget)})</div>` : ""}
   </div>`;
 }
 function forecastStripHtml(ym) {
@@ -5125,20 +5137,21 @@ function forecastStripHtml(ym) {
         r.k === ym ? "selected" : ""}" data-jump-month="${esc(r.k)}">
       <span class="fc-month">${r.k === currentMonthKey() ? "📍 " : "🔮 "}${
         esc(r.short)}${r.living ? " · " + esc(r.living) : ""}</span>
-      <span class="fc-end ${r.end < 0 ? "money-over" : ""}">${money(r.end)}</span>
+      <span class="fc-end ${r.end < 0 ? "money-over" : ""}">${mny(r.end)}</span>
       ${r.delta == null ? "" : `<span class="fc-delta ${
         r.delta < 0 ? "money-over" : "money-in"}">${
-        r.delta >= 0 ? "▲ +" : "▼ −"}${money(Math.abs(r.delta))}</span>`}
+r.delta >= 0 ? "▲ " + mnySigned(r.delta)
+          : "▼ " + mnySigned(r.delta)}</span>`}
     </button>`;
   const list = state.showForecastList ? `<div class="forecast-list">
     ${rows.map((r) => `<button type="button" class="forecast-list-row ${
         r.k === ym ? "selected" : ""}" data-jump-month="${esc(r.k)}">
       <span>${r.k === currentMonthKey() ? "📍" : "🔮"} ${esc(planLabel(r.k))}${
         r.living ? " · " + esc(r.living) : ""}</span>
-      <strong class="${r.end < 0 ? "money-over" : ""}">${money(r.end)}</strong>
+      <strong class="${r.end < 0 ? "money-over" : ""}">${mny(r.end)}</strong>
       <span class="${r.delta == null ? "" : r.delta < 0 ? "money-over" : "money-in"}">${
-        r.delta == null ? "" : (r.delta >= 0 ? "▲ +" : "▼ −") +
-          money(Math.abs(r.delta))}</span>
+        r.delta == null ? "" : (r.delta >= 0 ? "▲ " : "▼ ") +
+          mnySigned(r.delta)}</span>
     </button>`).join("")}</div>` : "";
   return `<div class="forecast-strip" aria-label="End balance by month">
     <div class="forecast-strip-head">
@@ -5190,10 +5203,10 @@ function moneyView() {
     const meta = isTransfer
       ? `${esc(dateLabel)} · 🔁 Transfer${
           e.receivedAmount != null
-            ? ` · received ${money(e.receivedAmount)} ${
+            ? ` · received ${mny(e.receivedAmount)} ${
                 esc(accountById(e.toAccount)?.currency || "")}` : ""}${
           e.rate ? ` · rate ${esc(e.rate)}` : ""}${
-          e.charges ? ` · charges ${money(e.charges)}` : ""}`
+          e.charges ? ` · charges ${mny(e.charges)}` : ""}`
       : `${esc(dateLabel)} · ${g ? esc(g.name) : esc(e.group)}`;
     return `<div class="row">
       <div class="emoji">${isTransfer ? "🔁" : g ? g.emoji : "💰"}</div>
@@ -5205,9 +5218,9 @@ function moneyView() {
           <span data-inline="money:${esc(e.id)}:note:text">${
             e.note ? esc(e.note) : "＋ note"}</span></div>
       </div>
-      <div class="dineout-amount ${sign === "+" ? "money-in" : ""}">${
+      <div class="dineout-amount ${sign === "+" ? "money-in" : "neg"}">${
         isTransfer ? "" : sign}<span
-        data-inline="money:${esc(e.id)}:amount:number">${money(e.amount)}</span></div>
+        data-inline="money:${esc(e.id)}:amount:number">${mny(e.amount)}</span></div>
       <div class="row-actions">
         <button type="button" class="icon-btn" data-edit-money="${esc(e.id)}"
                 aria-label="More details" aria-expanded="${expanded}">✏️</button>
