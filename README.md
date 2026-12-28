@@ -762,3 +762,16 @@ Money remains owner-only.
   resurrect when the write lands. The save indicator times out
   after 8s to "✓ Saved on phone · syncing…" instead of sitting
   on "Saving…" for minutes.
+
+## v30 — Clean pool card, spacious summary, ＋ per item, Excel accounts
+
+- Groceries/Dine Out Food pool card: numbers only, no description text.
+- Money summary back to the spacious summary card below the frozen
+  header (month + End Balance + search + tabs stay frozen/narrow).
+- Every Money item row has a clear ＋ button (add expense on top,
+  amount focused); direct click on name/Actual still works.
+- Bank accounts match the Excel account area (Actual Expense
+  BS2:BX2, Splitwise BQ4, SL BQ7/BZ2, Others BW4). New
+  "🏦 Accounts only" / "↺ Excel" reset restores ONLY bank
+  accounts from the private budget-import.json — plans and
+  templates untouched, undoable.

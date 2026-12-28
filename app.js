@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v29";
+const APP_VERSION = "v30";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -107,7 +107,7 @@ const state = {
   moneyQuickLog: null,     // search item key with entry log open
   moneyQuickDraft: null,   // {key,amount,note} survives re-renders
   moneyQuickOpen: null,    // direct-click quick panel item key (v29)
-  moneySummaryOpen: true,  // full summary in frozen header (v29)
+  moneySummaryOpen: true,  // spacious summary card below frozen header
   moneyCatTab: (() => { try { return sessionStorage.getItem("fgMoneyCatTab") || "all"; } catch (e) { return "all"; } })(),
   moneyTemplates: null,    // SINGLE/FAMILY forecast templates (from import)
   accounts: null,          // bank/cash accounts [{id,name,currency,anchorBalance,anchorDate}]
@@ -3663,38 +3663,24 @@ function foodPoolCardHtml() {
     ? `<button type="button" class="btn btn-small ${st.budget ? "btn-ghost" : ""}"
          data-edit-food-pool>${st.budget ? "Edit" : "Set budget"}</button>`
     : "";
-  const moneyBtn = isOwner()
-    ? `<button type="button" class="btn btn-small btn-ghost"
-         data-pool-money="${ym}">💰 Money ${esc(monthLabel(ym))} ›</button>`
-    : "";
-  const breakdown = `🛒 Groceries ${money(st.groceries)} · ` +
-    `🍽️ Dine out ${money(st.dineout)}` +
-    (st.hasBaseline && (st.sheetBase || st.manual)
-      ? `<br>Sheet base ${money(st.sheetBase)}` +
-        (st.manual ? ` · manual ${money(st.manual)}` : "") +
-        ` · new in app 🛒 ${money(st.groceriesNew)} + ` +
-        `🍽️ ${money(st.dineoutNew)}`
-      : "");
-  const note = `<p class="hint" style="margin:6px 0 0">One shared pool
-    for Groceries + Dine Out = Money Food/Living Expense for
-    ${esc(monthLabel(ym))}. Shopping and dine-out recorded in a
-    month update that month in Money automatically.</p>
-    ${moneyBtn ? `<div style="margin-top:8px">${moneyBtn}</div>` : ""}`;
   const head = `<div class="budget-head"><span>🍽️ Food/Living budget —
     ${esc(monthLabel(ym))}</span>${editBtn}</div>`;
-  if (!st.budget) return `<div class="card budget-card">${head}
-    <p class="hint" style="margin:4px 0 0">Spent in ${esc(monthLabel(ym))}:
-      <strong>${money(st.spent)}</strong><br>${breakdown}</p>${note}</div>`;
+  const numbers = `<div class="pool-numbers">
+      <span>🛒 ${money(st.groceries)}</span>
+      <span>🍽️ ${money(st.dineout)}</span>
+      <span>Spent <strong>${money(st.spent)}</strong>${
+        st.budget ? ` / ${money(st.budget)}` : ""}</span>
+    </div>`;
+  if (!st.budget) return `<div class="card budget-card">${head}${numbers}</div>`;
   const remaining = st.remaining;
   const pct = Math.min(100, Math.round(st.spent / st.budget * 100));
   return `<div class="card budget-card">${head}
     <div class="budget-remaining ${remaining < 0 ? "over" : ""}">
-      ${remaining < 0 ? mnySigned(remaining) + " remaining (over budget)"
+      ${remaining < 0 ? mnySigned(remaining) + " remaining"
                        : money(remaining) + " remaining"}</div>
     <div class="progress-wrap"><div class="progress-bar ${remaining < 0 ? "over" : ""}"
       style="width:${pct}%"></div></div>
-    <p class="hint" style="margin:6px 0 0">Spent <strong>${money(st.spent)}</strong>
-      of ${money(st.budget)} in ${esc(monthLabel(ym))} (${pct}%).<br>${breakdown}</p>${note}</div>`;
+    ${numbers}</div>`;
 }
 async function editBudget() {
   const entered = await amountDialog({
@@ -6296,9 +6282,12 @@ function budgetVsActualHtml(ym, s) {
           budget: v.budget, actual: v.actual }, ym) : null;
     const open = it && state.moneyQuickOpen === it.key;
     const nameHtml = it
-      ? `<span class="bva-name bva-clickable" ${quickOpenAttrs(ym, it)}>${
-          esc(label)} <small class="quick-open-hint">＋ update</small>${
-          opts.extra || ""}</span>`
+      ? `<span class="bva-name"><span class="bva-clickable"
+          ${quickOpenAttrs(ym, it)}>${esc(label)}</span>${
+          opts.extra || ""}<button type="button" class="quick-plus-btn"
+          ${quickOpenAttrs(ym, it)}
+          aria-label="Add expense to ${esc(label)}"
+          title="＋ Add expense to ${esc(label)}">＋</button></span>`
       : `<span class="bva-name">${esc(label)}${opts.extra || ""}</span>`;
     const actualHtml = it
       ? `<span class="bva-cell bva-clickable" ${quickOpenAttrs(ym, it)}>${
@@ -6332,8 +6321,11 @@ function budgetVsActualHtml(ym, s) {
     const open = state.moneyQuickOpen === it.key;
     return `<div class="bva-row bva-custom ${open ? "bva-open" : ""}">
       <span class="bva-name"><span class="bva-clickable"
-        ${quickOpenAttrs(ym, it)}>${esc(l.sub)}
-        <small class="quick-open-hint">＋ update</small></span>
+        ${quickOpenAttrs(ym, it)}>${esc(l.sub)}</span>
+        <button type="button" class="quick-plus-btn"
+          ${quickOpenAttrs(ym, it)}
+          aria-label="Add expense to ${esc(l.sub)}"
+          title="＋ Add expense to ${esc(l.sub)}">＋</button>
         <small class="money-area">new item</small>
         <button type="button" class="icon-btn"
           data-custom-name="${esc(ym)}|${esc(key)}"
@@ -6368,18 +6360,7 @@ function budgetVsActualHtml(ym, s) {
       <div class="budget-head"><span>${esc(title)}</span></div>
       ${head}${rows}${groupFooter(g)}</div>`;
 
-  let html = moneyCatTab().key !== "all" ? "" :
-    `<div class="card money-budget-card sheet-head-card">
-    <div class="budget-head"><span>📊 Summary — ${esc(planLabel(ym))}</span>
-      <span class="meta">${plan?.livingWith
-        ? "Living: " + esc(plan.livingWith) : ""}</span></div>
-    ${head}
-    ${rowHtml("Starting Balance", 2, { cls: "bva-strong", editable: true })}
-    ${rowHtml("Total Income (incl. signed Loan)", 3, { cls: "bva-strong" })}
-    ${rowHtml("Total Expenses", 4, { cls: "bva-strong" })}
-    ${rowHtml("End Balance", 5, { cls: "bva-strong bva-end" })}
-    ${budgetAdjustmentHtml(ym, s)}
-  </div>`;
+  let html = "";
   const shownGroups = new Set();
   if (plan && Array.isArray(plan.lines) &&
       plan.lines.some((l) => l.row)) {
@@ -6761,7 +6742,7 @@ async function maybeSplitwiseRollover() {
 function accountsHtml() {
   if (!state.accountsLoaded) {
     return `<div class="card accounts-card">
-    <div class="budget-head"><span>🏦 Bank accounts</span></div>
+    <div class="budget-head"><span>🏦 Bank accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
     <div class="account-row"><span class="account-name">Loading balances…</span>
       <span class="account-bal">—</span></div>
     <div class="account-row account-total inhand-total">
@@ -6783,7 +6764,7 @@ function accountsHtml() {
       <span class="account-bal" data-account-bal="${esc(a.id)}"
         title="Tap to set balance">Set balance</span></div>`;
     return `<div class="card accounts-card">
-    <div class="budget-head"><span>🏦 Bank accounts</span></div>
+    <div class="budget-head"><span>🏦 Bank accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
     <p class="hint" style="margin:4px 0 8px">⚠️ Balances are
       missing — re-import your budget file (Money → ⚙️ More →
       Import) or tap an account to set its balance. Variance
@@ -6819,8 +6800,9 @@ function accountsHtml() {
   };
   return `<div class="card accounts-card">
     <div class="budget-head"><span>🏦 Bank accounts</span>
+      <span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label>
       <button type="button" class="btn btn-small" data-new-transfer>
-        🔁 Transfer</button></div>
+        🔁 Transfer</button></span></div>
     ${ksa.map(row).join("")}
     <div class="account-row account-total">
       <span class="account-name">Total in KSA</span>
@@ -7000,6 +6982,62 @@ async function handleTemplateResetFile(file) {
     toast(err?.message === "Templates in that file are identical too"
       ? "That file's Single/Family are identical too — template not changed."
       : "Could not reset template — choose your budget-import.json file.");
+  }
+}
+// Accounts-only reset from the private Excel import file:
+// writes ONLY money/__accounts__ (anchors + SL rate, preserving
+// the Splitwise rollover marker). Plans/templates untouched.
+function extractAccountsFromImport(data) {
+  const raw = data?.parameters?.accounts || data?.accounts || null;
+  if (!Array.isArray(raw) || !hasAccountAnchors(raw))
+    throw new Error("No bank balances in that file");
+  const accounts = raw.filter((a) => a && a.id &&
+    Number.isFinite(Number(a.anchorBalance))).map((a) => ({
+      id: String(a.id), name: String(a.name || a.id),
+      currency: String(a.currency || "SAR"),
+      emoji: String(a.emoji || "🏦"),
+      anchorBalance: Math.round(Number(a.anchorBalance) * 100) / 100,
+      anchorDate: Number(a.anchorDate) || Date.now() }));
+  if (!accounts.length) throw new Error("No bank balances in that file");
+  const slRate = Number(data?.parameters?.slRate) || 0;
+  return { accounts, slRate };
+}
+async function importAccountsOnly(data) {
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo("Bank accounts reset from Excel file",
+      { accounts: true },
+      () => withSaveIndicator(() => importAccountsOnly(data)));
+  const { accounts, slRate } = extractAccountsFromImport(data);
+  state.accounts = accounts;
+  state.accountsLoaded = true;
+  if (slRate > 0) state.slBaseRate = slRate;
+  backupAccounts();
+  if (DEMO_MODE) demoStore.save();
+  else {
+    const payload = { accounts: state.accounts,
+      slBaseRate: state.slBaseRate };
+    if (state.splitwiseRolloverMonth)
+      payload.splitwiseRolloverMonth = state.splitwiseRolloverMonth;
+    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+      payload, { merge: true });
+  }
+  render();
+  return accounts;
+}
+async function handleAccountsResetFile(file) {
+  if (!file) return;
+  if (!await confirmDialog(
+      "Reset bank account balances from your Excel import file? " +
+      "Only bank accounts change — months and templates stay. " +
+      "You can undo with ↩ Undo / Ctrl+Z.", "Reset accounts")) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const accts = await importAccountsOnly(data);
+    toast(`Bank accounts reset from Excel ✓ ${accts.length} accounts. ` +
+      "Plans & templates untouched.");
+  } catch (err) {
+    console.error(err);
+    toast("Could not reset accounts — choose your budget-import.json file.");
   }
 }
 // Sheet forecast Budget formulas are ROW-specific (not every item
@@ -7351,65 +7389,72 @@ function bindTemplatePopupChrome() {
       closeTemplatePopup();
   });
 }
-// Full summary in the frozen Money header (v29, restored):
-// ALL summary things visible — Starting, Total Income, Total
-// Expenses, End Actual/Budget, Variance, Budget Adjustment +
-// next-month starting, Total in hand + Variance tally — narrow
-// and readable, expandable (default open) so the frozen pane
-// can shrink when the user wants more table room.
+// Frozen Money header: month + End Balance + search + tabs only,
+// narrow and readable. The full summary is the spacious card
+// below the frozen pane (previous layout), not a congested grid.
 function endBalanceHeroHtml(ym, s) {
   const future = isFutureMonth(ym);
   const main = future ? s.endBalance.budget : s.endBalance.actual;
   const mainLabel = future ? "🔮 Projected End" : "⚖️ End Balance";
   const adj = s.adjustment || {};
+  const cell = (label, valueHtml, cls = "") =>
+    `<div class="endbar-cell"><span>${label}</span>
+       <strong class="${cls}">${valueHtml}</strong></div>`;
+  return `<div class="endbar" aria-label="End balance">
+    <div class="endbar-main">
+      <span>${mainLabel} · ${esc(planLabel(ym))}</span>
+      <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
+    </div>
+    ${cell(future ? "Actual end" : "Budget end",
+      mny(future ? s.endBalance.actual : s.endBalance.budget))}
+    ${cell("Adjustment", mnySigned(adj.carry || 0),
+      (adj.carry || 0) < 0 ? "money-over" : "money-in")}
+    ${cell("Variance", mnySigned(s.variance),
+      s.variance < 0 ? "money-over" : "money-in")}
+  </div>`;
+}
+// Spacious summary card (previous layout): roomy rows below the
+// frozen header — Starting / Income / Expenses / End / Variance /
+// Budget Adjustment trace / Total in hand / Variance tally.
+function moneySummaryCardHtml(ym, s) {
+  if (moneyCatTab().key !== "all") return "";
   const inHand = inHandTotal();
   const tally = tallyVariance();
-  const open = state.moneySummaryOpen !== false;
-  const pair = (label, v) =>
-    `<div class="sum-cell"><span>${label}</span>
-       <strong>B ${mny(v?.budget || 0)} · A ${mny(v?.actual || 0)}</strong></div>`;
-  const cell = (label, valueHtml, cls = "") =>
-    `<div class="sum-cell"><span>${label}</span>
-       <strong class="${cls}">${valueHtml}</strong></div>`;
-  const nextLabel = adj.nextMonth ? monthLabel(adj.nextMonth) : "next month";
-  return `<div class="endbar" aria-label="Money summary">
-    <div class="endbar-top">
-      <div class="endbar-main">
-        <span>${mainLabel} · ${esc(planLabel(ym))}</span>
-        <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
-      </div>
-      ${cell(future ? "Actual end" : "Budget end",
-        mny(future ? s.endBalance.actual : s.endBalance.budget))}
-      ${cell("Variance", mnySigned(s.variance),
-        s.variance < 0 ? "money-over" : "money-in")}
-      <button type="button" class="summary-toggle"
-        data-summary-toggle aria-expanded="${open}"
-        title="${open ? "Hide" : "Show"} full summary">${
-        open ? "▾ Summary" : "▸ Summary"}</button>
-    </div>
-    ${open ? `<div class="summary-grid">
-      ${pair("Starting Balance", s.starting)}
-      ${pair("Total Income", s.totalIncome)}
-      ${pair("Total Expenses", s.totalExpenses)}
-      ${cell("End Actual", mny(s.endBalance.actual),
-        s.endBalance.actual < 0 ? "money-over" : "")}
-      ${cell("End Budget", mny(s.endBalance.budget),
-        s.endBalance.budget < 0 ? "money-over" : "")}
-      ${cell("Variance (A − B)", mnySigned(s.variance),
-        s.variance < 0 ? "money-over" : "money-in")}
-      <div class="sum-cell sum-wide"><span>⚖️ Budget Adjustment → ${esc(nextLabel)} starting</span>
-        <strong class="${(adj.carry || 0) < 0 ? "money-over" : "money-in"}">${
-          mnySigned(adj.carry || 0)}</strong>
-        <small>Budget starting ${mny(adj.nextStartingBudget || 0)} ${
-          mnySigned(adj.carry || 0)} = Actual starting ${
-          mny(adj.nextStartingActual || 0)}</small></div>
-      ${cell("💵 Total in hand",
-        inHand == null ? "—" : mny(inHand, " SAR"))}
-      ${cell("⚖️ Variance tally",
-        tally == null ? "—" : mnySigned(tally, " SAR"),
-        tally == null ? "" : tally < 0 ? "money-over"
-          : tally > 0 ? "money-in" : "")}
-    </div>` : ""}
+  const head = `<div class="bva-row bva-head"><span class="bva-name">Item</span>
+    <span class="bva-cell">Budget</span><span class="bva-cell">Actual</span>
+    <span class="bva-cell">Bal</span></div>`;
+  const row = (label, v, cls = "") => {
+    const bal = (v?.budget || 0) - (v?.actual || 0);
+    return `<div class="bva-row ${cls}">
+      <span class="bva-name">${label}</span>
+      <span class="bva-cell">${mny(v?.budget || 0)}</span>
+      <span class="bva-cell">${mny(v?.actual || 0)}</span>
+      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
+    </div>`;
+  };
+  return `<div class="card money-budget-card summary-card">
+    <div class="budget-head"><span>📊 Summary — ${esc(planLabel(ym))}</span>
+      <span class="meta">${s.plan?.livingWith
+        ? "Living: " + esc(s.plan.livingWith) : ""}</span></div>
+    ${head}
+    ${row("Starting Balance", s.starting, "bva-strong")}
+    ${row("Total Income (incl. signed Loan)", s.totalIncome, "bva-strong")}
+    ${row("Total Expenses", s.totalExpenses, "bva-strong")}
+    ${row("End Balance", s.endBalance, "bva-strong bva-end")}
+    ${budgetAdjustmentHtml(ym, s)}
+    <div class="bva-row">
+      <span class="bva-name">💵 Total in hand</span>
+      <span class="bva-cell"></span>
+      <span class="bva-cell"><strong>${
+        inHand == null ? "—" : mny(inHand, " SAR")}</strong></span>
+      <span class="bva-cell"></span></div>
+    <div class="bva-row">
+      <span class="bva-name">⚖️ Variance tally</span>
+      <span class="bva-cell"></span>
+      <span class="bva-cell ${tally == null ? "" : tally < 0
+        ? "money-over" : tally > 0 ? "money-in" : ""}"><strong>${
+        tally == null ? "—" : mnySigned(tally, " SAR")}</strong></span>
+      <span class="bva-cell"></span></div>
   </div>`;
 }
 function forecastStripHtml(ym) {
@@ -7630,6 +7675,7 @@ function moneyView() {
         data-money-more aria-expanded="${state.showMoneyMore}">⚙️ More</button>
     </div>
     ${livingToggle}
+    ${moneySummaryCardHtml(ym, s)}
     ${forecastStripHtml(ym)}
     ${accountsHtml()}
     ${state.showMoneyMore ? `<div class="card form-grid money-more">
@@ -7639,6 +7685,8 @@ function moneyView() {
           <input id="budget-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="btn btn-small" style="text-align:center">↺ Template only
           <input id="template-import-file" type="file" accept=".json,application/json" hidden></label>
+        <label class="btn btn-small" style="text-align:center">🏦 Accounts only
+          <input id="accounts-import-file" type="file" accept=".json,application/json" hidden></label>
         <button type="button" class="btn btn-small" data-add-forecast>
           ＋ Add forecast month (${esc(monthLabel(nextForecastMonthKey()))})</button>
       </div>
@@ -7913,6 +7961,19 @@ function bindMoney() {
     tplImportInput.value = "";
     await handleTemplateResetFile(file);
   };
+  const acctImportInput = $("#accounts-import-file");
+  if (acctImportInput) acctImportInput.onchange = async () => {
+    const file = acctImportInput.files && acctImportInput.files[0];
+    acctImportInput.value = "";
+    await handleAccountsResetFile(file);
+  };
+  $$("[data-accounts-reset-file]").forEach((input) => {
+    input.onchange = async () => {
+      const file = input.files && input.files[0];
+      input.value = "";
+      await handleAccountsResetFile(file);
+    };
+  });
   $$("[data-add-forecast]").forEach((b) => b.onclick = async () => {
     try { await addForecastMonth(); }
     catch (err) { console.error(err); toast("Could not add forecast month."); }

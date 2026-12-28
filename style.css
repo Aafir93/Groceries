@@ -1319,3 +1319,22 @@ input,select,textarea{min-height:46px;padding:10px 13px}
 }
 /* table head no longer sticky: frozen summary/search/tabs are the header */
 .bva-head{position:static}
+
+/* v30 — clean pool numbers, spacious summary, ＋ button per item */
+.pool-numbers{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;
+  font-size:.92rem;font-variant-numeric:tabular-nums}
+.endbar{display:grid;grid-template-columns:1.5fr 1fr 1fr 1fr}
+.summary-card{padding:16px}
+.summary-card .bva-row{padding:10px 6px;font-size:.95rem}
+.quick-plus-btn{flex:none;width:30px;height:30px;margin-left:8px;
+  border:0;border-radius:50%;cursor:pointer;font-size:1.05rem;
+  font-weight:900;line-height:1;color:#fff;vertical-align:middle;
+  background:linear-gradient(120deg,var(--green-700),#2ec4b6);
+  box-shadow:0 4px 12px rgba(20,122,77,.30)}
+.quick-plus-btn:active{transform:scale(.92)}
+.bva-name{display:flex;align-items:center;flex-wrap:wrap;min-width:0}
+@media (max-width:420px){
+  .endbar{grid-template-columns:1.35fr 1fr 1fr 1fr}
+  .summary-card{padding:13px}
+  .summary-card .bva-row{padding:9px 4px;font-size:.9rem}
+}
