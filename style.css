@@ -634,3 +634,194 @@ body{background:linear-gradient(180deg,#eef6f0,#f7faf7 220px)}
 
 .save-indicator-inline{position:static;box-shadow:none;
   padding:4px 10px;font-size:.8rem}
+
+/* v23 easy input + Money category tabs */
+.suggest-list{display:grid;gap:6px;margin:2px 0 8px}
+.suggest-row{display:flex;justify-content:space-between;align-items:center;gap:10px;
+  width:100%;text-align:left;background:#fff;border:1.5px solid var(--sage-200);
+  border-radius:12px;padding:12px 14px;cursor:pointer;min-height:48px}
+.suggest-row:active{background:var(--sage-100)}
+.suggest-name{font-weight:700;color:var(--green-900)}
+.suggest-meta{color:var(--muted);font-size:.85rem;white-space:nowrap}
+.quick-amounts{display:flex;gap:8px;flex-wrap:wrap}
+.quick-amounts .btn{min-width:64px;padding:10px 14px}
+.money-cat-tabs{top:calc(var(--topbar-h) + 52px);z-index:14}
+.money-cat-summary{margin:0 0 10px;flex-wrap:wrap;gap:6px}
+.money-cat-summary .amount{font-size:.92rem}
+
+/* ============================================================
+   v23 PREMIUM UI — amazing but simple. Pure presentation layer:
+   no layout structure, handlers or equations change. Glass,
+   gradients, soft depth, delightful heroes, dark-mode friendly.
+   ============================================================ */
+:root{
+  --green-900:#0a2e23;--green-700:#0f5132;--green-600:#147a4d;
+  --green-500:#1db954;--accent:#ffb703;--accent-2:#2ec4b6;
+  --sage-100:#e9f5ee;--sage-200:#cfe6d8;--ink:#12211a;--muted:#54685e;
+  --card:#ffffff;--bg:#eef6f1;--danger:#c62828;--radius:20px;
+  --shadow:0 1px 2px rgba(10,46,35,.05),0 12px 32px rgba(10,46,35,.10);
+  --shadow-lg:0 18px 44px rgba(10,46,35,.22);
+  --glass:rgba(255,255,255,.78);--glass-border:rgba(255,255,255,.65);
+}
+body{
+  background:
+    radial-gradient(560px 320px at 110% -60px,rgba(46,196,182,.20),transparent 60%),
+    radial-gradient(520px 300px at -80px 120px,rgba(255,183,3,.16),transparent 60%),
+    linear-gradient(180deg,#e7f4ec,#f6faf7 340px);
+  background-attachment:fixed;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+}
+::selection{background:rgba(29,185,84,.28)}
+.view h2{font-size:1.45rem;font-weight:900;letter-spacing:-.02em;color:var(--green-900);margin:18px 2px 12px}
+.section-label{font-size:.82rem;font-weight:900;letter-spacing:.08em;text-transform:uppercase;color:var(--green-700)}
+.group-title{font-size:.95rem;font-weight:900;color:var(--green-900);margin:18px 2px 8px}
+/* Glass top bar + section switcher */
+.app-top{
+  background:linear-gradient(160deg,rgba(10,46,35,.97),rgba(15,81,50,.94) 55%,rgba(20,122,77,.92));
+  backdrop-filter:blur(14px) saturate(1.3);-webkit-backdrop-filter:blur(14px) saturate(1.3);
+  box-shadow:0 10px 30px rgba(10,46,35,.30);border-bottom:1px solid rgba(255,255,255,.14);
+}
+.header-title strong{letter-spacing:-.01em}
+.header-title img{border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+.section-switcher button{
+  border-radius:16px;font-weight:900;letter-spacing:.01em;
+  transition:transform .18s ease,background .18s ease,color .18s ease,box-shadow .18s ease;
+}
+.section-switcher button:active{transform:scale(.97)}
+.section-switcher button.active{
+  background:linear-gradient(135deg,#ffffff,#eafff2);color:var(--green-900);
+  box-shadow:0 8px 22px rgba(0,0,0,.28),inset 0 0 0 1px rgba(255,255,255,.7);
+}
+/* Glass cards & rows */
+.card,.row{
+  background:var(--glass);border:1px solid var(--glass-border);
+  border-radius:var(--radius);box-shadow:var(--shadow);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+}
+.row{transition:transform .16s ease,box-shadow .16s ease}
+.row:active{transform:scale(.992)}
+.row .emoji,.emoji{filter:drop-shadow(0 2px 4px rgba(10,46,35,.18))}
+.row .name{font-weight:800;letter-spacing:-.01em}
+.row .meta{color:var(--muted)}
+/* Delightful hero cards */
+.hero-card{
+  position:relative;overflow:hidden;border:0;color:#fff;
+  background:linear-gradient(135deg,#0a2e23 0%,#0f5132 45%,#147a4d 75%,#1a9e6b 100%);
+  box-shadow:var(--shadow-lg);
+}
+.hero-card::before,.hero-card::after{
+  content:"";position:absolute;border-radius:50%;pointer-events:none;
+}
+.hero-card::before{width:240px;height:240px;right:-70px;top:-110px;
+  background:radial-gradient(circle,rgba(255,183,3,.42),transparent 65%)}
+.hero-card::after{width:200px;height:200px;left:-60px;bottom:-120px;
+  background:radial-gradient(circle,rgba(46,196,182,.45),transparent 65%)}
+.hero-card>*{position:relative;z-index:1}
+.hero-label{letter-spacing:.09em;text-transform:uppercase;font-size:.78rem;font-weight:900;color:#bfe9d2}
+.hero-amount{font-size:2.5rem;font-weight:900;letter-spacing:-.03em;text-shadow:0 2px 18px rgba(0,0,0,.25)}
+.hero-mini span{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(6px)}
+/* Buttons & inputs — big, easy, obvious */
+.btn{border-radius:999px;font-weight:800;transition:transform .15s ease,box-shadow .15s ease,filter .15s ease}
+.btn:active{transform:scale(.97)}
+.btn-primary{
+  background:linear-gradient(135deg,var(--green-600),var(--green-500));
+  box-shadow:0 8px 20px rgba(20,122,77,.35);color:#fff;border:0;
+}
+.btn-primary:hover{filter:brightness(1.06)}
+.add-btn{background:linear-gradient(135deg,var(--green-600),var(--green-500));
+  box-shadow:0 6px 16px rgba(20,122,77,.35)}
+input,select,textarea{
+  border-radius:14px;border:1.5px solid var(--sage-200);
+  background:rgba(255,255,255,.92);min-height:50px;font-size:1rem;
+  transition:border-color .15s ease,box-shadow .15s ease;
+}
+input:focus,select:focus,textarea:focus{
+  outline:none;border-color:var(--green-500);
+  box-shadow:0 0 0 4px rgba(29,185,84,.18);
+}
+.field{font-weight:800;color:var(--green-900)}
+.suggest-row{box-shadow:0 4px 14px rgba(10,46,35,.07);transition:transform .14s ease,background .14s ease}
+.suggest-row:active{transform:scale(.985);background:var(--sage-100)}
+/* Category tabs (groceries + Money) */
+.cat-tabs{scrollbar-width:none}
+.cat-tab{
+  border-radius:999px;font-weight:800;background:rgba(255,255,255,.85);
+  border:1.5px solid var(--sage-200);padding:10px 16px;min-height:44px;
+  transition:transform .15s ease,background .15s ease,color .15s ease,box-shadow .15s ease;
+}
+.cat-tab:active{transform:scale(.96)}
+.cat-tab.selected{
+  background:linear-gradient(135deg,var(--green-700),var(--green-500));
+  color:#fff;border-color:transparent;box-shadow:0 8px 18px rgba(20,122,77,.35);
+}
+/* Floating glass bottom navigation */
+.tab-bar{
+  background:rgba(255,255,255,.86);backdrop-filter:blur(16px) saturate(1.4);
+  -webkit-backdrop-filter:blur(16px) saturate(1.4);
+  border-top:1px solid rgba(20,83,45,.10);
+  box-shadow:0 -10px 30px rgba(10,46,35,.12);
+}
+.tab-bar button{font-weight:800;transition:color .15s ease,transform .15s ease}
+.tab-bar button:active{transform:scale(.94)}
+.tab-bar button.active{color:var(--green-700)}
+.tab-icon{font-size:1.25rem}
+/* Money table polish, red negatives preserved */
+.bva-row{padding:8px 4px;border-radius:10px}
+.bva-row:nth-child(even){background:rgba(233,245,238,.55)}
+.bva-head{background:#fff;font-size:.8rem;letter-spacing:.06em;text-transform:uppercase}
+.bva-strong{background:linear-gradient(90deg,var(--sage-100),rgba(233,245,238,.4))}
+.neg{color:var(--danger)!important;font-weight:800}
+.hero-card .neg{color:#ffb4ab!important}
+.forecast-chip{border-radius:18px;transition:transform .15s ease,box-shadow .15s ease}
+.forecast-chip:active{transform:scale(.97)}
+.forecast-chip.selected{box-shadow:0 10px 24px rgba(20,122,77,.28)}
+.live-badge{background:rgba(255,255,255,.8);border:1px solid var(--glass-border);box-shadow:var(--shadow)}
+.money-sticky{background:rgba(238,246,241,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+/* Empty states, dialogs, toast */
+.empty{padding:40px 20px;color:var(--muted)}
+.empty .big{font-size:3rem;filter:drop-shadow(0 6px 12px rgba(10,46,35,.18))}
+dialog{border:0;border-radius:24px;box-shadow:var(--shadow-lg);padding:22px;max-width:min(94vw,520px)}
+dialog::backdrop{background:rgba(6,32,24,.55);backdrop-filter:blur(4px)}
+.toast{
+  background:linear-gradient(135deg,var(--green-900),var(--green-700));color:#fff;
+  border-radius:999px;box-shadow:var(--shadow-lg);font-weight:700;
+}
+.save-indicator{background:var(--green-700);color:#fff;border-radius:999px;box-shadow:var(--shadow)}
+.login-screen{background:
+  radial-gradient(600px 400px at 110% -80px,rgba(255,183,3,.35),transparent 60%),
+  radial-gradient(560px 380px at -80px 110%,rgba(46,196,182,.35),transparent 60%),
+  linear-gradient(165deg,#062018,#0a2e23 45%,#147a4d)}
+.login-card{background:rgba(255,255,255,.94);backdrop-filter:blur(14px);border-radius:28px;box-shadow:var(--shadow-lg)}
+/* Gentle entrance, no layout shift */
+@keyframes riseIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.view>.card,.view>.row,.view>h2{animation:riseIn .28s ease both}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+}
+/* Dark mode friendly */
+@media (prefers-color-scheme:dark){
+  :root{
+    --ink:#e8f3ec;--muted:#a7bcb0;--card:#14261e;--bg:#0b1712;
+    --sage-100:#1b3328;--sage-200:#2a4a3a;--danger:#ff8a80;
+    --glass:rgba(20,38,30,.82);--glass-border:rgba(255,255,255,.10);
+    --shadow:0 1px 2px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.45);
+  }
+  body{background:
+    radial-gradient(560px 320px at 110% -60px,rgba(46,196,182,.14),transparent 60%),
+    radial-gradient(520px 300px at -80px 120px,rgba(255,183,3,.10),transparent 60%),
+    linear-gradient(180deg,#0d1f17,#0b1712 340px)}
+  .view h2,.group-title,.field,.row .name,.budget-head{color:#eafff2}
+  input,select,textarea{background:rgba(255,255,255,.07);color:var(--ink);border-color:var(--sage-200)}
+  .cat-tab{background:rgba(255,255,255,.07);color:#dff3e7}
+  .suggest-row{background:rgba(255,255,255,.06)}
+  .suggest-name{color:#eafff2}
+  .tab-bar{background:rgba(13,28,21,.88)}
+  .bva-head{background:#14261e}
+  .bva-row:nth-child(even){background:rgba(255,255,255,.04)}
+  .money-sticky{background:rgba(11,23,18,.9)}
+  .live-badge{background:rgba(255,255,255,.08);color:#dff3e7}
+  dialog{background:#14261e;color:var(--ink)}
+  .login-card{background:rgba(20,38,30,.94);color:var(--ink)}
+  .neg{color:#ff8a80!important}
+  .hero-card .neg{color:#ffb4ab!important}
+}

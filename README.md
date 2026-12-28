@@ -621,3 +621,27 @@ Money remains owner-only.
   is the month after the last forecast month, appears in the
   selector/strip immediately, auto-saves, and undo covers both
   apply and add-month.
+
+
+## v23 — Easy flexible input + Money category tabs
+- Type a name in Groceries Add, Dine Out, Money New item, or Money
+  Add entry: ranked fuzzy suggestions appear (recent/frequent
+  first); tap or press Enter to select. Selecting a Money item
+  fills its category automatically. History-only grocery names
+  can be re-added in one tap; no match offers creating a product.
+- Amounts accept commas, spaces, +/-, and k suffix (1,500 / 2.5k /
+  -300), use the numeric keyboard, and select-all on focus.
+  Dine Out has quick-amount chips. Enter in Money New item
+  Actual saves and opens the next item.
+- Money has sticky category tabs: All, Income, Loan, Living
+  Country, Home, Daily Living, Transportation, Entertainment,
+  Misc, Wedding, Travel/SL, Education, Sathka/Zakath,
+  Investment, Transfer. A tab filters the table and entries,
+  shows that category's Budget/Actual/Bal, and search filters
+  within the tab. The selected tab is remembered for the session.
+
+- Premium UI (v23): glass cards, gradient heroes/top bar, floating
+  glass bottom navigation, pill category tabs, smooth micro-
+  animations (reduced-motion respected), dark-mode friendly,
+  accessible contrast, red negatives preserved. Presentation
+  only — functions, equations and tap delegation unchanged.

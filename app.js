@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v22";
+const APP_VERSION = "v23";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -103,6 +103,7 @@ const state = {
   inviteCode: "",
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
+  moneyCatTab: (() => { try { return sessionStorage.getItem("fgMoneyCatTab") || "all"; } catch (e) { return "all"; } })(),
   moneyTemplates: null,    // SINGLE/FAMILY forecast templates (from import)
   accounts: null,          // bank/cash accounts [{id,name,currency,anchorBalance,anchorDate}]
   slBaseRate: 80,          // sheet base rate: LKR per 1 SAR for SL value
@@ -155,6 +156,49 @@ const mnySigned = (n, suffix = "") => {
   if (v < 0) return `<span class="neg">−${money(Math.abs(v))}${suffix}</span>`;
   return (v > 0 ? "+" : "") + money(v) + suffix;
 };
+
+// ---------- easy flexible input (v23) ----------
+// Amounts accept commas/spaces, +/-, and k suffix: "1,500", "2.5k",
+// "-300", "+45.50". Returns NaN for anything else.
+function parseAmountInput(raw) {
+  if (typeof raw === "number") return raw;
+  let s = String(raw ?? "").trim().replace(/,/g, "").replace(/\s+/g, "");
+  if (!s) return NaN;
+  let mult = 1;
+  if (/[kK]$/.test(s)) { mult = 1000; s = s.slice(0, -1); }
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(s)) return NaN;
+  return Math.round(Number(s) * mult * 100) / 100;
+}
+// Fuzzy name score: exact > prefix > word-prefix > includes >
+// subsequence ("chkn" -> Chicken). -1 = no match.
+function fuzzyScore(query, name) {
+  const q = String(query || "").trim().toLowerCase();
+  const n = String(name || "").trim().toLowerCase();
+  if (!q) return 0;
+  if (!n) return -1;
+  if (n === q) return 100;
+  if (n.startsWith(q)) return 90 - Math.min(9, n.length - q.length);
+  if (n.split(/[^a-z0-9]+/).some((w) => w.startsWith(q))) return 80;
+  const idx = n.indexOf(q);
+  if (idx >= 0) return 70 - Math.min(9, idx);
+  let i = 0;
+  for (const ch of n) if (ch === q[i]) i++;
+  return i === q.length ? 40 : -1;
+}
+function rankSuggestions(list, query, nameOf, boostOf = () => 0, limit = 8) {
+  return list.map((item) => ({ item,
+      score: fuzzyScore(query, nameOf(item)) + (boostOf(item) || 0) }))
+    .filter((x) => x.score >= 40 || !String(query || "").trim())
+    .sort((a, b) => b.score - a.score ||
+      String(nameOf(a.item)).localeCompare(String(nameOf(b.item))))
+    .slice(0, limit).map((x) => x.item);
+}
+const suggestHtml = (items, attr, labelOf, metaOf) => items.length
+  ? `<div class="suggest-list" role="listbox">${items.map((it) => `
+      <button type="button" class="suggest-row" ${attr(it)}>
+        <span class="suggest-name">${esc(labelOf(it))}</span>
+        <span class="suggest-meta">${esc(metaOf(it))}</span>
+      </button>`).join("")}</div>` : "";
 const itemTotal = (i) => (Number(i.quantity) || 0) * (Number(i.price) || 0);
 const byName = (a, b) => String(a.name).localeCompare(String(b.name));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 9);
@@ -2006,10 +2050,9 @@ function bindInlineEdits(root = document) {
 }
 
 function inlineEditorHtml(value, type) {
-  const inputType = type === "text" ? "text" : "number";
-  const step = type === "text" ? "" : type === "signed"
-    ? ` step="any" inputmode="decimal"`
-    : ` step="any" min="0" inputmode="decimal"`;
+  const inputType = "text";
+  const step = type === "text" ? ` autocomplete="off"`
+    : ` inputmode="decimal" autocomplete="off" data-amount-input`;
   return `<span class="inline-editor">
     <input type="${inputType}"${step} value="${esc(value)}" aria-label="Edit value">
     <button type="button" class="inline-ok" aria-label="Save">✓</button>
@@ -2066,14 +2109,14 @@ function startInlineEdit(el) {
     if (type === "price") {
       if (raw === "") value = "";
       else {
-        value = Number(raw);
+        value = parseAmountInput(raw);
         if (!Number.isFinite(value) || value < 0) {
           toast("Please enter a valid price"); return;
         }
         value = Math.round(value * 100) / 100;
       }
     } else if (type === "number") {
-      value = Number(raw);
+      value = parseAmountInput(raw);
       if (!Number.isFinite(value) || value < 0) {
         toast("Please enter a valid number"); return;
       }
@@ -2999,7 +3042,7 @@ async function editFoodPoolBudget() {
     hint: "Leave empty (or 0) to remove the budget."
   });
   if (entered === null) return;
-  const n = Number(entered);
+  const n = parseAmountInput(entered);
   if (entered !== "" && (!Number.isFinite(n) || n < 0)) {
     toast("Please enter a valid amount"); return;
   }
@@ -3087,7 +3130,7 @@ async function editBudget() {
     hint: "Leave empty (or 0) to remove the budget."
   });
   if (entered === null) return;
-  const n = Number(entered);
+  const n = parseAmountInput(entered);
   if (entered !== "" && (!Number.isFinite(n) || n < 0)) {
     toast("Please enter a valid amount");
     return;
@@ -3305,71 +3348,122 @@ function onListItem(product) {
      i.name.toLowerCase() === product.name.toLowerCase()));
 }
 
-function addResultsHtml() {
-  const q = state.addSearch.trim().toLowerCase();
-  // Searching looks across every category; otherwise the selected
-  // category tab decides which list is shown.
-  const visible = state.products.filter((prod) => q
-    ? prod.name.toLowerCase().includes(q)
-    : (state.addCategory === "all" ||
-       catKey(prod.category) === state.addCategory));
 
-  let html = "";
-  if (!state.products.length) {
-    html += `<div class="card empty"><span class="big">🥦</span>
-      No products yet. Products are your saved presets — import the
-      daily essentials set, or add your own below.<br><br>
-      <button type="button" class="btn btn-primary" id="add-seed-import">
-        Import daily essentials (${(window.SEED_PRODUCTS || []).length} items)</button>
-      </div>`;
-  } else if (!visible.length) {
-    html += `<div class="card empty"><span class="big">🔍</span>
-      ${q ? `No product matches “${esc(state.addSearch.trim())}”.`
-          : `No products in ${esc(categoryLabel(state.addCategory))} yet.
-             Add one below, or pick another category tab.`}</div>`;
-  } else {
-    const groups = new Map();
-    for (const prod of visible) {
-      const key = catKey(prod.category);
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(prod);
+function groceryFreq() {
+  const stats = new Map();
+  for (const trip of state.history || [])
+    for (const i of trip.items || []) {
+      const key = String(i.name || "").trim().toLowerCase();
+      if (!key) continue;
+      const s = stats.get(key) || { name: i.name, count: 0, last: 0,
+        emoji: i.emoji || "🛒", category: i.category || "other",
+        unit: i.unit || "pcs", price: i.price ?? "" };
+      s.count++; s.last = Math.max(s.last, Number(trip.date) || 0);
+      stats.set(key, s);
     }
-    const ordered = [...categoryKeys().filter((c) => groups.has(c)),
-                     ...[...groups.keys()].filter((c) => !categoryKeys().includes(c))];
-    for (const cat of ordered) {
-      html += groupTitleHtml(cat);
-      for (const prod of groups.get(cat).sort(byName)) {
-        const onList = onListItem(prod);
-        html += `
-        <div class="row">
-          <button type="button" class="row-tap" data-add-preset="${esc(prod.id)}"
-                  aria-label="Add ${esc(prod.name)} to list">
-            <span class="emoji">${esc(prod.emoji || "🛒")}</span>
-            <span class="main">
-              <span class="name">${esc(prod.name)}</span>
-              <span class="meta">per ${esc(prod.unit || "pcs")} ·
-                <span data-inline="products:${esc(prod.id)}:price:price">${
-                  Number(prod.price) > 0 ? money(prod.price) : "+ price"}</span>
-                ${prod.shop ? " · " + esc(prod.shop) : ""}
-                ${onList ? ` · <strong>on list × ${esc(onList.quantity)}</strong>` : ""}
-              </span>
-            </span>
-          </button>
-          ${onList ? `
-          <div class="stepper">
-            <button type="button" data-preset-dec="${esc(prod.id)}" aria-label="Less">−</button>
-            <span class="qty" data-inline="items:${esc(onList.id)}:quantity:number">${esc(onList.quantity)}</span>
-            <button type="button" data-preset-inc="${esc(prod.id)}" aria-label="More">+</button>
-          </div>` : `
-          <button type="button" class="icon-btn add-btn" data-add-preset="${esc(prod.id)}"
-                  aria-label="Add ${esc(prod.name)} to list">➕</button>`}
+  return stats;
+}
+function productRowHtml(prod, freq) {
+  const onList = onListItem(prod);
+  return `<div class="row">
+    <button type="button" class="row-tap" data-add-preset="${esc(prod.id)}"
+            aria-label="Add ${esc(prod.name)} to list">
+      <span class="emoji">${esc(prod.emoji || "🛒")}</span>
+      <span class="main"><span class="name">${esc(prod.name)}</span>
+        <span class="meta">per ${esc(prod.unit || "pcs")} ·
+          <span data-inline="products:${esc(prod.id)}:price:price">${
+            Number(prod.price) > 0 ? money(prod.price) : "+ price"}</span>
+          ${freq ? ` · bought ×${freq.count}` : ""}
+          ${prod.shop ? " · " + esc(prod.shop) : ""}
+          ${onList ? ` · <strong>on list × ${esc(onList.quantity)}</strong>` : ""}
+        </span></span>
+    </button>
+    ${onList ? `<div class="stepper">
+      <button type="button" data-preset-dec="${esc(prod.id)}" aria-label="Less">−</button>
+      <span class="qty" data-inline="items:${esc(onList.id)}:quantity:number">${esc(onList.quantity)}</span>
+      <button type="button" data-preset-inc="${esc(prod.id)}" aria-label="More">+</button>
+    </div>` : `<button type="button" class="icon-btn add-btn"
+      data-add-preset="${esc(prod.id)}"
+      aria-label="Add ${esc(prod.name)} to list">➕</button>`}
+  </div>`;
+}
+function addResultsHtml() {
+  const q = state.addSearch.trim();
+  const freq = groceryFreq();
+  const boost = (prod) => {
+    const s = freq.get(String(prod.name).trim().toLowerCase());
+    return s ? Math.min(15, s.count * 3) : 0;
+  };
+  let html = "";
+  if (q) {
+    // Type -> ranked suggestions (fuzzy, frequent first), tap or
+    // Enter selects. History-only names are offered too.
+    const ranked = rankSuggestions(state.products, q,
+      (x) => x.name, boost, 30);
+    const productNames = new Set(state.products.map(
+      (x) => x.name.trim().toLowerCase()));
+    const histOnly = rankSuggestions(
+      [...freq.values()].filter(
+        (s) => !productNames.has(s.name.trim().toLowerCase())),
+      q, (x) => x.name, (x) => Math.min(15, x.count * 3), 6);
+    if (ranked.length || histOnly.length) {
+      html += `<div class="group-title">🔎 Suggestions — tap to add</div>`;
+      html += ranked.map((prod) => productRowHtml(prod,
+        freq.get(prod.name.trim().toLowerCase()))).join("");
+      html += histOnly.map((s) => `<div class="row">
+        <button type="button" class="row-tap"
+          data-add-history="${esc(s.name)}">
+          <span class="emoji">${esc(s.emoji)}</span>
+          <span class="main"><span class="name">${esc(s.name)}</span>
+          <span class="meta">bought before ×${s.count} · tap to add again</span></span>
+        </button>
+        <button type="button" class="icon-btn add-btn"
+          data-add-history="${esc(s.name)}" aria-label="Add ${esc(s.name)}">➕</button>
+      </div>`).join("");
+    } else {
+      html += `<div class="card empty"><span class="big">🔍</span>
+        No product matches “${esc(q)}”.</div>`;
+    }
+  } else {
+    const frequent = rankSuggestions(state.products, "",
+      (x) => x.name, boost, 100)
+      .filter((prod) => freq.has(prod.name.trim().toLowerCase()))
+      .slice(0, 8);
+    if (frequent.length)
+      html += `<div class="group-title">⭐ Recent / frequent — one tap</div>` +
+        frequent.map((prod) => productRowHtml(prod,
+          freq.get(prod.name.trim().toLowerCase()))).join("");
+    const visible = state.products.filter((prod) =>
+      state.addCategory === "all" ||
+      catKey(prod.category) === state.addCategory);
+    if (!state.products.length) {
+      html += `<div class="card empty"><span class="big">🥦</span>
+        No products yet. Products are your saved presets — import the
+        daily essentials set, or add your own below.<br><br>
+        <button type="button" class="btn btn-primary" id="add-seed-import">
+          Import daily essentials (${(window.SEED_PRODUCTS || []).length} items)</button>
         </div>`;
+    } else if (!visible.length) {
+      html += `<div class="card empty"><span class="big">🔍</span>
+        No products in ${esc(categoryLabel(state.addCategory))} yet.
+        Add one below, or pick another category tab.</div>`;
+    } else {
+      const groups = new Map();
+      for (const prod of visible) {
+        const key = catKey(prod.category);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(prod);
+      }
+      const ordered = [...categoryKeys().filter((c) => groups.has(c)),
+                       ...[...groups.keys()].filter((c) => !categoryKeys().includes(c))];
+      for (const cat of ordered) {
+        html += groupTitleHtml(cat);
+        for (const prod of groups.get(cat).sort(byName))
+          html += productRowHtml(prod, null);
       }
     }
   }
-
-  // Searched for something that is not a product yet? Offer to add it.
-  const term = state.addSearch.trim();
+  const term = q;
   if (term && !findProductByName(term)) {
     html += `<div class="card new-product-offer">
       <p style="margin:0 0 10px">“<strong>${esc(term)}</strong>” is not in
@@ -3391,7 +3485,7 @@ function newProductFormHtml() {
       </label>
       <div class="form-row-3">
         <label class="field">Quantity
-          <input id="new-qty" type="number" min="0" step="any" value="1">
+          <input id="new-qty" type="text" inputmode="decimal" data-amount-input value="1">
         </label>
         <label class="field">Unit
           <select id="new-unit">${optionsHtml(UNITS, "pcs", (u) => u)}</select>
@@ -3411,7 +3505,7 @@ function newProductFormHtml() {
                  : state.addCategory))}</select>
         </label>
         <label class="field">Price each (optional)
-          <input id="new-price" type="number" min="0" step="any" placeholder="0.00">
+          <input id="new-price" type="text" inputmode="decimal" data-amount-input placeholder="0.00 or 2.5k">
         </label>
       </div>
       <button class="btn btn-primary btn-block" type="submit">
@@ -3447,7 +3541,7 @@ function addView() {
     <h2>Add to list</h2>
     <div class="card form-grid">
       <label class="field">Search products
-        <input id="add-search" placeholder="Search all categories, or type a new item…"
+        <input id="add-search" placeholder="Type name — e.g. milk, chkn… tap suggestion or Enter"
                value="${esc(state.addSearch)}" autocomplete="off">
       </label>
       ${categoryTabsHtml(state.addCategory, "add-cat")}
@@ -3526,6 +3620,14 @@ function bindAddResults() {
   };
   // Preset taps are handled by document delegation (bindGlobalTaps)
   // so they survive every re-render; nothing to bind here.
+  $$("[data-add-history]").forEach((b) => b.onclick = async () => {
+    const s = groceryFreq().get(b.dataset.addHistory.trim().toLowerCase());
+    if (!s) return;
+    await addItem({ name: s.name, emoji: s.emoji, category: s.category,
+      quantity: 1, unit: s.unit, shop: "", price: s.price ?? "", note: "" });
+    toast(s.name + " added to list ✓");
+    render();
+  });
   $$("[data-add-new]").forEach((b) => b.onclick = () => {
     state.newProductName = b.dataset.addNew;
     state.showNewProduct = true;
@@ -3539,6 +3641,17 @@ function bindAddResults() {
 
 function bindAdd() {
   const search = $("#add-search");
+  search.addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const first = $("#add-results [data-add-preset], #add-results [data-add-history]");
+    if (first) { first.click(); return; }
+    const term = search.value.trim();
+    if (term) {
+      state.newProductName = term; state.showNewProduct = true;
+      render(); $("#new-name")?.focus();
+    }
+  });
   search.addEventListener("input", () => {
     state.addSearch = search.value;
     // Refresh only the results so the search box keeps focus/keyboard.
@@ -3597,8 +3710,8 @@ function bindAdd() {
         category,
         unit: $("#new-unit").value,
         shop: "",
-        price: $("#new-price").value === "" ? "" : Number($("#new-price").value),
-        quantity: Math.max(0, Number($("#new-qty").value) || 1)
+        price: $("#new-price").value === "" ? "" : (parseAmountInput($("#new-price").value) || ""),
+        quantity: Math.max(0, parseAmountInput($("#new-qty").value) || 1)
       };
       try {
         // addItem saves it to the Products catalogue (or reuses the
@@ -3947,7 +4060,7 @@ async function finishShopping() {
   if (entered === null) return; // cancelled — nothing changes
   let total = pricedSum;
   if (entered !== "") {
-    const n = Number(entered);
+    const n = parseAmountInput(entered);
     if (!Number.isFinite(n) || n < 0) {
       toast("Please enter a valid total");
       return;
@@ -4525,13 +4638,19 @@ function dineoutView() {
       <div class="section-label" style="margin:0">Record eating out</div>
       <label class="field">What / where
         <input id="dineout-name" required autocomplete="off"
-               placeholder="e.g. Shawarma at Al Baik"></label>
+               placeholder="Type place — suggestions appear"></label>
+      <div id="dineout-suggest"></div>
       <div class="form-row">
         <label class="field">Amount paid
-          <input id="dineout-amount" type="number" min="0" step="any"
-                 inputmode="decimal" required placeholder="0.00"></label>
+          <input id="dineout-amount" type="text"
+                 inputmode="decimal" data-amount-input required
+                 placeholder="0.00 or 1.5k"></label>
         <label class="field">Date
           <input id="dineout-date" type="date" value="${defaultDate}"></label>
+      </div>
+      <div class="quick-amounts" aria-label="Quick amounts">
+        ${[20, 50, 100, 200].map((v) => `<button type="button"
+          class="btn btn-small btn-ghost" data-quick-amount="${v}">${v}</button>`).join("")}
       </div>
       <label class="field">Note (optional)
         <input id="dineout-note" placeholder="e.g. with family"></label>
@@ -4574,11 +4693,53 @@ async function addDineout({ name, amount, date, note }) {
 }
 
 function bindDineout() {
+  const nameEl = $("#dineout-name"), amtEl = $("#dineout-amount"),
+        sugBox = $("#dineout-suggest");
+  const dineSuggestions = () => {
+    const byNameMap = new Map();
+    for (const e of [...state.dineout].sort((a, b) => (b.date || 0) - (a.date || 0))) {
+      const key = String(e.name || "").trim().toLowerCase();
+      if (!key) continue;
+      const s = byNameMap.get(key) ||
+        { name: e.name, amount: e.amount, count: 0, last: e.date || 0 };
+      s.count++; byNameMap.set(key, s);
+    }
+    return rankSuggestions([...byNameMap.values()], nameEl?.value || "",
+      (x) => x.name, (x) => Math.min(15, x.count * 3), 6);
+  };
+  const paintDineSuggest = () => {
+    if (!sugBox) return;
+    const items = nameEl.value.trim() ? dineSuggestions() : [];
+    sugBox.innerHTML = suggestHtml(items,
+      (it) => `data-dine-suggest="${esc(it.name)}" data-dine-amount="${esc(it.amount)}"`,
+      (it) => "🍽️ " + it.name,
+      (it) => `×${it.count} · last ${money(it.amount)}`);
+    $$("[data-dine-suggest]", sugBox).forEach((b) => b.onclick = () => {
+      nameEl.value = b.dataset.dineSuggest;
+      if (!amtEl.value) amtEl.value = b.dataset.dineAmount;
+      sugBox.innerHTML = "";
+      amtEl.focus(); amtEl.select?.();
+    });
+  };
+  if (nameEl) {
+    nameEl.addEventListener("input", paintDineSuggest);
+    nameEl.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      const first = sugBox?.querySelector("[data-dine-suggest]");
+      if (first && nameEl.value.trim().toLowerCase() !==
+          first.dataset.dineSuggest.trim().toLowerCase()) {
+        e.preventDefault(); first.click();
+      }
+    });
+  }
+  $$("[data-quick-amount]").forEach((b) => b.onclick = () => {
+    amtEl.value = b.dataset.quickAmount; amtEl.focus();
+  });
   const form = $("#dineout-form");
   if (form) form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const name = $("#dineout-name").value.trim();
-    const amount = Number($("#dineout-amount").value);
+    const amount = parseAmountInput($("#dineout-amount").value);
     if (!name) { toast("What / where is required"); return; }
     if (!Number.isFinite(amount) || amount <= 0) {
       toast("Please enter the amount paid"); return;
@@ -5003,8 +5164,8 @@ async function commitNewItemDraft() {
   if (!d) return false;
   const name = String(d.name || "").trim();
   if (!name) return false;
-  const budget = Math.round((Number(d.budget) || 0) * 100) / 100;
-  const actual = Math.round((Number(d.actual) || 0) * 100) / 100;
+  const budget = d.budget === "" || d.budget == null ? 0 : parseAmountInput(d.budget);
+  const actual = d.actual === "" || d.actual == null ? 0 : parseAmountInput(d.actual);
   if (!Number.isFinite(budget) || !Number.isFinite(actual)) {
     toast("Please enter valid amounts"); return false;
   }
@@ -5105,6 +5266,24 @@ async function deleteCustomLine(ym, key) {
   toast("Item removed — ↩ Undo brings it back");
   render();
 }
+
+function moneyItemCatalogue() {
+  const map = new Map();
+  const add = (name, groupKey) => {
+    const g = moneyGroupByKey(groupKey);
+    if (!g || g.type === "transfer" || !name) return;
+    const key = g.key + "|" + String(name).trim().toLowerCase();
+    if (!map.has(key)) map.set(key,
+      { name: String(name).trim(), group: g.key, groupName: g.name,
+        emoji: g.emoji, type: g.type });
+  };
+  for (const g of allMoneyGroups()) for (const sub of g.subs) add(sub, g.key);
+  for (const plan of Object.values(state.monthPlans || {}))
+    for (const l of plan.lines || [])
+      if (!l.isHeader && !l.isSubtotal) add(l.sub, l.group);
+  for (const e of state.money || []) add(e.sub, e.group);
+  return [...map.values()];
+}
 function openNewItemDraft(ym, groupKey) {
   const g = moneyGroupByKey(groupKey) ||
     moneyGroupByKey("daily-living");
@@ -5130,15 +5309,17 @@ function newItemDraftHtml(ym) {
             esc(g.name)}</option>`).join("")}</select></label>
       <label class="field">Item name
         <input id="new-item-name" autocomplete="off"
-          placeholder="e.g. School fees" value="${esc(d.name)}"></label>
+          placeholder="Type name — suggestions fill category"
+          value="${esc(d.name)}"></label>
     </div>
+    <div id="new-item-suggest"></div>
     <div class="form-row">
       <label class="field">Budget
-        <input id="new-item-budget" type="number" step="any"
-          inputmode="decimal" placeholder="0.00"
+        <input id="new-item-budget" type="text" data-amount-input
+          inputmode="decimal" placeholder="0.00 or 2.5k"
           value="${esc(d.budget)}"></label>
       <label class="field">Actual
-        <input id="new-item-actual" type="number" step="any"
+        <input id="new-item-actual" type="text" data-amount-input
           inputmode="decimal" placeholder="0.00"
           value="${esc(d.actual)}"></label>
     </div>
@@ -5160,6 +5341,72 @@ function newItemDraftHtml(ym) {
   </form>`;
 }
 
+
+// Money category tabs (v23): All + income/expense categories.
+// Living Country = its area groups; Travel/SL combines both SL
+// groups; Sathka is the "other" group. Selected tab is remembered
+// for the session; search filters within the tab.
+const MONEY_CAT_TABS = [
+  { key: "all", label: "All", groups: null },
+  { key: "income", label: "💵 Income", groups: ["income"] },
+  { key: "loan", label: "🤝 Loan", groups: ["loan"] },
+  { key: "living-country", label: "🏙️ Living Country",
+    groups: ["home", "daily-living", "transportation",
+             "entertainment", "misc", "wedding"] },
+  { key: "home", label: "🏠 Home", groups: ["home"] },
+  { key: "daily-living", label: "🛒 Daily Living", groups: ["daily-living"] },
+  { key: "transportation", label: "🚗 Transportation", groups: ["transportation"] },
+  { key: "entertainment", label: "🎬 Entertainment", groups: ["entertainment"] },
+  { key: "misc", label: "🧾 Misc", groups: ["misc"] },
+  { key: "wedding", label: "💍 Wedding", groups: ["wedding"] },
+  { key: "travel-sl", label: "✈️ Travel / SL", groups: ["travel-sl", "sl-expenses"] },
+  { key: "education", label: "🎓 Education", groups: ["education"] },
+  { key: "other", label: "🤲 Sathka / Zakath", groups: ["other"] },
+  { key: "investment", label: "📈 Investment", groups: ["investment"] },
+  { key: "transfer", label: "🔁 Transfer", groups: ["transfer"] }
+];
+const moneyCatTab = () => MONEY_CAT_TABS.find(
+  (t) => t.key === state.moneyCatTab) || MONEY_CAT_TABS[0];
+const groupInMoneyTab = (groupKey) => {
+  const t = moneyCatTab();
+  return !t.groups || t.groups.includes(groupKey);
+};
+function moneyCatTabsHtml(ym, s) {
+  const t = moneyCatTab();
+  let summary = "";
+  if (t.groups) {
+    let budget = 0, actual = 0;
+    const plan = s.plan;
+    if (plan?.lines?.some((l) => l.row)) {
+      for (const l of plan.lines) {
+        if (l.isHeader || l.isSubtotal || l.row >= 143) continue;
+        if (!groupInMoneyTab(l.group)) continue;
+        const v = l.row ? (s.comp[l.row] || { budget: 0, actual: 0 })
+          : { budget: Number(l.budget) || 0, actual: Number(l.actual) || 0 };
+        budget += v.budget; actual += v.actual;
+      }
+    } else {
+      for (const g of allMoneyGroups().filter((g) => groupInMoneyTab(g.key)))
+        for (const sub of g.subs) {
+          const r = SUB_ROW[sub];
+          const v = r ? (s.comp[r] || { budget: 0, actual: 0 })
+            : { budget: 0, actual: 0 };
+          budget += v.budget; actual += v.actual;
+        }
+    }
+    const bal = budget - actual;
+    summary = `<div class="total-bar money-cat-summary">
+      <span>${esc(t.label)} — ${esc(planLabel(ym))}</span>
+      <span class="amount">Budget ${mny(budget)} · Actual ${mny(actual)} ·
+        Bal ${mnySigned(bal)}</span></div>`;
+  }
+  return `<div class="cat-tabs money-cat-tabs" role="tablist"
+      aria-label="Money categories">${MONEY_CAT_TABS.map((tab) => `
+    <button type="button" role="tab"
+      class="cat-tab ${t.key === tab.key ? "selected" : ""}"
+      data-money-cat="${esc(tab.key)}">${esc(tab.label)}</button>`).join("")}
+    </div>${summary}`;
+}
 function budgetVsActualHtml(ym, s) {
   const plan = s.plan;
   const comp = s.comp || {};
@@ -5222,7 +5469,8 @@ function budgetVsActualHtml(ym, s) {
       <div class="budget-head"><span>${esc(title)}</span></div>
       ${head}${rows}${groupFooter(g)}</div>`;
 
-  let html = `<div class="card money-budget-card sheet-head-card">
+  let html = moneyCatTab().key !== "all" ? "" :
+    `<div class="card money-budget-card sheet-head-card">
     <div class="budget-head"><span>📊 Summary — ${esc(planLabel(ym))}</span>
       <span class="meta">${plan?.livingWith
         ? "Living: " + esc(plan.livingWith) : ""}</span></div>
@@ -5239,7 +5487,7 @@ function budgetVsActualHtml(ym, s) {
     // Every sheet row, in sheet order, grouped as in the sheet.
     let currentGroup = null, currentKey = null, rows = "";
     const flush = () => {
-      if (currentGroup && rows) {
+      if (currentGroup && rows && groupInMoneyTab(currentKey)) {
         const g = moneyGroupByKey(currentKey) ||
           allMoneyGroups().find((x) => x.name === currentGroup);
         if (g) shownGroups.add(g.key);
@@ -5275,6 +5523,7 @@ function budgetVsActualHtml(ym, s) {
     // Groups with custom items / an open draft but no sheet card
     // this month still get their card + ＋ New item button.
     for (const g of allMoneyGroups()) {
+      if (!groupInMoneyTab(g.key)) continue;
       if (g.type === "transfer" || shownGroups.has(g.key)) continue;
       if (customsFor(g.key).length ||
           (state.newItemDraft?.ym === ym &&
@@ -5284,6 +5533,10 @@ function budgetVsActualHtml(ym, s) {
       }
     }
     // One clear ＋ New item entry point under the table too.
+    if (moneyCatTab().key !== "all" && !shownGroups.size)
+      html += `<div class="card empty">No items in
+        ${esc(moneyCatTab().label)} for ${esc(planLabel(ym))}` +
+        (q ? ` matching “${esc(state.moneySearch.trim())}”` : "") + `.</div>`;
     html += `<button type="button" class="btn btn-primary btn-block"
       data-new-item="daily-living" style="margin:4px 0 14px">
       ＋ New item in Money</button>`;
@@ -5292,7 +5545,8 @@ function budgetVsActualHtml(ym, s) {
   // No imported plan: full structure with separate budgets,
   // custom items and ＋ New item per group.
   for (const g of allMoneyGroups()) {
-    if (g.type === "transfer") continue;
+    if (!groupInMoneyTab(g.key)) continue;
+    if (g.type === "transfer" && moneyCatTab().key === "all") continue;
     const subs = g.subs.filter((sub) =>
       !q || sub.toLowerCase().includes(q));
     if (!subs.length && !customsFor(g.key).length &&
@@ -6114,7 +6368,7 @@ function bindTemplateControls(root, ymNow) {
       if (which !== "single" && which !== "family") return;
       const current = ensureTemplates()[which]?.[label] ?? "";
       openInlineEditor(el, current, "signed", async (raw) => {
-        const value = raw === "" ? null : Number(raw);
+        const value = raw === "" ? null : parseAmountInput(raw);
         if (value !== null && !Number.isFinite(value)) {
           toast("Please enter a valid amount"); return;
         }
@@ -6363,7 +6617,11 @@ function moneyView() {
   };
 
   const typeSections = MONEY_STRUCTURE.map(({ type }) => {
-    const list = s.entries.filter((e) => e.type === type)
+    const list = s.entries.filter((e) => e.type === type &&
+      groupInMoneyTab(e.group) &&
+      (!(state.moneySearch || "").trim() ||
+       String(e.sub || "").toLowerCase().includes(
+         state.moneySearch.trim().toLowerCase())))
       .sort((a, b) => (b.date || 0) - (a.date || 0));
     if (!list.length) return "";
     return `<div class="group-title">${MONEY_TYPES[type]}</div>` +
@@ -6449,6 +6707,10 @@ function moneyView() {
       data-toggle-add-entry aria-expanded="${state.showAddEntry}">
       ${state.showAddEntry ? "− Close" : "＋ Add entry / transfer"}</button>
     ${state.showAddEntry ? `<form id="money-form" class="card form-grid">
+      <label class="field">🔎 Type item name — select to fill category
+        <input id="money-entry-search" autocomplete="off"
+          placeholder="e.g. petrol, rent, salary…"></label>
+      <div id="money-entry-suggest"></div>
       <div class="form-row">
         <label class="field">Type
           <select id="money-type">${Object.entries(MONEY_TYPES).map(([v, l]) =>
@@ -6479,24 +6741,24 @@ function moneyView() {
       <div class="form-row">
         <label class="field">Amount${f.type === "transfer"
             ? ` sent (${esc(fromAcct?.currency || "")})` : ""}
-          <input id="money-amount" type="number" min="0" step="any"
+          <input id="money-amount" type="text" data-amount-input
                  inputmode="decimal" required placeholder="0.00"></label>
         <label class="field">Date
           <input id="money-date" type="date" value="${todayStr}"></label>
       </div>
       ${f.type === "transfer" && crossCurrency ? `<div class="form-row">
         <label class="field">Exchange rate (1 ${esc(fromAcct.currency)} = ? ${esc(toAcct.currency)})
-          <input id="money-rate" type="number" min="0" step="any"
+          <input id="money-rate" type="text" data-amount-input
                  inputmode="decimal" placeholder="e.g. 88.10"></label>
         <label class="field">Bank charges (${esc(fromAcct.currency)}, optional)
-          <input id="money-charges" type="number" min="0" step="any"
+          <input id="money-charges" type="text" data-amount-input
                  inputmode="decimal" placeholder="0.00"></label>
       </div>
       <p class="hint" style="margin:0">Received amount is calculated
         automatically and both account balances update.</p>` : ""}
       ${f.type === "transfer" && !crossCurrency ? `<label class="field">
         Bank charges (optional)
-        <input id="money-charges" type="number" min="0" step="any"
+        <input id="money-charges" type="text" data-amount-input
                inputmode="decimal" placeholder="0.00"></label>` : ""}
       <label class="field">Note (optional)
         <input id="money-note" autocomplete="off" placeholder="e.g. June rent"></label>
@@ -6506,9 +6768,10 @@ function moneyView() {
     ${typeSections ? `<div class="section-label">Entries — ${esc(planLabel(ym))}</div>
       ${typeSections}` : ""}
     <div class="section-label">Budget vs Actual — ${esc(planLabel(ym))}</div>
+    ${moneyCatTabsHtml(ym, s)}
     <label class="field money-search">🔎
       <input id="money-search" autocomplete="off" value="${esc(state.moneySearch)}"
-        placeholder="Search items — petrol, Selma, rent…"></label>
+        placeholder="Search in ${esc(moneyCatTab().label)} — petrol, Selma, rent…"></label>
     ${budgetVsActualHtml(ym, s)}`;
 }
 
@@ -6584,7 +6847,7 @@ function bindMoney() {
       const ym = el.dataset.editAdjustment;
       const cur = moneySummary(ym).adjustment.carry;
       openInlineEditor(el, cur, "signed", async (raw) => {
-        const value = raw === "" ? null : Number(raw);
+        const value = raw === "" ? null : parseAmountInput(raw);
         if (value !== null && !Number.isFinite(value)) {
           toast("Please enter a valid amount (+ saving, − overrun)");
           return;
@@ -6676,7 +6939,7 @@ function bindMoney() {
     el.onclick = () => {
       const acct = accountById(el.dataset.accountBal);
       openInlineEditor(el, accountBalance(acct), "signed", async (raw) => {
-        const value = raw === "" ? 0 : Number(raw);
+        const value = raw === "" ? 0 : parseAmountInput(raw);
         if (!Number.isFinite(value)) {
           toast("Please enter a valid balance"); return;
         }
@@ -6772,7 +7035,7 @@ function bindMoney() {
         : field === "budget"
           ? (Number(state.budgets[budgetKey(group, sub)]) || 0) : 0;
       openInlineEditor(el, current, "signed", async (raw) => {
-        const value = raw === "" ? 0 : Number(raw);
+        const value = raw === "" ? 0 : parseAmountInput(raw);
         if (!Number.isFinite(value)) { toast("Please enter a valid amount"); return; }
         await setPlanLineAmount(ym, group, sub, type, groupName, field, value);
         toast("Saved ✓");
@@ -6787,7 +7050,7 @@ function bindMoney() {
       const row = Number(rowStr);
       const current = moneySummary(ym).comp[row]?.[field] || 0;
       openInlineEditor(el, current, "signed", async (raw) => {
-        const value = raw === "" ? 0 : Number(raw);
+        const value = raw === "" ? 0 : parseAmountInput(raw);
         if (!Number.isFinite(value)) {
           toast("Please enter a valid amount"); return;
         }
@@ -6795,6 +7058,12 @@ function bindMoney() {
         toast("Saved ✓ totals & balances updated");
       });
     };
+  });
+  $$("[data-money-cat]").forEach((b) => b.onclick = () => {
+    state.moneyCatTab = b.dataset.moneyCat;
+    try { sessionStorage.setItem("fgMoneyCatTab", state.moneyCatTab); }
+    catch (e) {}
+    render();
   });
   const searchEl = $("#money-search");
   if (searchEl) searchEl.addEventListener("input", () => {
@@ -6863,10 +7132,55 @@ function bindMoney() {
       d.actual = $("#new-item-actual")?.value ?? d.actual;
       d.future = !!$("#new-item-future")?.checked;
     };
+    const nameInput = $("#new-item-name"), sugBox = $("#new-item-suggest");
+    const paintItemSuggest = () => {
+      if (!sugBox || !nameInput) return;
+      const q = nameInput.value.trim();
+      const items = q ? rankSuggestions(moneyItemCatalogue(), q,
+        (x) => x.name, () => 0, 6) : [];
+      sugBox.innerHTML = suggestHtml(items,
+        (it) => `data-item-suggest="${esc(it.name)}" data-item-group="${esc(it.group)}"`,
+        (it) => it.emoji + " " + it.name, (it) => it.groupName);
+      $$("[data-item-suggest]", sugBox).forEach((b) => b.onclick = () => {
+        nameInput.value = b.dataset.itemSuggest;
+        const sel = $("#new-item-group");
+        if (sel) sel.value = b.dataset.itemGroup;
+        d.group = b.dataset.itemGroup;
+        syncDraft(); sugBox.innerHTML = "";
+        $("#new-item-budget")?.focus();
+        $("#new-item-budget")?.select?.();
+      });
+    };
+    if (nameInput) {
+      nameInput.addEventListener("input", paintItemSuggest);
+      nameInput.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const first = sugBox?.querySelector("[data-item-suggest]");
+        if (first && nameInput.value.trim().toLowerCase() !==
+            first.dataset.itemSuggest.trim().toLowerCase()) first.click();
+        else { $("#new-item-budget")?.focus(); $("#new-item-budget")?.select?.(); }
+      });
+    }
+    // Enter in Actual = save + next item (same category).
+    $("#new-item-actual")?.addEventListener("keydown", async (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault(); syncDraft();
+      if (!String(d.name || "").trim()) { nameInput?.focus(); return; }
+      const group = d.group;
+      if (await commitNewItemDraft()) {
+        state.newItemDraft = null;
+        openNewItemDraft(ymNow, group);
+        toast("Saved ✓ next item");
+      }
+    });
     // Typing updates the draft silently (no re-render, no freeze);
     // blur / change / Enter auto-saves it as a real item.
     draftForm.addEventListener("input", syncDraft);
-    draftForm.addEventListener("focusout", () => {
+    draftForm.addEventListener("focusout", (e) => {
+      // Moving inside the form (incl. tapping a suggestion) must
+      // not auto-save a half-typed name first.
+      if (e.relatedTarget && draftForm.contains(e.relatedTarget)) return;
       syncDraft(); commitNewItemDraft();
     });
     draftForm.addEventListener("change", (e) => {
@@ -6902,7 +7216,7 @@ function bindMoney() {
       const line = findCustomLine(ym, key);
       if (!line) return;
       openInlineEditor(el, line[field] ?? 0, "signed", async (raw) => {
-        const value = raw === "" ? 0 : Number(raw);
+        const value = raw === "" ? 0 : parseAmountInput(raw);
         if (!Number.isFinite(value)) {
           toast("Please enter a valid amount"); return;
         }
@@ -6957,10 +7271,35 @@ function bindMoney() {
     state.moneyForm.direction = dirSel.value;
   };
 
+  const entrySearch = $("#money-entry-search"),
+        entrySug = $("#money-entry-suggest");
+  if (entrySearch && entrySug) {
+    entrySearch.addEventListener("input", () => {
+      const q = entrySearch.value.trim();
+      const items = q ? rankSuggestions(moneyItemCatalogue(), q,
+        (x) => x.name, () => 0, 6) : [];
+      entrySug.innerHTML = suggestHtml(items,
+        (it) => `data-entry-suggest="${esc(it.name)}" data-entry-group="${esc(it.group)}" data-entry-type="${esc(it.type)}"`,
+        (it) => it.emoji + " " + it.name, (it) => it.groupName);
+      $$("[data-entry-suggest]", entrySug).forEach((b) => b.onclick = () => {
+        state.moneyForm.type = b.dataset.entryType;
+        state.moneyForm.group = b.dataset.entryGroup;
+        state.moneyForm.sub = b.dataset.entrySuggest;
+        render();
+        setTimeout(() => { $("#money-amount")?.focus();
+          $("#money-amount")?.select?.(); }, 60);
+      });
+    });
+    entrySearch.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      entrySug.querySelector("[data-entry-suggest]")?.click();
+    });
+  }
   const form = $("#money-form");
   if (form) form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const amount = Number($("#money-amount").value);
+    const amount = parseAmountInput($("#money-amount").value);
     if (!Number.isFinite(amount) || amount <= 0) {
       toast("Please enter the amount"); return;
     }
@@ -6973,9 +7312,9 @@ function bindMoney() {
         sub: state.moneyForm.sub, direction: state.moneyForm.direction,
         fromAccount: state.moneyForm.fromAccount,
         toAccount: state.moneyForm.toAccount,
-        rate: $("#money-rate") ? Number($("#money-rate").value) : null,
+        rate: $("#money-rate") ? parseAmountInput($("#money-rate").value) : null,
         charges: $("#money-charges")
-          ? Number($("#money-charges").value) : null,
+          ? parseAmountInput($("#money-charges").value) : null,
         amount, date, note: $("#money-note").value });
       if (!saved) {
         toast(state.moneyForm.type === "transfer"
@@ -7144,6 +7483,10 @@ function bindGlobalTaps() {
       state.tab = "list";
       render();
     }
+  });
+  document.addEventListener("focusin", (e) => {
+    if (e.target.matches?.("[data-amount-input]"))
+      setTimeout(() => e.target.select?.(), 0);
   });
   document.addEventListener("change", (e) => {
     if (e.target.id === "food-month-select") {
