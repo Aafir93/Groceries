@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v20";
+const APP_VERSION = "v21";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -516,9 +516,28 @@ function ensureMoneySubscription() {
     if (tpl && tpl.templates)
       state.moneyTemplates = normalizeTemplates(tpl.templates);
     const acct = docs.find((d) => d.id === "__accounts__");
-    if (acct && Array.isArray(acct.accounts)) {
+    if (acct && hasAccountAnchors(acct.accounts)) {
       state.accounts = acct.accounts;
       if (Number(acct.slBaseRate) > 0) state.slBaseRate = Number(acct.slBaseRate);
+      backupAccounts();
+    } else if (hasAccountAnchors(state.accounts)) {
+      // Server doc arrived empty/null (an old app version on
+      // another phone can still stamp accounts:null): keep the
+      // real anchors in memory and self-heal the doc merge-only.
+      void maybeHealAccounts();
+    } else if ((acct || !snap.metadata?.fromCache) &&
+               Object.keys(state.monthPlans).length) {
+      // Reload after a wipe: restore anchors from this phone's
+      // backup (same device that imported/set them) and heal.
+      const bak = readAccountsBackup();
+      if (bak) {
+        state.accounts = bak.accounts;
+        if (Number(bak.slBaseRate) > 0)
+          state.slBaseRate = Number(bak.slBaseRate);
+        if (!state.splitwiseRolloverMonth && bak.splitwiseRolloverMonth)
+          state.splitwiseRolloverMonth = bak.splitwiseRolloverMonth;
+        void maybeHealAccounts();
+      }
     }
     if (acct && acct.splitwiseRolloverMonth)
       state.splitwiseRolloverMonth = acct.splitwiseRolloverMonth;
@@ -643,7 +662,18 @@ async function createDoc(collection, data) {
   const ref = await fb.fsMod.addDoc(colRef(collection), data);
   return { id: ref.id, ...data };
 }
+const RESERVED_DOC_IDS = new Set(["__accounts__", "__templates__",
+  "__budgets__", "__seed_version__"]);
+function isReservedDocId(collection, id) {
+  return RESERVED_DOC_IDS.has(id) ||
+    (collection === "money" && String(id).startsWith(PLAN_DOC_PREFIX));
+}
 async function updateDocById(collection, id, patch) {
+  // Reserved system docs (accounts/templates/budgets/plans) have
+  // their own guarded writers — generic entry edit/delete must
+  // NEVER touch them (a stray id here could wipe bank balances).
+  if (isReservedDocId(collection, id))
+    throw new Error("Reserved document: " + id);
   patch = { ...patch, updatedAt: Date.now(),
             updatedBy: state.user ? state.user.username : "" };
   if (DEMO_MODE) {
@@ -655,6 +685,8 @@ async function updateDocById(collection, id, patch) {
   await fb.fsMod.updateDoc(docRef(collection, id), patch);
 }
 async function deleteDocById(collection, id) {
+  if (isReservedDocId(collection, id))
+    throw new Error("Reserved document: " + id);
   if (DEMO_MODE) {
     state[collection] = state[collection].filter((d) => d.id !== id);
     demoStore.save(); render();
@@ -4293,13 +4325,17 @@ async function saveBudgets() {
 // One plan doc per month in the money collection
 // (__plan_YYYY-MM), imported from the user's private budget file
 // or created as a forecast month. Amounts are NEVER in app code.
+const isPlanMonthKey = (ym) =>
+  /^(\d{4}-\d{2}|previous-[12])$/.test(String(ym || ""));
 async function saveMonthPlan(ym) {
+  if (!isPlanMonthKey(ym)) throw new Error("Bad plan month: " + ym);
   if (DEMO_MODE) { demoStore.save(); render(); return; }
   await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + ym),
     { plan: state.monthPlans[ym] });
   render();
 }
 async function deleteMonthPlan(ym) {
+  if (!isPlanMonthKey(ym)) throw new Error("Bad plan month: " + ym);
   delete state.monthPlans[ym];
   if (DEMO_MODE) { demoStore.save(); render(); return; }
   await fb.fsMod.deleteDoc(docRef("money", PLAN_DOC_PREFIX + ym));
@@ -4402,7 +4438,7 @@ async function importBudgetData(data) {
     throw new Error("Not a budget import file");
   let count = 0;
   for (const m of data.months) {
-    if (!m.month || !Array.isArray(m.lines)) continue;
+    if (!isPlanMonthKey(m.month) || !Array.isArray(m.lines)) continue;
     const plan = { ...m, overallBudget:
       Number(m.overallBudget ?? m.sheetBudgetExpenses) || 0,
       importedAt: Date.now() };
@@ -4435,15 +4471,27 @@ async function importBudgetData(data) {
         { plan });
   }
   if (Array.isArray(data.parameters?.accounts)) {
-    state.accounts = data.parameters.accounts;
-    state.accountsLoaded = true;
-    if (Number(data.parameters.slRate) > 0)
-      state.slBaseRate = Number(data.parameters.slRate);
-    if (!DEMO_MODE) {
-      try { await fb.fsMod.setDoc(docRef("money", "__accounts__"),
-        { accounts: state.accounts, slBaseRate: state.slBaseRate,
-          splitwiseRolloverMonth: state.splitwiseRolloverMonth }); }
-      catch (e) {}
+    if (!hasAccountAnchors(data.parameters.accounts)) {
+      // An import file with empty/null balances must never
+      // overwrite real anchors already saved.
+      toast("Import file had no bank balances — accounts unchanged");
+    } else {
+      state.accounts = data.parameters.accounts;
+      state.accountsLoaded = true;
+      if (Number(data.parameters.slRate) > 0)
+        state.slBaseRate = Number(data.parameters.slRate);
+      backupAccounts();
+      if (!DEMO_MODE) {
+        // Merge-only, and omit a null marker so an existing
+        // rollover marker is never cleared by an import.
+        const payload = { accounts: state.accounts,
+          slBaseRate: state.slBaseRate };
+        if (state.splitwiseRolloverMonth)
+          payload.splitwiseRolloverMonth =
+            state.splitwiseRolloverMonth;
+        await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+          payload, { merge: true });
+      }
     }
   }
   if (data.parameters?.templates) {
@@ -4452,7 +4500,7 @@ async function importBudgetData(data) {
       state.moneyTemplates = tpl;
       if (!DEMO_MODE) {
         try { await fb.fsMod.setDoc(docRef("money", "__templates__"),
-          { templates: tpl }); } catch (e) {}
+          { templates: tpl }, { merge: true }); } catch (e) {}
       }
     }
   }
@@ -4693,8 +4741,63 @@ const DEFAULT_ACCOUNTS = [
 // Al Rajhi+Barq+Others+STC) + On Hand (BQ6) + SL Bank SAR value
 // (BQ7 = -BQ140, LKR/base rate). Splitwise (BQ4) is a loan
 // balance, NOT in-hand cash — it feeds Loan row 31 instead.
+// Real anchors present? An accounts doc that exists but carries
+// accounts:null/[] (wiped by an old app version) is NOT ready:
+// totals/variance must show —, never a false 0 / −tally.
+function hasAccountAnchors(list) {
+  return Array.isArray(list) && list.some((a) => a &&
+    a.anchorBalance != null &&
+    Number.isFinite(Number(a.anchorBalance)));
+}
+function accountsReady() {
+  return state.accountsLoaded && hasAccountAnchors(state.accounts);
+}
+// This-phone backup of the anchors (owner device only, keyed by
+// workspace) so a server-side wipe can self-heal on next load
+// instead of showing "Set balance" until a manual re-import.
+function accountsBackupKey() {
+  return "fgAccountsBackup:" + (state.familyId || "");
+}
+function backupAccounts() {
+  if (DEMO_MODE || !state.familyId ||
+      !hasAccountAnchors(state.accounts)) return;
+  try {
+    localStorage.setItem(accountsBackupKey(), JSON.stringify({
+      accounts: state.accounts, slBaseRate: state.slBaseRate,
+      splitwiseRolloverMonth: state.splitwiseRolloverMonth,
+      savedAt: Date.now() }));
+  } catch (e) { /* storage full/blocked: backup is best-effort */ }
+}
+function readAccountsBackup() {
+  if (DEMO_MODE || !state.familyId) return null;
+  try {
+    const bak = JSON.parse(
+      localStorage.getItem(accountsBackupKey()) || "null");
+    return bak && hasAccountAnchors(bak.accounts) ? bak : null;
+  } catch (e) { return null; }
+}
+let accountsHealKey = null;
+async function maybeHealAccounts() {
+  if (DEMO_MODE || !isOwner() ||
+      !hasAccountAnchors(state.accounts)) return;
+  const key = state.familyId + ":" +
+    JSON.stringify(state.accounts).length + ":" +
+    state.accounts.reduce((t, a) =>
+      t + (Number(a.anchorBalance) || 0), 0);
+  if (accountsHealKey === key) return; // once per session/anchors
+  accountsHealKey = key;
+  try {
+    const payload = { accounts: state.accounts,
+      slBaseRate: state.slBaseRate };
+    if (state.splitwiseRolloverMonth)
+      payload.splitwiseRolloverMonth = state.splitwiseRolloverMonth;
+    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+      payload, { merge: true });
+    console.warn("accounts doc was empty — healed from backup");
+  } catch (e) { console.warn("accounts heal", e); }
+}
 function inHandTotal() {
-  if (!state.accountsLoaded) return null;
+  if (!accountsReady()) return null;
   const base = Number(state.slBaseRate) || 80;
   let total = 0;
   for (const a of accountList()) {
@@ -4710,7 +4813,7 @@ function inHandTotal() {
 // left the accounts without a recorded expense; positive =
 // money arrived without a recorded income.
 function tallyVariance() {
-  if (!state.accountsLoaded) return null;
+  if (!accountsReady()) return null;
   const all = computeAllMonths();
   const cur = currentMonthKey();
   let ends = 0;
@@ -4745,34 +4848,53 @@ function accountBalance(acct) {
 }
 async function saveAccounts() {
   if (DEMO_MODE) { demoStore.save(); render(); return; }
-  // NEVER write __accounts__ before it has loaded: an early cache
-  // snapshot (plans, no accounts doc yet) used to trigger the
-  // Splitwise marker stamp, which overwrote the real balances
-  // with accounts:null — card showed "Set balance" everywhere and
-  // Variance = -End Balance tally. Wait for confirmation instead.
-  if (!state.accountsLoaded || !Array.isArray(state.accounts)) return;
+  // NEVER write empty/null accounts, and always merge: an early
+  // cache snapshot (plans, no accounts doc yet) used to trigger
+  // the Splitwise marker stamp, which overwrote the real
+  // balances with accounts:null — card showed "Set balance"
+  // everywhere and Variance = -End Balance tally.
+  if (!hasAccountAnchors(state.accounts)) return;
+  backupAccounts();
   try {
+    const payload = { accounts: state.accounts,
+      slBaseRate: state.slBaseRate };
+    if (state.splitwiseRolloverMonth)
+      payload.splitwiseRolloverMonth = state.splitwiseRolloverMonth;
     await fb.fsMod.setDoc(docRef("money", "__accounts__"),
-      { accounts: state.accounts, slBaseRate: state.slBaseRate,
-        splitwiseRolloverMonth: state.splitwiseRolloverMonth });
+      payload, { merge: true });
   } catch (err) {
     console.error(err);
     toast("Accounts kept on this phone — check Firestore rules.");
   }
   render();
 }
+// Marker-only writer: merge {splitwiseRolloverMonth} and NOTHING
+// else, so stamping the rollover can never touch the balances,
+// even before the accounts doc has loaded.
+async function saveAccountsMeta() {
+  if (DEMO_MODE) { demoStore.save(); return; }
+  if (!state.splitwiseRolloverMonth) return;
+  try {
+    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+      { splitwiseRolloverMonth: state.splitwiseRolloverMonth },
+      { merge: true });
+  } catch (err) { console.warn("accounts marker", err); }
+}
 async function setAccountBalance(id, value) {
-  const list = accountList().map((a) => a.id === id
-    ? { id: a.id, name: a.name, currency: a.currency, emoji: a.emoji,
-        anchorBalance: Math.round((Number(value) || 0) * 100) / 100,
-        anchorDate: Date.now() }
-    : { id: a.id, name: a.name, currency: a.currency, emoji: a.emoji,
-        anchorBalance: a.anchorBalance, anchorDate: a.anchorDate,
-        ...(a.hasAnchor ? {} : { anchorBalance: undefined }) });
-  state.accounts = list.map((a) => {
-    const { anchorBalance, ...rest } = a;
-    return anchorBalance === undefined ? rest : a;
-  });
+  // Preserve every saved entry exactly; only the tapped account
+  // is re-anchored. Defaults without anchors are not persisted,
+  // so one manual set can never blank the other balances.
+  const saved = Array.isArray(state.accounts) ? state.accounts : [];
+  const meta = DEFAULT_ACCOUNTS.find((a) => a.id === id) || {};
+  const prev = saved.find((a) => a.id === id) || {};
+  const edited = { ...meta, ...prev, id,
+    name: prev.name || meta.name || id,
+    currency: prev.currency || meta.currency || "SAR",
+    emoji: prev.emoji || meta.emoji || "🏦",
+    anchorBalance: Math.round((Number(value) || 0) * 100) / 100,
+    anchorDate: Date.now() };
+  state.accounts = [...saved.filter((a) => a.id !== id), edited];
+  state.accountsLoaded = true;
   await saveAccounts();
   toast(id === "splitwise"
     ? "Splitwise saved ✓ Loan updated this month + next month budget"
@@ -4798,7 +4920,7 @@ async function maybeSplitwiseRollover() {
   const marker = state.splitwiseRolloverMonth;
   if (!marker) {
     state.splitwiseRolloverMonth = cur;
-    if (DEMO_MODE) demoStore.save(); else saveAccounts();
+    if (DEMO_MODE) demoStore.save(); else saveAccountsMeta();
     return;
   }
   if (marker >= cur) return;
@@ -4822,7 +4944,7 @@ async function maybeSplitwiseRollover() {
       m = shiftMonth(m, 1);
     }
     state.splitwiseRolloverMonth = cur;
-    if (DEMO_MODE) demoStore.save(); else await saveAccounts();
+    if (DEMO_MODE) demoStore.save(); else await saveAccountsMeta();
     if (cleared.length)
       toast(`🧾 Splitwise moved to ${planLabel(cur)} — ` +
             `${cleared.map(planLabel).join(", ")} cleared to 0`);
@@ -4839,6 +4961,31 @@ function accountsHtml() {
     <div class="budget-head"><span>🏦 Bank accounts</span></div>
     <div class="account-row"><span class="account-name">Loading balances…</span>
       <span class="account-bal">—</span></div>
+    <div class="account-row account-total inhand-total">
+      <span class="account-name">💵 Total in hand (all accounts)</span>
+      <span class="account-bal">—</span></div>
+    <div class="account-row tally-row">
+      <span class="account-name">⚖️ Variance (in hand − End Balance tally)</span>
+      <span class="account-bal">—</span></div>
+  </div>`;
+  }
+  if (!accountsReady()) {
+    // Doc confirmed but balances missing/empty (wiped, or never
+    // imported): rows stay tappable to set a balance, but totals
+    // and Variance are —, never 0.00 / −tally.
+    const accts0 = accountList();
+    const row0 = (a) => `<div class="account-row">
+      <span class="account-name">${a.emoji || "🏦"} ${esc(a.name)}
+        <small class="money-area">${esc(a.currency)}</small></span>
+      <span class="account-bal" data-account-bal="${esc(a.id)}"
+        title="Tap to set balance">Set balance</span></div>`;
+    return `<div class="card accounts-card">
+    <div class="budget-head"><span>🏦 Bank accounts</span></div>
+    <p class="hint" style="margin:4px 0 8px">⚠️ Balances are
+      missing — re-import your budget file (Money → ⚙️ More →
+      Import) or tap an account to set its balance. Variance
+      shows once balances are back.</p>
+    ${accts0.map(row0).join("")}
     <div class="account-row account-total inhand-total">
       <span class="account-name">💵 Total in hand (all accounts)</span>
       <span class="account-bal">—</span></div>
@@ -4992,7 +5139,8 @@ async function saveTemplateCell(which, label, value) {
     // Doc may not exist yet (first save): create it with the
     // current independent columns.
     try {
-      await fb.fsMod.setDoc(ref, { templates: tpl });
+      await fb.fsMod.setDoc(ref, { templates: tpl },
+        { merge: true });
     } catch (e2) {
       console.error(e2); toast("Could not save template.");
     }
@@ -5019,7 +5167,7 @@ async function importTemplatesOnly(data) {
   state.moneyTemplates = tpl;
   if (DEMO_MODE) demoStore.save();
   else await fb.fsMod.setDoc(docRef("money", "__templates__"),
-    { templates: tpl });
+    { templates: tpl }, { merge: true });
   render();
   renderTemplatePopup();
   return tpl;

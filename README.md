@@ -562,3 +562,23 @@ Money remains owner-only.
 - Editors see past months too: the owner mirrors every month's
   pool in foodPool.months (one nested map key, so the existing
   Firestore rules size check still passes — no rules change).
+
+## v21 — Bank accounts wipe hardening
+- Every write to `money/__accounts__` is now merge-only, and no
+  writer can save empty/null balances: `saveAccounts` refuses
+  without real anchors, the Splitwise rollover stamps ONLY
+  `{splitwiseRolloverMonth}` (merge), import validates anchors
+  before writing and never clears the rollover marker, and
+  setting one balance preserves every other saved account.
+- Generic entry edit/delete refuse reserved docs
+  (`__accounts__`, `__templates__`, `__budgets__`, plan docs);
+  plan save/delete/import validate the month key, so no writer
+  can collide with or delete the accounts doc. Templates and
+  budgets writes are merge-only too.
+- If the server accounts doc arrives empty/null (e.g. an old
+  app version on another phone stamped `accounts:null`), real
+  anchors are kept in memory and the doc self-heals merge-only;
+  anchors are also backed up on the owner's phone (per
+  workspace) and restored + healed after a reload. Total in
+  hand / Variance show "—" unless balances are loaded with
+  real anchors — never 0.00 / −tally placeholders.
