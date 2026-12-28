@@ -99,10 +99,15 @@ const state = {
   newProductName: "",
   familyDocLoaded: false,  // categories/budget snapshot has arrived
   productsLoaded: false,   // products snapshot has arrived
-  seedVersion: 0           // catalogue seed version already merged
+  seedVersion: 0,          // catalogue seed version already merged
+  sync: {},                // collection -> {at, fromCache, pending}
+  lastSyncAt: 0,
+  showForecastList: false  // End Balance: strip vs full list
 };
 let inlineEditing = false; // an in-place editor is open; hold re-renders
 let renderPending = false;
+let forecastScrollLeft = 0; // preserved across live re-renders
+let moneyUnsub = null;      // owner-only Money listener (dynamic)
 
 // ---------- small helpers ----------
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -269,9 +274,18 @@ function subscribeAll() {
     render();
     return;
   }
+  stopSubscriptions(); // never stack duplicate listeners
   const { onSnapshot, query, orderBy } = fb.fsMod;
+  const stampSync = (name, snap) => {
+    state.sync[name] = { at: Date.now(),
+      fromCache: !!snap.metadata?.fromCache,
+      pending: !!snap.metadata?.hasPendingWrites };
+    if (!snap.metadata?.fromCache) state.lastSyncAt = Date.now();
+  };
   const watch = (name, key, sortFn) => {
-    unsubscribers.push(onSnapshot(colRef(name), (snap) => {
+    unsubscribers.push(onSnapshot(colRef(name),
+      { includeMetadataChanges: true }, (snap) => {
+      stampSync(name, snap);
       state[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       if (sortFn) state[key].sort(sortFn);
       segregateGroceries();
@@ -284,7 +298,9 @@ function subscribeAll() {
   // Monthly budget lives on the family document (shared by everyone).
   // If a budget could not be saved to Firestore yet (old rules), a
   // pending copy on this phone wins until it syncs.
-  unsubscribers.push(onSnapshot(familyDocRef(), (snap) => {
+  unsubscribers.push(onSnapshot(familyDocRef(),
+    { includeMetadataChanges: true }, (snap) => {
+    stampSync("family", snap);
     const data = snap.exists() ? snap.data() : {};
     state.ownerUid = data.ownerUid || null;
     state.members = Array.isArray(data.members) ? data.members : [];
@@ -318,6 +334,7 @@ function subscribeAll() {
       state.budget = local !== null ? (Number(local) || null) : null;
     }
     state.familyDocLoaded = true;
+    ensureMoneySubscription();
     segregateGroceries();
     maybeMergeSeed();
     render();
@@ -325,7 +342,9 @@ function subscribeAll() {
   // Products carry a hidden seed-version marker doc (not a real
   // product) so catalogue auto-merge runs once per seed version
   // for the whole family without needing a family-doc field.
-  unsubscribers.push(onSnapshot(colRef("products"), (snap) => {
+  unsubscribers.push(onSnapshot(colRef("products"),
+    { includeMetadataChanges: true }, (snap) => {
+    stampSync("products", snap);
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const marker = docs.find((d) => d.id === SEED_MARKER_ID);
     state.seedVersion = marker ? (Number(marker.seedVersion) || 0) : 0;
@@ -342,9 +361,29 @@ function subscribeAll() {
   watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
   watch("dineout", "dineout", (a, b) => (b.date || 0) - (a.date || 0));
-  // Money is OWNER-ONLY (Firestore rules enforce it too): invited
-  // editors never subscribe, so they never receive financial data.
-  if (isOwner()) unsubscribers.push(onSnapshot(colRef("money"), (snap) => {
+  ensureMoneySubscription();
+  void query; void orderBy;
+}
+// Money is OWNER-ONLY (Firestore rules enforce it too): invited
+// editors never subscribe, so they never receive financial data.
+// Started/stopped dynamically when the family-doc snapshot sets
+// the role (previously checked once at subscribe time, before the
+// role was known, so Money could silently never load / editors
+// could keep a stale listener after a workspace switch).
+function ensureMoneySubscription() {
+  if (DEMO_MODE || !fb) return;
+  if (!isOwner()) {
+    if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
+    return;
+  }
+  if (moneyUnsub) return;
+  const { onSnapshot } = fb.fsMod;
+  moneyUnsub = onSnapshot(colRef("money"),
+    { includeMetadataChanges: true }, (snap) => {
+    state.sync.money = { at: Date.now(),
+      fromCache: !!snap.metadata?.fromCache,
+      pending: !!snap.metadata?.hasPendingWrites };
+    if (!snap.metadata?.fromCache) state.lastSyncAt = Date.now();
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID);
     if (marker && marker.budgets && typeof marker.budgets === "object")
@@ -368,18 +407,36 @@ function subscribeAll() {
     render();
   }, (err) => {
     console.error("money", err);
+    moneyUnsub = null;
     toast("Could not load Money — publish the updated Firestore rules.");
-  }));
-  void query; void orderBy;
+  });
 }
 
 function stopSubscriptions() {
   unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   unsubscribers = [];
+  if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
+}
+// Live-sharing indicator: workspace + role + last server snapshot.
+function liveBadgeHtml() {
+  if (DEMO_MODE) return `<div class="live-badge">🧪 Demo mode — this phone only</div>`;
+  const t = state.lastSyncAt
+    ? new Date(state.lastSyncAt).toLocaleTimeString(undefined,
+        { hour: "numeric", minute: "2-digit", second: "2-digit" })
+    : "";
+  const pending = Object.values(state.sync).some((x) => x.pending);
+  const who = state.members.length > 1
+    ? `Shared with ${state.members.length - 1} other person(s) · ` : "";
+  return `<div class="live-badge" role="status">
+    <span class="live-dot ${navigator.onLine ? "" : "off"}"></span>
+    ${pending ? "Syncing…" : "Live"} · ${who}${isOwner() ? "👑 Owner" : "✏️ Editor"}${
+    t ? ` · updated ${esc(t)}` : ""}</div>`;
 }
 
 // Generic create/update/remove that works in both modes.
 async function createDoc(collection, data) {
+  data = { ...data, updatedAt: Date.now(),
+           updatedBy: state.user ? state.user.username : "" };
   if (DEMO_MODE) {
     const doc = { id: uid(), ...data };
     state[collection].push(doc);
@@ -390,6 +447,8 @@ async function createDoc(collection, data) {
   return { id: ref.id, ...data };
 }
 async function updateDocById(collection, id, patch) {
+  patch = { ...patch, updatedAt: Date.now(),
+            updatedBy: state.user ? state.user.username : "" };
   if (DEMO_MODE) {
     const doc = state[collection].find((d) => d.id === id);
     if (doc) Object.assign(doc, patch);
@@ -1311,7 +1370,10 @@ function openInlineEditor(el, currentValue, type, onSave) {
   const okBtn = el.querySelector(".inline-ok");
   const cancelBtn = el.querySelector(".inline-cancel");
   let finished = false;
+  // Safety: a stuck editor must never block live updates forever.
+  const stuckTimer = setTimeout(() => finish(false), 60000);
   const finish = async (save) => {
+    clearTimeout(stuckTimer);
     if (finished) return;
     finished = true;
     inlineEditing = false;
@@ -1587,12 +1649,7 @@ function ensurePlanDeltas(plan) {
   const byRow = {};
   for (const l of plan.lines) if (l.row) byRow[l.row] = l;
   for (const l of plan.lines) {
-    if (l.row === 148) { // Budget Adjustment = row146 + delta
-      l.deltaB = Math.round(((Number(l.budget) || 0) -
-        (Number(byRow[146]?.budget) || 0)) * 1e6) / 1e6;
-      l.deltaA = 0;
-      continue;
-    }
+    if (l.row === 148) { l.deltaB = 0; l.deltaA = 0; continue; }
     if (!l.isSubtotal || !SHEET_EQ[l.row]) continue;
     const comp = {};
     for (const r of SHEET_EQ[l.row])
@@ -1605,9 +1662,25 @@ function ensurePlanDeltas(plan) {
   }
   plan.deltasReady = true;
 }
+// Sheet row 145 Emergency Balance:
+// IFS(146<=0, 144, 146>144, 0, 146>=0, 144-146)
+function emergencyBalance(comp) {
+  const alloc = comp[144]?.budget || 0;
+  const saving = comp[146]?.budget || 0;
+  if (saving <= 0) return alloc;
+  if (saving > alloc) return 0;
+  return alloc - saving;
+}
+// Splitwise balance (sheet Actual BQ4 = Long + Short + Qatar*1.03;
+// Sri Lanka component is blank/excluded in the sheet formula).
+// Stored as the "splitwise" bank account; negative = he owes.
+function splitwiseBalance() {
+  const a = accountList().find((x) => x.id === "splitwise");
+  return a && a.hasAnchor ? accountBalance(a) : null;
+}
 // Compute one month's sheet rows. prevEnd = {budget, actual} of the
 // previous month (for the Starting chain) or null.
-function computePlanRows(ym, prevEnd) {
+function computePlanRows(ym, prevEnd, ctx = {}) {
   const plan = state.monthPlans[ym] || null;
   const lines = plan && Array.isArray(plan.lines) ? plan.lines : [];
   const comp = {};   // row -> {budget, actual}
@@ -1681,6 +1754,9 @@ function computePlanRows(ym, prevEnd) {
       }
       continue;
     }
+    // Splitwise is driven by the bank-account balance (sheet
+    // equation), not manual entries — never double-count it.
+    if (e.type === "loan" && /splitwise/i.test(e.sub || "")) continue;
     const signed = e.type === "loan"
       ? (e.direction === "borrowed" ? amt : -amt) : amt;
     let r = SUB_ROW[e.sub];
@@ -1711,9 +1787,18 @@ function computePlanRows(ym, prevEnd) {
   for (const r of order) {
     const line = lineByRow[r];
     const grp = SUBTOTAL_GROUP[r];
-    if (r === 148) { // Budget Adjustment: budget = row146 (+delta)
+    if (r === 148) {
+      // Budget Adjustment TOTAL (sheet row 148) is DERIVED, never
+      // typed: =SUM(145:147) in the current month, otherwise
+      // =SUM(145:147)-145 = row146+row147. Row 146 is the plug
+      // that makes Budget End = Actual End in completed months;
+      // for past months we derive that plug live (below, once
+      // Actual End is known) so it stays linked to the budget.
       comp[148] = { budget: (comp[146]?.budget || 0) +
-                      (Number(line?.deltaB) || 0), actual: 0 };
+                      (comp[147]?.budget || 0) +
+                      (ym === currentMonthKey()
+                        ? emergencyBalance(comp) : 0),
+                    actual: 0 };
       continue;
     }
     if (r === 152 || r === 153) {
@@ -1762,6 +1847,30 @@ function computePlanRows(ym, prevEnd) {
   comp[6] = { budget: 0,
               actual: !isFutureMonth(ym) ? comp[5].budget : 0 };
   comp[7] = { budget: 0, actual: comp[5].actual - comp[6].actual };
+  // Completed months: Budget Adjustment (148) is the live plug
+  // row146 that forces Budget End = Actual End (sheet behaviour:
+  // 49/63 months have equal ends). Derived here so editing any
+  // budget/actual item keeps it linked — it is not an amount the
+  // user types, and it is hidden from the main table.
+  const isPast = /^\d{4}-\d{2}$/.test(ym)
+    ? ym < currentMonthKey() : true; // previous-1/2 are completed
+  if (isPast && plan?.importedAt) {
+    const expNoAdj = (comp[95]?.budget || 0) + (comp[124]?.budget || 0) +
+      (comp[97]?.budget || 0) + (comp[131]?.budget || 0) +
+      (comp[141]?.budget || 0);
+    comp[148] = { budget: starting.budget + comp[3].budget - expNoAdj -
+                    comp[5].actual, actual: 0 };
+    comp[146] = { budget: comp[148].budget, actual: comp[146]?.actual || 0 };
+    comp[4].budget = expNoAdj + comp[148].budget;
+    comp[5].budget = comp[5].actual;
+    comp[6].actual = comp[5].budget;
+    comp[7].actual = comp[5].actual - comp[6].actual;
+  }
+  comp[145] = { budget: emergencyBalance(comp),
+                actual: comp[145]?.actual || 0 };
+  comp[149] = { budget: (ym === currentMonthKey()
+                  ? comp[145].budget : 0) - comp[7].actual,
+                actual: 0 };
   return { plan, lines, comp, lineByRow, entries, food, autoFoodCounted };
 }
 // All months computed in order so the Starting chain is live:
@@ -1770,9 +1879,47 @@ function computeAllMonths() {
   const months = availableMoneyMonths();
   const out = {};
   let prevEnd = null;
+  // Splitwise sheet equations (row 31):
+  //  Actual current month = -SplitwiseBalance (BQ4)
+  //  Budget month m = Actual row31(m) - SUM(Budget row31 before m)
+  //  => next month Budget = -current Actual (settles to zero).
+  const swBal = splitwiseBalance();
+  const cur = currentMonthKey(), next = shiftMonth(cur, 1);
+  let priorBudgetCum31 = 0, curActual31 = null;
   for (const ym of months) {
-    out[ym] = computePlanRows(ym, prevEnd);
-    prevEnd = out[ym].comp[5];
+    const c = computePlanRows(ym, prevEnd);
+    if (swBal != null && (ym === cur || ym === next)) {
+      c.comp[31] = c.comp[31] || { budget: 0, actual: 0 };
+      if (ym === cur) {
+        c.comp[31].actual = -swBal;
+        c.comp[31].budget = c.comp[31].actual - priorBudgetCum31;
+        curActual31 = c.comp[31].actual;
+      } else {
+        // Next month: Actual gated 0 in sheet; Budget settles the
+        // cumulative Budget row31 back to the Actual amount.
+        c.comp[31].budget = (curActual31 ?? c.comp[31].actual) -
+          (priorBudgetCum31 + (out[cur]?.comp[31]?.budget || 0));
+      }
+      // Re-derive loan total / income / end with the forced row31.
+      const loanRows = SHEET_EQ[49];
+      const delta = c.comp[49] || { budget: 0, actual: 0 };
+      c.comp[49] = {
+        budget: loanRows.reduce((t, r) => t + (c.comp[r]?.budget || 0), 0) +
+          (c.lineByRow[49]?.deltaB || 0),
+        actual: loanRows.reduce((t, r) => t + (c.comp[r]?.actual || 0), 0) +
+          (c.lineByRow[49]?.deltaA || 0) };
+      void delta;
+      c.comp[3] = { budget: (c.comp[20]?.budget || 0) + c.comp[49].budget,
+                    actual: (c.comp[20]?.actual || 0) + c.comp[49].actual };
+      c.comp[5] = { budget: c.comp[2].budget + c.comp[3].budget - c.comp[4].budget,
+                    actual: c.comp[2].actual + c.comp[3].actual - c.comp[4].actual };
+      c.comp[6] = { budget: 0,
+        actual: !isFutureMonth(ym) ? c.comp[5].budget : 0 };
+      c.comp[7] = { budget: 0, actual: c.comp[5].actual - c.comp[6].actual };
+    }
+    priorBudgetCum31 += c.comp[31]?.budget || 0;
+    out[ym] = c;
+    prevEnd = c.comp[5];
   }
   return out;
 }
@@ -2017,6 +2164,8 @@ function render() {
 
   const view = $("#view");
   const shareHtml = sharePanelHtml();
+  const liveHtml = state.section === "groceries" &&
+      state.tab !== "add" ? liveBadgeHtml() : "";
   if (state.section === "dineout") {
     view.innerHTML = dineoutView(); bindDineout();
   }
@@ -2028,6 +2177,7 @@ function render() {
   else if (state.tab === "shop") view.innerHTML = shopView(), bindShop();
   else if (state.tab === "products") view.innerHTML = productsView(), bindProducts();
   else if (state.tab === "history") view.innerHTML = historyView(), bindHistory();
+  if (liveHtml) view.innerHTML = liveHtml + view.innerHTML;
   if (shareHtml) {
     view.innerHTML = shareHtml + view.innerHTML;
     bindSharePanel();
@@ -2194,8 +2344,22 @@ function newProductFormHtml() {
     </form>`;
 }
 
+function sectionHeroHtml(kind) {
+  const open = state.items.filter((i) => !i.checked).length;
+  const f = foodBreakdown(currentMonthKey());
+  const title = kind === "dineout" ? "🍽️ Dine Out" : "🛒 Groceries";
+  const main = kind === "dineout" ? money(f.dineout) : `${open} item${open === 1 ? "" : "s"} to buy`;
+  const sub = kind === "dineout"
+    ? "spent eating out this month"
+    : `${money(f.groceries)} groceries bought this month`;
+  return `<div class="card hero-card section-hero">
+    <div class="hero-label">${title}</div>
+    <div class="hero-amount">${main}</div>
+    <div class="hero-sub"><span>${sub}</span></div>
+  </div>${liveBadgeHtml()}`;
+}
 function addView() {
-  return `
+  return sectionHeroHtml("groceries") + `
     <h2>Add to list</h2>
     <div class="card form-grid">
       <label class="field">Search products
@@ -3187,7 +3351,7 @@ function dineoutView() {
     </form>` : ""}`;
   };
 
-  return `<h2>🍽️ Dine Out</h2>
+  return sectionHeroHtml("dineout") + `
     <form id="dineout-form" class="card form-grid">
       <div class="section-label" style="margin:0">Record eating out</div>
       <label class="field">What / where
@@ -3500,6 +3664,10 @@ function budgetVsActualHtml(ym, s) {
     ${rowHtml("Total Income (incl. signed Loan)", 3, { cls: "bva-strong" })}
     ${rowHtml("Total Expenses", 4, { cls: "bva-strong" })}
     ${rowHtml("End Balance", 5, { cls: "bva-strong bva-end" })}
+    ${Math.abs(comp[148]?.budget || 0) > 0.005 ? `<div class="bva-row">
+      <span class="bva-name">Budget Adjustment (auto, sheet equation)</span>
+      <span class="bva-cell">${money(comp[148].budget)}</span>
+      <span class="bva-cell"></span><span class="bva-cell"></span></div>` : ""}
     <div class="bva-row"><span class="bva-name">Variance (Actual End − Projected End)</span>
       <span class="bva-cell"></span>
       <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${money(s.variance)}</span>
@@ -3516,6 +3684,10 @@ function budgetVsActualHtml(ym, s) {
     };
     for (const l of plan.lines) {
       if (l.isHeader || l.group === "sheet-header") continue;
+      // Budget Adjustment / emergency / required-amount rows are
+      // derived sheet plugs, not items — hidden from the main
+      // table (equation still applied; see summary line below).
+      if (l.row >= 143) continue;
       if (q && !String(l.sub).toLowerCase().includes(q) &&
           !String(l.groupName || "").toLowerCase().includes(q)) continue;
       const gName = l.groupName || l.group;
@@ -3619,8 +3791,38 @@ const DEFAULT_ACCOUNTS = [
   { id: "barq", name: "Barq", currency: "SAR", emoji: "📱" },
   { id: "stc-bank", name: "STC Bank", currency: "SAR", emoji: "📱" },
   { id: "on-hand", name: "On Hand (KSA)", currency: "SAR", emoji: "💵" },
+  { id: "others", name: "Others / with me or others", currency: "SAR", emoji: "👛" },
+  { id: "splitwise", name: "Splitwise", currency: "SAR", emoji: "🧾" },
   { id: "sl-bank", name: "SL Bank", currency: "LKR", emoji: "🇱🇰" }
 ];
+// Sheet in-hand total (Actual BQ8) = KSA Bank (BQ5: SAB+SNB+
+// Al Rajhi+Barq+Others+STC) + On Hand (BQ6) + SL Bank SAR value
+// (BQ7 = -BQ140, LKR/base rate). Splitwise (BQ4) is a loan
+// balance, NOT in-hand cash — it feeds Loan row 31 instead.
+function inHandTotal() {
+  const base = Number(state.slBaseRate) || 80;
+  let total = 0;
+  for (const a of accountList()) {
+    if (a.id === "splitwise") continue;
+    const bal = accountBalance(a);
+    total += a.currency === "LKR" ? bal / base : bal;
+  }
+  return Math.round(total * 100) / 100;
+}
+// Sheet Tally (Actual row 8, current month):
+//   = Total Balance in hand (BQ8) - SUM(Actual End current..future)
+// Zero when every expense/income is recorded. Negative = money
+// left the accounts without a recorded expense; positive =
+// money arrived without a recorded income.
+function tallyVariance() {
+  const all = computeAllMonths();
+  const cur = currentMonthKey();
+  let ends = 0;
+  for (const k of availableMoneyMonths())
+    if (/^\d{4}-\d{2}$/.test(k) && k >= cur)
+      ends += all[k]?.comp[5]?.actual || 0;
+  return Math.round((inHandTotal() - ends) * 100) / 100;
+}
 function accountList() {
   const saved = Array.isArray(state.accounts) ? state.accounts : [];
   return DEFAULT_ACCOUNTS.map((d) => {
@@ -3669,13 +3871,18 @@ async function setAccountBalance(id, value) {
     return anchorBalance === undefined ? rest : a;
   });
   await saveAccounts();
-  toast("Balance saved ✓");
+  toast(id === "splitwise"
+    ? "Splitwise saved ✓ Loan updated this month + next month budget"
+    : "Balance saved ✓");
 }
 function accountsHtml() {
   const accts = accountList();
-  const ksa = accts.filter((a) => a.currency === "SAR");
+  const ksa = accts.filter((a) => a.currency === "SAR" && a.id !== "splitwise");
   const sl = accts.filter((a) => a.currency !== "SAR");
+  const sw = accts.find((a) => a.id === "splitwise");
   const ksaTotal = ksa.reduce((t, a) => t + accountBalance(a), 0);
+  const inHand = inHandTotal();
+  const tally = tallyVariance();
   const base = Number(state.slBaseRate) || 80;
   const row = (a) => {
     const bal = accountBalance(a);
@@ -3698,8 +3905,26 @@ function accountsHtml() {
       <span class="account-name">Total in KSA</span>
       <span class="account-bal">${money(ksaTotal)} SAR</span></div>
     ${sl.map(row).join("")}
+    ${sw ? row(sw) : ""}
+    <div class="account-row account-total inhand-total">
+      <span class="account-name">💵 Total in hand (all accounts)</span>
+      <span class="account-bal">${money(inHand)} SAR</span></div>
+    <div class="account-row tally-row ${Math.abs(tally) > 0.005
+        ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}">
+      <span class="account-name">⚖️ Variance (in hand − End Balance tally)
+        <small class="money-area">${Math.abs(tally) <= 0.005
+          ? "✓ everything recorded"
+          : tally < 0
+            ? "money went out — expense not recorded?"
+            : "money came in — income not recorded?"}</small></span>
+      <span class="account-bal ${tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
+        tally > 0 ? "+" : ""}${money(tally)} SAR</span></div>
     <p class="hint" style="margin:6px 0 0">Tap a balance to set it.
-      Transfers update both accounts automatically.</p>
+      Transfers update both accounts automatically. Splitwise
+      balance updates Loan → Short Term (Splitwise) in the current
+      month (actual + budget) and next month budget automatically,
+      exactly as your sheet equation. Splitwise is not counted in
+      Total in hand (sheet BQ8).</p>
   </div>`;
 }
 
@@ -3738,20 +3963,80 @@ async function saveTemplates() {
   } catch (err) { console.error(err); toast("Could not save template."); }
   render();
 }
-function applyTemplateToPlan(plan, which) {
-  const tpl = ensureTemplates()[which];
+// Sheet forecast Budget formulas are ROW-specific (not every item
+// with a template label): only these rows XLOOKUP the side table.
+// Blank template cell = 0 (stale values must clear). To Home,
+// Basic, Badminton, Family Qatar Visit etc. are in the side table
+// but have NO forecast formula — applying must never touch them
+// (that was the "template totally wrong" bug: To Home was being
+// overwritten to the template amount every forecast month).
+const TEMPLATE_ROWS = {
+  13: "Salary", 53: "Rent", 57: "Food/Living Expense", 58: "Phone",
+  61: "Barber", 62: "Selma (Requirement)", 63: "My Children",
+  66: "Metro", 67: "Taxi", 69: "Petrol", 70: "Car Maintanace",
+  77: "Netflix", 78: "Other Entertaintment", 112: "SLT",
+  113: "To Baby", 114: "To Selma", 121: "Sathka/ Sakath"
+};
+// Special sheet formulas:
+//  84 Family Visit: =IF(AND(BQ8=FAMILY, month=SINGLE), FamilyTpl, 0)
+//     BQ8 is the account-total cell in the sheet, so in practice
+//     this is 0 in the imported forecast (Apr 2027 2,000 is a
+//     typed constant) — never overwrite row 84 from template.
+//  85 Renewal: Family months only, every 3rd month of the Family
+//     run (MOD formula), amount = Family template.
+//  86 Family Medical: =IF(month=FAMILY, FamilyTpl, 0)
+function templateValue(tpl, label) {
+  if (!tpl) return 0;
+  const v = tpl[label] ??
+    Object.entries(tpl).find(([k]) =>
+      templateLabelToSub(k) === templateLabelToSub(label))?.[1];
+  return v == null ? 0 : Number(v) || 0;
+}
+function applyTemplateToPlan(plan, which, ym) {
+  const tplAll = ensureTemplates();
+  const tpl = tplAll[which];
   if (!tpl || !plan) return 0;
   ensurePlanDeltas(plan);
   let changed = 0;
-  for (const l of plan.lines || []) {
-    if (l.isSubtotal || l.isHeader) continue;
-    const v = tpl[l.label] ?? tpl[l.sub] ??
-      Object.entries(tpl).find(([k]) =>
-        templateLabelToSub(k) === l.sub)?.[1];
-    if (v != null && Number(l.budget) !== Number(v)) {
-      l.budget = Number(v); changed++;
+  const setRow = (row, value) => {
+    let l = (plan.lines || []).find((x) => x.row === row);
+    if (!l) {
+      l = { row, type: "expense", group: "other", groupName: "Other",
+            sub: templateLabelToSub(TEMPLATE_ROWS[row] || ("Row " + row)),
+            label: TEMPLATE_ROWS[row] || "", budget: 0, actual: 0 };
+      plan.lines = plan.lines || [];
+      plan.lines.push(l);
+      plan.lines.sort((a, b) => (a.row || 999) - (b.row || 999));
     }
+    if (Number(l.budget) !== Number(value)) {
+      l.budget = Number(value); changed++;
+    }
+  };
+  for (const [rowStr, label] of Object.entries(TEMPLATE_ROWS))
+    setRow(Number(rowStr), templateValue(tpl, label));
+  // Row 86 Family Medical, row 85 Renewal (family, every 3rd).
+  setRow(86, which === "family"
+    ? templateValue(tplAll.family, "Family Medicle") : 0);
+  let renewal = 0;
+  if (which === "family" && ym) {
+    // Count consecutive Family months ending at ym (sheet MOD
+    // formula over the Living-With row): renewal lands on the
+    // 3rd, 6th, ... month of a Family run. Feb 2027 is the 3rd
+    // Family month (Dec, Jan, Feb) and carries it in the sheet.
+    const months = availableMoneyMonths()
+      .filter((k) => /^\d{4}-\d{2}$/.test(k) && k <= ym);
+    let run = 0;
+    for (let i = months.length - 1; i >= 0; i--) {
+      const lw = months[i] === ym ? which
+        : (/single/i.test(state.monthPlans[months[i]]?.livingWith || "")
+            ? "single" : "family");
+      if (lw !== "family") break;
+      run++;
+    }
+    if (run > 0 && run % 3 === 0)
+      renewal = templateValue(tplAll.family, "Family Visit renewel");
   }
+  setRow(85, renewal);
   plan.livingWith = which === "single" ? "Single" : "Family";
   plan.edited = true;
   return changed;
@@ -3759,7 +4044,7 @@ function applyTemplateToPlan(plan, which) {
 async function applyTemplate(ym, which) {
   const plan = state.monthPlans[ym];
   if (!plan || !isFutureMonth(ym)) return;
-  const changed = applyTemplateToPlan(plan, which);
+  const changed = applyTemplateToPlan(plan, which, ym);
   await saveMonthPlan(ym);
   toast(`Template ${which.toUpperCase()} applied to ${planLabel(ym)} ` +
         `(${changed} items) ✓`);
@@ -3773,7 +4058,7 @@ async function applyTemplatesToForecast() {
     const plan = state.monthPlans[ym];
     const which = /single/i.test(plan.livingWith || "")
       ? "single" : "family";
-    items += applyTemplateToPlan(plan, which);
+    items += applyTemplateToPlan(plan, which, ym);
     months++;
     if (DEMO_MODE) continue;
     await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + ym), { plan });
@@ -3787,14 +4072,17 @@ async function applyTemplatesToForecast() {
 }
 function templatesEditorHtml(ym) {
   const tpl = ensureTemplates();
-  const labels = [...new Set([...Object.keys(tpl.single || {}),
-                               ...Object.keys(tpl.family || {})])];
+  const labels = [...new Set([...Object.values(TEMPLATE_ROWS),
+    "Family Medicle", "Family Visit renewel",
+    ...Object.keys(tpl.single || {}), ...Object.keys(tpl.family || {})])]
+    .filter((l) => !["Basic", "To Home", "Badminton",
+                     "Family Qatar Visit"].includes(l));
   if (!labels.length) return "";
   const cell = (which, label) => {
     const v = tpl[which]?.[label];
     return `<span class="bva-cell"><span class="bva-amt"
       data-template-edit="${which}|${esc(label)}" title="Tap to edit">${
-      v == null ? "—" : money(v)}</span></span>`;
+      v == null ? money(0) : money(v)}</span></span>`;
   };
   return `<div class="section-label" style="margin:14px 0 6px">
       👤 Single / 👨‍👩‍👧 Family forecast templates</div>
@@ -3858,7 +4146,7 @@ function forecastStripHtml(ym) {
     .filter((k) => k === currentMonthKey() || isFutureMonth(k));
   if (keys.length < 2) return "";
   let prev = null;
-  const chips = keys.map((k) => {
+  const rows = keys.map((k) => {
     const c = all[k]?.comp[5] || { budget: 0, actual: 0 };
     const end = isFutureMonth(k) ? c.budget : c.actual;
     const delta = prev == null ? null : end - prev;
@@ -3866,19 +4154,41 @@ function forecastStripHtml(ym) {
     const short = new Date(k + "-15T12:00:00").toLocaleDateString(
       undefined, { month: "short", year: "2-digit" });
     const living = state.monthPlans[k]?.livingWith;
-    return `<button type="button" class="forecast-chip ${
-        k === ym ? "selected" : ""}" data-jump-month="${esc(k)}">
-      <span class="fc-month">${k === currentMonthKey() ? "📍 " : "🔮 "}${
-        esc(short)}${living ? " · " + esc(living) : ""}</span>
-      <span class="fc-end ${end < 0 ? "money-over" : ""}">${money(end)}</span>
-      ${delta == null ? "" : `<span class="fc-delta ${
-        delta < 0 ? "money-over" : "money-in"}">${
-        delta >= 0 ? "▲ +" : "▼ −"}${money(Math.abs(delta))}</span>`}
+    return { k, end, delta, short, living };
+  });
+  const chip = (r) => `<button type="button" class="forecast-chip ${
+        r.k === ym ? "selected" : ""}" data-jump-month="${esc(r.k)}">
+      <span class="fc-month">${r.k === currentMonthKey() ? "📍 " : "🔮 "}${
+        esc(r.short)}${r.living ? " · " + esc(r.living) : ""}</span>
+      <span class="fc-end ${r.end < 0 ? "money-over" : ""}">${money(r.end)}</span>
+      ${r.delta == null ? "" : `<span class="fc-delta ${
+        r.delta < 0 ? "money-over" : "money-in"}">${
+        r.delta >= 0 ? "▲ +" : "▼ −"}${money(Math.abs(r.delta))}</span>`}
     </button>`;
-  }).join("");
+  const list = state.showForecastList ? `<div class="forecast-list">
+    ${rows.map((r) => `<button type="button" class="forecast-list-row ${
+        r.k === ym ? "selected" : ""}" data-jump-month="${esc(r.k)}">
+      <span>${r.k === currentMonthKey() ? "📍" : "🔮"} ${esc(planLabel(r.k))}${
+        r.living ? " · " + esc(r.living) : ""}</span>
+      <strong class="${r.end < 0 ? "money-over" : ""}">${money(r.end)}</strong>
+      <span class="${r.delta == null ? "" : r.delta < 0 ? "money-over" : "money-in"}">${
+        r.delta == null ? "" : (r.delta >= 0 ? "▲ +" : "▼ −") +
+          money(Math.abs(r.delta))}</span>
+    </button>`).join("")}</div>` : "";
   return `<div class="forecast-strip" aria-label="End balance by month">
-    <div class="forecast-strip-title">End Balance — current & forecast</div>
-    <div class="forecast-chips">${chips}</div></div>`;
+    <div class="forecast-strip-head">
+      <span class="forecast-strip-title">End Balance — current & forecast (${keys.length} months)</span>
+      <span class="forecast-nav">
+        <button type="button" class="icon-btn" data-forecast-scroll="-1"
+          aria-label="Scroll forecast back">‹</button>
+        <button type="button" class="icon-btn" data-forecast-scroll="1"
+          aria-label="Scroll forecast forward">›</button>
+        <button type="button" class="btn btn-small btn-ghost" data-forecast-list>
+          ${state.showForecastList ? "Chips" : "☰ All"}</button>
+      </span></div>
+    <div class="forecast-chips" id="forecast-chips">${rows.map(chip).join("")}</div>
+    <p class="hint forecast-hint">Swipe sideways to see every month →</p>
+    ${list}</div>`;
 }
 function moneyView() {
   const ym = state.moneyMonth || currentMonthKey();
@@ -4138,6 +4448,21 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
 
 function bindMoney() {
   const ymNow = state.moneyMonth || currentMonthKey();
+  const chipsEl = $("#forecast-chips");
+  if (chipsEl) {
+    chipsEl.scrollLeft = forecastScrollLeft;
+    chipsEl.addEventListener("scroll",
+      () => { forecastScrollLeft = chipsEl.scrollLeft; },
+      { passive: true });
+  }
+  $$("[data-forecast-scroll]").forEach((b) => b.onclick = () => {
+    const el = $("#forecast-chips");
+    if (el) el.scrollBy({ left: Number(b.dataset.forecastScroll) * 260,
+                           behavior: "smooth" });
+  });
+  $$("[data-forecast-list]").forEach((b) => b.onclick = () => {
+    state.showForecastList = !state.showForecastList; render();
+  });
   $$("[data-jump-month]").forEach((b) => b.onclick = () => {
     const k = b.dataset.jumpMonth;
     state.moneyMonth = k === currentMonthKey() ? null : k;

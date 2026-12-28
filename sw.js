@@ -5,7 +5,7 @@
 //
 // Bump CACHE_VERSION whenever you change app files, so phones
 // pick up the new version.
-const CACHE_VERSION = "family-groceries-v9";
+const CACHE_VERSION = "family-groceries-v10";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -47,11 +47,15 @@ self.addEventListener("fetch", (event) => {
     url.hostname.endsWith("firebaseapp.com");
   if (event.request.method !== "GET" || isApi) return;
 
-  // App shell: cache-first, falling back to network, then index.
+  // App shell: NETWORK-FIRST (cache fallback offline). Cache-first
+  // kept shared editors on an old app version, which looked like
+  // "live editing is not updating". Fresh code when online always.
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request).catch(() => caches.match("./index.html"));
-    })
+    fetch(event.request).then((resp) => {
+      const copy = resp.clone();
+      caches.open(CACHE_VERSION).then((c) => c.put(event.request, copy));
+      return resp;
+    }).catch(() => caches.match(event.request)
+      .then((cached) => cached || caches.match("./index.html")))
   );
 });

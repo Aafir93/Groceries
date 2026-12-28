@@ -369,3 +369,24 @@ future months auto-count groceries + dine out as Food.
 - No Firestore rules change for v9 (accounts/templates live in the
   owner-only `money` collection). Re-import the budget file once to
   load account balance anchors.
+
+## Fix round v10 (2026-12-28)
+- Budget Adjustment is derived from the sheet equation (row 148 =
+  SUM(145:147) current month, else row146+row147; in completed
+  months row 146 is the live plug making Budget End = Actual End)
+  and hidden from the main Money table.
+- Live sharing: duplicate-listener guard, dynamic owner-only Money
+  listener, snapshot metadata + Live badge, updatedAt/updatedBy
+  stamps, network-first service worker (v10) so shared editors
+  never stay on an old app version.
+- Splitwise is a Bank account; its balance drives Loan row 31:
+  current month Actual = -balance, Budget = Actual - prior Budget
+  cumulative, next month Budget settles it back (sheet equations).
+- SINGLE/FAMILY templates apply only to the sheet's template-driven
+  rows; blank template cells clear to 0; To Home/Basic etc. untouched.
+- End Balance strip: swipe/arrows, scroll preserved, ☰ All list view.
+- Accounts show Total in hand (sheet BQ8, Splitwise excluded) and
+  Variance tally (BQ8 - SUM Actual End current..future): negative =
+  unrecorded expense, positive = unrecorded income.
+- Private import v3: explicit blank (null) template values,
+  Splitwise + Others account anchors. Never commit the import file.
