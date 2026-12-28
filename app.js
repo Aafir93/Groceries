@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v25";
+const APP_VERSION = "v26";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -103,6 +103,9 @@ const state = {
   inviteCode: "",
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
+  moneyQuickMode: "add",   // search quick-add: "add" on top | "set" total
+  moneyQuickLog: null,     // search item key with entry log open
+  moneyQuickDraft: null,   // {key,amount,note} survives re-renders
   moneyCatTab: (() => { try { return sessionStorage.getItem("fgMoneyCatTab") || "all"; } catch (e) { return "all"; } })(),
   moneyTemplates: null,    // SINGLE/FAMILY forecast templates (from import)
   accounts: null,          // bank/cash accounts [{id,name,currency,anchorBalance,anchorDate}]
@@ -2471,8 +2474,8 @@ function legacyFoodBudgetTotal() {
 }
 function manualFoodTotal(ym, entries) {
   return (entries || state.money.filter((e) => inMonth(e.date, ym)))
-    .filter((e) => e.type !== "transfer" &&
-      SUB_ROW[e.sub] === 57)
+    .filter((e) => e.type !== "transfer" && !e.customKey &&
+      (e.row === 57 || SUB_ROW[e.sub] === 57))
     .reduce((t, e) => t + (Number(e.amount) || 0), 0);
 }
 function foodBaselineFor(plan, ym, food) {
@@ -2734,8 +2737,15 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
     // equation), not manual entries — never double-count it.
     if (e.type === "loan" && /splitwise/i.test(e.sub || "")) continue;
     const signed = e.type === "loan"
-      ? (e.direction === "borrowed" ? amt : -amt) : amt;
-    let r = SUB_ROW[e.sub];
+      ? (e.direction === "borrowed" ? Math.abs(amt) : -Math.abs(amt)) : amt;
+    // Quick-add entries carry their exact target: a sheet row, or
+    // a custom item key (so a custom "Petrol" never lands on the
+    // sheet Petrol row). Older entries fall back to name lookup.
+    if (e.customKey) {
+      customByGroup[e.group] = (customByGroup[e.group] || 0) + signed;
+      continue;
+    }
+    let r = e.row || SUB_ROW[e.sub];
     if (!r && e.group === "loan") {
       const loanLine = lines.find((l) => l.group === "loan" &&
         l.sub.toLowerCase() === String(e.sub).toLowerCase());
@@ -5225,6 +5235,20 @@ function findCustomLine(ym, key) {
   return (plan?.lines || []).find(
     (l) => l.custom && customLineKey(l) === key) || null;
 }
+// Entries recorded against a custom item (quick-add) add on top
+// of the line's own actual — the displayed actual is the total.
+function customEntriesTotal(ym, key) {
+  return round2(state.money
+    .filter((e) => e.customKey === key && inMonth(e.date, ym))
+    .reduce((t, e) => t + (e.type === "loan"
+      ? (e.direction === "borrowed" ? Math.abs(Number(e.amount) || 0)
+                                    : -Math.abs(Number(e.amount) || 0))
+      : (Number(e.amount) || 0)), 0));
+}
+function customActualTotal(ym, line) {
+  return round2((Number(line.actual) || 0) +
+    customEntriesTotal(ym, customLineKey(line)));
+}
 function ensurePlanForCustom(ym) {
   let plan = state.monthPlans[ym];
   if (!plan) {
@@ -5322,6 +5346,11 @@ async function updateCustomLine(ym, key, field, value) {
     `Money edit — ${line.sub} ${field} (${planLabel(ym)})`,
     { plans: [ym] }, async () => {
       if (field === "sub") line.sub = String(value).trim();
+      else if (field === "actual")
+        // The editor shows the total (line + recorded entries);
+        // store the remainder on the line so total = entered.
+        line.actual = round2((Number(value) || 0) -
+          customEntriesTotal(ym, key));
       else line[field] =
         Math.round((Number(value) || 0) * 100) / 100;
       state.monthPlans[ym].edited = true;
@@ -5492,31 +5521,102 @@ function moneyCatTabsHtml(ym, s, part = "both") {
   if (part === "summary") return summary;
   return tabs + summary;
 }
-// Search results directly below the frozen Money search bar:
-// type a name and the matching item appears here, editable in
-// place (tap Budget/Actual — auto-saves, undoable). The table
-// below is filtered by the same search.
+// ---------- Quick-add from Money search (v26) ----------
+// Type "petrol" -> the item appears below the search with its
+// current actual. Enter an amount and tap ＋ Add: the amount is
+// added ON TOP of the existing actual (existing + new amount) and
+// recorded as a dated entry, so every addition has a record.
+// "Set" mode sets the total instead (the difference is recorded
+// as the entry, so the log still explains the change). Works for
+// every Money item — expense, income, loan, investment, custom.
+// Undo (↩ / Ctrl+Z) removes the recorded entry and the actual
+// drops back. Totals / End Balance update via the sheet engine.
+function quickItemEntries(ym, item) {
+  return state.money
+    .filter((e) => inMonth(e.date, ym) && e.type !== "transfer" &&
+      (item.customKey
+        ? e.customKey === item.customKey
+        : item.row && !e.customKey &&
+          (e.row === item.row ||
+           (!e.row && SUB_ROW[e.sub] === item.row))))
+    .sort((a, b) => (b.date || 0) - (a.date || 0));
+}
+function quickEntrySigned(e) {
+  const amt = Number(e.amount) || 0;
+  return e.type === "loan"
+    ? (e.direction === "borrowed" ? Math.abs(amt) : -Math.abs(amt))
+    : amt;
+}
+async function quickAddMoneyItem({ ym, name, group, type, row,
+                                   customKey, currentActual,
+                                   amount, mode, note }) {
+  const amt = round2(amount);
+  if (!Number.isFinite(amt)) { toast("Please enter a valid amount"); return null; }
+  if (!/^\d{4}-\d{2}$/.test(ym)) {
+    toast("Quick-add works in a calendar month — open that month first.");
+    return null;
+  }
+  const delta = mode === "set" ? round2(amt - (Number(currentActual) || 0))
+                               : amt;
+  if (!delta) {
+    toast(mode === "set" ? "Actual is already " + money(amt)
+                         : "Enter an amount to add");
+    return null;
+  }
+  const g = moneyGroupByKey(group);
+  const entryType = type || g?.type || "expense";
+  // Date inside the viewed month so it counts there: today for
+  // the current month, same day-of-month for past/forecast.
+  const now = new Date();
+  const date = ym === currentMonthKey() ? Date.now()
+    : new Date(ym + "-" + String(Math.min(now.getDate(), 28))
+        .padStart(2, "0") + "T12:00:00").getTime();
+  const entry = {
+    type: entryType, group, sub: name,
+    direction: entryType === "loan"
+      ? (delta >= 0 ? "borrowed" : "paid") : "",
+    amount: entryType === "loan" ? Math.abs(delta) : delta,
+    date, note: String(note || "").trim(),
+    quickAdd: true, quickMode: mode === "set" ? "set" : "add",
+    addedBy: state.user ? state.user.username : "",
+    createdAt: Date.now()
+  };
+  if (row) entry.row = row;
+  if (customKey) entry.customKey = customKey;
+  const saved = await createDoc("money", entry);
+  if (saved?.id) pushUndoEntry(
+    `Quick ${mode === "set" ? "set" : "add"} — ${name} ` +
+    `${delta >= 0 ? "+" : "−"}${money(Math.abs(delta))} (${planLabel(ym)})`,
+    { docs: { money: { [saved.id]: null } } });
+  state.moneyQuickDraft = null;
+  toast(`✓ ${name}: ${money(currentActual)} ` +
+    `${delta >= 0 ? "+" : "−"} ${money(Math.abs(delta))} = ` +
+    `${money(round2((Number(currentActual) || 0) + delta))} recorded`);
+  render();
+  return saved;
+}
 function moneySearchResultsHtml(ym, s) {
   const q = (state.moneySearch || "").trim().toLowerCase();
   if (!q) return "";
   const comp = s.comp || {};
-  const rows = [];
+  const items = [];
   const seenRows = new Set();
-  const pushRow = (name, groupLabel, budget, actual, editAttrs) => {
-    const bal = budget - actual;
-    const cell = (field, value) => editAttrs
-      ? `<span class="bva-amt" data-${editAttrs(field)}
-           title="Tap to edit — auto-saves">${mny(value)}</span>`
-      : mny(value);
-    rows.push(`<div class="bva-row search-result-row">
-      <span class="bva-name">${esc(name)}
-        <small class="money-area">${esc(groupLabel)}</small></span>
-      <span class="bva-cell">${cell("budget", budget)}</span>
-      <span class="bva-cell">${cell("actual", actual)}</span>
-      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
-    </div>`);
-  };
   const plan = s.plan;
+  const addItem = (it) => {
+    const g = moneyGroupByKey(it.group);
+    it.type = it.type || g?.type || "expense";
+    it.groupName = it.groupName || g?.name || it.group;
+    it.key = it.customKey ? "c:" + it.customKey
+                          : "r:" + (it.row || it.name);
+    it.quick = !it.isSubtotal && it.type !== "transfer" &&
+      it.row !== 31 && !/splitwise/i.test(it.name) &&
+      /^\d{4}-\d{2}$/.test(ym);
+    it.hint = it.row === 31 || /splitwise/i.test(it.name)
+      ? "Splitwise follows its bank-account balance below"
+      : it.type === "transfer"
+        ? "Use ＋ Add entry / transfer for transfers" : "";
+    items.push(it);
+  };
   if (plan?.lines?.some((l) => l.row)) {
     for (const l of plan.lines) {
       if (l.isHeader || l.group === "sheet-header" || l.row >= 143)
@@ -5525,16 +5625,16 @@ function moneySearchResultsHtml(ym, s) {
       if (!String(l.sub).toLowerCase().includes(q) &&
           !String(l.groupName || "").toLowerCase().includes(q)) continue;
       if (l.custom && !l.row) {
-        const key = customLineKey(l);
-        pushRow(l.sub, l.groupName || l.group,
-          Number(l.budget) || 0, Number(l.actual) || 0,
-          (f) => `custom-amt="${esc(ym)}|${esc(key)}|${f}"`);
+        addItem({ name: l.sub, group: l.group, groupName: l.groupName,
+          type: l.type, customKey: customLineKey(l),
+          budget: Number(l.budget) || 0,
+          actual: customActualTotal(ym, l) });
       } else if (l.row && !seenRows.has(l.row)) {
         seenRows.add(l.row);
         const v = comp[l.row] || { budget: 0, actual: 0 };
-        pushRow(l.sub, l.groupName || l.group, v.budget, v.actual,
-          l.isSubtotal ? null
-            : (f) => `plan-row="${esc(ym)}|${l.row}|${f}"`);
+        addItem({ name: l.sub, group: l.group, groupName: l.groupName,
+          type: l.type, row: l.row, isSubtotal: !!l.isSubtotal,
+          budget: v.budget, actual: v.actual });
       }
     }
   } else {
@@ -5547,31 +5647,105 @@ function moneySearchResultsHtml(ym, s) {
         if (!r || seenRows.has(r)) continue;
         seenRows.add(r);
         const v = comp[r] || { budget: 0, actual: 0 };
-        pushRow(sub, g.name, v.budget, v.actual,
-          (f) => `plan-row="${esc(ym)}|${r}|${f}"`);
+        addItem({ name: sub, group: g.key, groupName: g.name,
+          type: g.type, row: r, budget: v.budget, actual: v.actual });
       }
     }
     for (const l of (plan?.lines || [])) {
       if (!l.custom || l.row || !groupInMoneyTab(l.group)) continue;
       if (!String(l.sub).toLowerCase().includes(q)) continue;
-      const key = customLineKey(l);
-      pushRow(l.sub, moneyGroupByKey(l.group)?.name || l.group,
-        Number(l.budget) || 0, Number(l.actual) || 0,
-        (f) => `custom-amt="${esc(ym)}|${esc(key)}|${f}"`);
+      addItem({ name: l.sub, group: l.group,
+        groupName: moneyGroupByKey(l.group)?.name || l.group,
+        type: l.type, customKey: customLineKey(l),
+        budget: Number(l.budget) || 0,
+        actual: customActualTotal(ym, l) });
     }
   }
-  const shown = rows.slice(0, 15);
+  const mode = state.moneyQuickMode === "set" ? "set" : "add";
+  const rowHtml = (it) => {
+    const bal = it.budget - it.actual;
+    const editAttrs = it.isSubtotal ? null : (f) => it.customKey
+      ? `data-custom-amt="${esc(ym)}|${esc(it.customKey)}|${f}"`
+      : `data-plan-row="${esc(ym)}|${it.row}|${f}"`;
+    const cell = (field, value) => editAttrs
+      ? `<span class="bva-amt" ${editAttrs(field)}
+           title="Tap to edit — auto-saves">${mny(value)}</span>`
+      : mny(value);
+    const entries = quickItemEntries(ym, it);
+    const logOpen = state.moneyQuickLog === it.key;
+    const draft = state.moneyQuickDraft?.key === it.key
+      ? state.moneyQuickDraft : { amount: "", note: "" };
+    const log = logOpen ? `<div class="quick-log">
+        ${entries.length ? entries.map((e) => `
+          <div class="quick-log-row">
+            <span>${esc(new Date(e.date).toLocaleDateString(undefined,
+              { day: "numeric", month: "short" }))}${
+              e.note ? " · " + esc(e.note) : ""}${
+              e.quickAdd ? " · ⚡ quick" : ""}</span>
+            <strong class="${quickEntrySigned(e) < 0 ? "neg" : ""}">${
+              mnySigned(quickEntrySigned(e))}</strong>
+            <button type="button" class="icon-btn"
+              data-del-money="${esc(e.id)}"
+              aria-label="Delete this record">🗑️</button>
+          </div>`).join("")
+        : `<div class="search-more">No entries recorded for
+             ${esc(it.name)} in ${esc(planLabel(ym))} yet — the
+             actual above is the sheet / opening amount.</div>`}
+      </div>` : "";
+    const quick = it.quick ? `
+      <form class="quick-add" data-quick-form="${esc(it.key)}"
+        data-quick-ym="${esc(ym)}" data-quick-name="${esc(it.name)}"
+        data-quick-group="${esc(it.group)}" data-quick-type="${esc(it.type)}"
+        data-quick-row="${it.row || ""}"
+        data-quick-custom="${esc(it.customKey || "")}"
+        data-quick-actual="${it.actual}">
+        <div class="quick-mode" role="group" aria-label="Add or set">
+          <button type="button" data-quick-mode="add"
+            class="${mode === "add" ? "active" : ""}">＋ Add</button>
+          <button type="button" data-quick-mode="set"
+            class="${mode === "set" ? "active" : ""}">Set total</button>
+        </div>
+        <input class="quick-amount" type="text" data-amount-input
+          inputmode="decimal" autocomplete="off"
+          placeholder="${mode === "set" ? "New total" : "Amount"}"
+          value="${esc(draft.amount)}"
+          aria-label="${mode === "set" ? "Set" : "Add"} amount for ${esc(it.name)}">
+        <input class="quick-note" type="text" autocomplete="off"
+          placeholder="Note (optional)" value="${esc(draft.note)}"
+          aria-label="Note for ${esc(it.name)}">
+        <button type="submit" class="btn btn-primary quick-btn">${
+          mode === "set" ? "Set" : "＋ Add"}</button>
+        <button type="button" class="btn btn-small btn-ghost quick-log-btn"
+          data-quick-log="${esc(it.key)}" aria-expanded="${logOpen}">
+          🧾 ${entries.length} record${entries.length === 1 ? "" : "s"}</button>
+      </form>
+      <div class="quick-preview">${mode === "set"
+        ? `Set actual total — now ${mny(it.actual)}`
+        : `Adds on top — now ${mny(it.actual)}, new = ${mny(it.actual)} + amount`}
+      </div>` : (it.hint
+        ? `<div class="quick-preview">${esc(it.hint)}</div>` : "");
+    return `<div class="search-result-item">
+      <div class="bva-row search-result-row">
+        <span class="bva-name">${esc(it.name)}
+          <small class="money-area">${esc(it.groupName)}</small></span>
+        <span class="bva-cell">${cell("budget", it.budget)}</span>
+        <span class="bva-cell">${cell("actual", it.actual)}</span>
+        <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
+      </div>${quick}${log}</div>`;
+  };
+  const shown = items.slice(0, 15);
   return `<div class="money-search-results" role="region"
       aria-label="Search results">
-    <div class="search-results-head">🔎 ${rows.length} item${
-      rows.length === 1 ? "" : "s"} matching “${
-      esc(state.moneySearch.trim())}” — tap an amount to update</div>
-    ${rows.length ? `<div class="bva-row bva-head search-head">
+    <div class="search-results-head">🔎 ${items.length} item${
+      items.length === 1 ? "" : "s"} matching “${
+      esc(state.moneySearch.trim())}” — ＋ Add records an extra
+      expense on top of the actual</div>
+    ${items.length ? `<div class="bva-row bva-head search-head">
         <span class="bva-name">Item</span><span class="bva-cell">Budget</span>
         <span class="bva-cell">Actual</span><span class="bva-cell">Bal</span>
-      </div>${shown.join("")}${
-        rows.length > shown.length
-          ? `<div class="search-more">+ ${rows.length - shown.length} more below in the table</div>`
+      </div>${shown.map(rowHtml).join("")}${
+        items.length > shown.length
+          ? `<div class="search-more">+ ${items.length - shown.length} more below in the table</div>`
           : ""}`
       : `<div class="search-more">No item matches — try another name,
           or ＋ New item.</div>`}
@@ -5602,7 +5776,8 @@ function budgetVsActualHtml(ym, s) {
   // deletable, included in the group subtotal by the engine.
   const customRowHtml = (l) => {
     const key = customLineKey(l);
-    const bal = (Number(l.budget) || 0) - (Number(l.actual) || 0);
+    const actualTotal = customActualTotal(ym, l);
+    const bal = (Number(l.budget) || 0) - actualTotal;
     const cell = (field, value) =>
       `<span class="bva-amt" title="Tap to edit — auto-saves"
         data-custom-amt="${esc(ym)}|${esc(key)}|${field}">${
@@ -5616,7 +5791,7 @@ function budgetVsActualHtml(ym, s) {
           data-del-custom="${esc(ym)}|${esc(key)}"
           aria-label="Remove ${esc(l.sub)}">🗑️</button></span>
       <span class="bva-cell">${cell("budget", l.budget)}</span>
-      <span class="bva-cell">${cell("actual", l.actual)}</span>
+      <span class="bva-cell">${cell("actual", actualTotal)}</span>
       <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
     </div>`;
   };
@@ -6618,36 +6793,36 @@ function bindTemplatePopupChrome() {
       closeTemplatePopup();
   });
 }
+// Compact End Balance bar INSIDE the frozen Money header (v26):
+// narrow but readable — End (actual/projected), Budget end,
+// Budget Adjustment carry and Variance always visible while
+// scrolling, together with month + search + category tabs.
 function endBalanceHeroHtml(ym, s) {
   const future = isFutureMonth(ym);
   const main = future ? s.endBalance.budget : s.endBalance.actual;
-  const mainLabel = future ? "🔮 Projected End Balance"
-    : ym === currentMonthKey() ? "⚖️ End Balance (so far)"
-    : "⚖️ End Balance";
-  const delta = s.endBalance.actual - s.endBalance.budget;
-  return `<div class="card hero-card">
-    <div class="hero-label">${mainLabel} — ${esc(planLabel(ym))}</div>
-    <div class="hero-amount ${main < 0 ? "over" : ""}">${mny(main)}</div>
-    <div class="hero-sub">
-      <span>Budget end <strong>${mny(s.endBalance.budget)}</strong></span>
-      <span>Actual end <strong>${mny(s.endBalance.actual)}</strong></span>
-      <span class="${delta < 0 ? "money-over" : "money-in"}">
-        ${mnySigned(delta)} vs budget</span>
+  const mainLabel = future ? "🔮 Projected End"
+    : ym === currentMonthKey() ? "⚖️ End Balance" : "⚖️ End Balance";
+  const adj = s.adjustment;
+  const cell = (label, value, cls = "") =>
+    `<div class="endbar-cell"><span>${label}</span>
+       <strong class="${cls}">${value}</strong></div>`;
+  return `<div class="endbar" aria-label="End balance summary"
+      title="Starting ${money(s.starting.actual)} · Income ${
+        money(s.income)} · Expenses ${money(s.expenses)}${
+        adj?.nextMonth ? " · Adjustment carries to " +
+          monthLabel(adj.nextMonth) + " starting " +
+          money(adj.nextStartingActual) : ""}">
+    <div class="endbar-main">
+      <span>${mainLabel} · ${esc(planLabel(ym))}</span>
+      <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
     </div>
-    <div class="hero-mini">
-      <span>Starting<br><strong>${mny(s.starting.actual)}</strong></span>
-      <span>Income<br><strong>${mny(s.income)}</strong></span>
-      <span>Expenses<br><strong>${mny(s.expenses)}</strong></span>
-      <span>Variance<br><strong class="${s.variance < 0 ? "money-over" : ""}">${
-        mny(s.variance)}</strong></span>
-    </div>
-    ${s.adjustment ? `<div class="hero-adjustment">⚖️ Budget Adjustment:
-      <strong class="${s.adjustment.carry < 0 ? "money-over" : "money-in"}">${
-mnySigned(s.adjustment.carry)}</strong>
-      ${s.adjustment.carry >= 0 ? "under budget" : "over budget"}
-      → ${esc(monthLabel(s.adjustment.nextMonth))} starting
-      <strong>${mny(s.adjustment.nextStartingActual)}</strong>
-      (budget starting ${mny(s.adjustment.nextStartingBudget)})</div>` : ""}
+    ${cell(future ? "Actual end" : "Budget end",
+      mny(future ? s.endBalance.actual : s.endBalance.budget))}
+    ${cell("Adjustment",
+      adj ? mnySigned(adj.carry) : "—",
+      adj && adj.carry < 0 ? "money-over" : "money-in")}
+    ${cell("Variance", mnySigned(s.variance),
+      s.variance < 0 ? "money-over" : "money-in")}
   </div>`;
 }
 function forecastStripHtml(ym) {
@@ -6736,7 +6911,9 @@ function moneyView() {
     const g = moneyGroupByKey(e.group);
     const borrowed = e.type === "loan" && e.direction === "borrowed";
     const isTransfer = e.type === "transfer";
-    const sign = e.type === "income" || borrowed ? "+" : "−";
+    const amtNum = Number(e.amount) || 0;
+    const sign = (e.type === "income" || borrowed)
+      ? (amtNum < 0 ? "−" : "+") : (amtNum < 0 ? "+" : "−");
     const expanded = state.expandedMoneyId === e.id;
     const dateLabel = new Date(e.date).toLocaleDateString(undefined,
       { day: "numeric", month: "short" });
@@ -6751,7 +6928,8 @@ function moneyView() {
                 esc(accountById(e.toAccount)?.currency || "")}` : ""}${
           e.rate ? ` · rate ${esc(e.rate)}` : ""}${
           e.charges ? ` · charges ${mny(e.charges)}` : ""}`
-      : `${esc(dateLabel)} · ${g ? esc(g.name) : esc(e.group)}`;
+      : `${esc(dateLabel)} · ${g ? esc(g.name) : esc(e.group)}${
+          e.quickAdd ? " · ⚡ quick-add" : ""}`;
     return `<div class="row">
       <div class="emoji">${isTransfer ? "🔁" : g ? g.emoji : "💰"}</div>
       <div class="main">
@@ -6764,7 +6942,7 @@ function moneyView() {
       </div>
       <div class="dineout-amount ${sign === "+" ? "money-in" : "neg"}">${
         isTransfer ? "" : sign}<span
-        data-inline="money:${esc(e.id)}:amount:number">${mny(e.amount)}</span></div>
+        data-inline="money:${esc(e.id)}:amount:number">${mny(Math.abs(amtNum))}</span></div>
       <div class="row-actions">
         <button type="button" class="icon-btn" data-edit-money="${esc(e.id)}"
                 aria-label="More details" aria-expanded="${expanded}">✏️</button>
@@ -6827,31 +7005,23 @@ function moneyView() {
         <span class="money-kind">${kindLabel}</span>
         ${isCurrent ? "" : `<button type="button" class="btn btn-small btn-ghost"
           data-money-month="0">Today</button>`}
-        <button type="button" class="btn btn-small btn-ghost"
+        <button type="button" class="btn btn-small btn-ghost money-icon-btn"
           data-money-undo ${undoStack.length ? "" : "disabled"}
           title="Undo last change (Ctrl+Z)${undoStack.length
-            ? ": " + esc(undoStack[undoStack.length - 1].label) : ""}">↩ Undo</button>
-        <button type="button" class="btn btn-small btn-ghost"
+            ? ": " + esc(undoStack[undoStack.length - 1].label) : ""}"
+          aria-label="Undo">↩</button>
+        <button type="button" class="btn btn-small btn-ghost money-icon-btn"
           data-money-redo ${redoStack.length ? "" : "disabled"}
-          title="Redo (Ctrl+Shift+Z)">↪</button>
-        <button type="button" class="btn btn-small"
-          data-new-item="daily-living"
-          title="Add a new item to a Money group">＋ New item</button>
-        <button type="button" class="btn btn-small"
-          data-add-forecast
-          title="Add the next forecast month">＋ Forecast month</button>
-        <button type="button" class="btn btn-small btn-ghost"
-          data-open-templates title="Single / Family Template">🧩 Template</button>
-        <button type="button" class="btn btn-small ${state.showMoneyMore ? "" : "btn-ghost"}"
-          data-money-more aria-expanded="${state.showMoneyMore}">⚙️ More</button>
+          title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↪</button>
       </div>
+      ${endBalanceHeroHtml(ym, s)}
       <div class="money-freeze" aria-label="Money search and categories">
         <div class="money-searchbar">
           <span class="money-search-icon" aria-hidden="true">🔎</span>
           <input id="money-search" autocomplete="off"
             value="${esc(state.moneySearch)}"
-            placeholder="Search item — petrol, Selma, rent…"
-            aria-label="Search Money items">
+            placeholder="Search + add — petrol, Selma, rent…"
+            aria-label="Search Money items and quick-add">
           ${state.moneySearch ? `<button type="button"
             class="money-search-clear" data-clear-money-search
             aria-label="Clear search">✕</button>` : ""}
@@ -6860,8 +7030,19 @@ function moneyView() {
         ${moneySearchResultsHtml(ym, s)}
       </div>
     </div>
+    <div class="money-actions">
+      <button type="button" class="btn btn-small"
+        data-new-item="daily-living"
+        title="Add a new item to a Money group">＋ New item</button>
+      <button type="button" class="btn btn-small"
+        data-add-forecast
+        title="Add the next forecast month">＋ Forecast month</button>
+      <button type="button" class="btn btn-small btn-ghost"
+        data-open-templates title="Single / Family Template">🧩 Template</button>
+      <button type="button" class="btn btn-small ${state.showMoneyMore ? "" : "btn-ghost"}"
+        data-money-more aria-expanded="${state.showMoneyMore}">⚙️ More</button>
+    </div>
     ${livingToggle}
-    ${endBalanceHeroHtml(ym, s)}
     ${forecastStripHtml(ym)}
     ${accountsHtml()}
     ${state.showMoneyMore ? `<div class="card form-grid money-more">
@@ -7212,6 +7393,50 @@ function bindMoney() {
     const again = $("#money-search");
     if (again) { again.focus(); again.setSelectionRange(pos, pos); }
   });
+  // ⚡ Quick-add from search: ＋ Add on top / Set total, with
+  // per-item entry log. Draft survives snapshot re-renders.
+  $$("[data-quick-mode]").forEach((b) => b.onclick = () => {
+    state.moneyQuickMode = b.dataset.quickMode; render();
+    $(".quick-amount")?.focus();
+  });
+  $$("[data-quick-log]").forEach((b) => b.onclick = () => {
+    state.moneyQuickLog = state.moneyQuickLog === b.dataset.quickLog
+      ? null : b.dataset.quickLog;
+    render();
+  });
+  $$("[data-quick-form]").forEach((formEl) => {
+    const syncDraft = () => {
+      state.moneyQuickDraft = { key: formEl.dataset.quickForm,
+        amount: formEl.querySelector(".quick-amount")?.value || "",
+        note: formEl.querySelector(".quick-note")?.value || "" };
+    };
+    formEl.addEventListener("input", syncDraft);
+    formEl.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const amount = parseAmountInput(
+        formEl.querySelector(".quick-amount")?.value);
+      if (!Number.isFinite(amount)) {
+        toast("Please enter the amount");
+        formEl.querySelector(".quick-amount")?.focus();
+        return;
+      }
+      try {
+        await quickAddMoneyItem({
+          ym: formEl.dataset.quickYm,
+          name: formEl.dataset.quickName,
+          group: formEl.dataset.quickGroup,
+          type: formEl.dataset.quickType,
+          row: Number(formEl.dataset.quickRow) || null,
+          customKey: formEl.dataset.quickCustom || null,
+          currentActual: Number(formEl.dataset.quickActual) || 0,
+          amount, mode: state.moneyQuickMode,
+          note: formEl.querySelector(".quick-note")?.value || "" });
+      } catch (err) {
+        console.error(err);
+        toast("Could not save — check connection / Firestore rules.");
+      }
+    });
+  });
   const expJson = $("[data-export-json]");
   if (expJson) expJson.onclick = () => {
     downloadFile("our-family-basket-backup.json", JSON.stringify({
@@ -7354,7 +7579,10 @@ function bindMoney() {
       const [ym, key, field] = el.dataset.customAmt.split("|");
       const line = findCustomLine(ym, key);
       if (!line) return;
-      openInlineEditor(el, line[field] ?? 0, "signed", async (raw) => {
+      openInlineEditor(el,
+        field === "actual" ? customActualTotal(ym, line)
+                           : (line[field] ?? 0),
+        "signed", async (raw) => {
         const value = raw === "" ? 0 : parseAmountInput(raw);
         if (!Number.isFinite(value)) {
           toast("Please enter a valid amount"); return;

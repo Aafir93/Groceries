@@ -682,3 +682,25 @@ Money remains owner-only.
   overflows, forecast strip, Money month nav, year pills, bottom
   tab bar, last-6-months strip, end-balance chart and every other
   horizontal chip/tab row. Touch keeps native swipe.
+
+## v26 — Frozen up to End Balance + quick-add expense from search
+
+- The Money frozen header now goes **up to End Balance**, narrow
+  but readable, properly arranged: month row, a compact End
+  Balance bar (End actual/projected · Budget end · Budget
+  Adjustment · Variance), the small search bar, and all category
+  tabs — everything visible while scrolling (~175px on mobile).
+  Forecast strip and bank accounts scroll below; New item /
+  Forecast month / Template / More moved to a slim action row
+  under the frozen pane. Search results overlay below the pane.
+- **Quick-add from search:** type an item (e.g. "petrol") and it
+  appears below the search with its current actual. Enter an
+  amount (+ optional note) and tap **＋ Add** — the amount is
+  added **on top of the existing actual** (existing + new amount)
+  and recorded as a dated entry, so every addition has a record.
+  **Set total** mode sets the actual total instead (the
+  difference is recorded as the entry). Works for every Money
+  item — expense, income, loan, investment and custom items.
+  🧾 Records shows the entry log for that item/month (delete
+  there too); ↩ Undo / Ctrl+Z recalls the addition. Totals and
+  End Balance update through the same sheet equations.
