@@ -1,65 +1,154 @@
 rules_version = '2';
 
 // Our Family Basket security rules.
-// Only signed-in users whose UID is listed in
-// families/{familyId}.members may read or write that family's
-// products, items, history, dineout and money entries. Members may also
-// update ONLY the monthlyBudget and categories fields on the family
-// document (shared budget + renamable category names).
-// Everything else is denied.
 //
-// Paste this into Firebase Console > Firestore Database > Rules,
-// then click Publish. See README.md for the full setup.
+// Workspaces: families/{familyId}. Aafir's original workspace is
+// "our-family". A new sign-up creates their own workspace with
+// familyId == their uid and gets a fresh, empty app. The owner can
+// invite editors with a code (invites/{code}); editors can view and
+// edit Groceries + Dine Out, but 💰 Money (transactions, month
+// plans, budgets, templates) is OWNER-ONLY — enforced here, not
+// just hidden in the UI.
+//
+// Paste into Firebase Console > Firestore Database > Rules, Publish.
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isFamilyMember(familyId) {
-      return request.auth != null
+    function signedIn() {
+      return request.auth != null;
+    }
+    function fam(familyId) {
+      return get(/databases/$(database)/documents/families/$(familyId)).data;
+    }
+    function isMember(familyId) {
+      return signedIn()
         && exists(/databases/$(database)/documents/families/$(familyId))
-        && request.auth.uid in
-             get(/databases/$(database)/documents/families/$(familyId)).data.members;
+        && request.auth.uid in fam(familyId).members;
+    }
+    // Owner: recorded ownerUid, or (legacy workspace with no
+    // ownerUid yet) the sole member — so Aafir keeps Money access
+    // and can claim ownership on first load after this publish.
+    function isOwner(familyId) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/families/$(familyId))
+        && (fam(familyId).get('ownerUid', '') == request.auth.uid
+            || (!('ownerUid' in fam(familyId))
+                && fam(familyId).members.size() == 1
+                && fam(familyId).members[0] == request.auth.uid));
+    }
+    function validAmount(v) {
+      return v is number && v >= 0 && v < 10000000;
+    }
+    function changedOnly(keys) {
+      return request.resource.data.diff(resource.data)
+        .affectedKeys().hasOnly(keys);
+    }
+
+    // Each user's pointer to their current workspace.
+    match /users/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Invite codes: any signed-in user may READ one code they were
+    // given (no listing); only the family owner creates/revokes.
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.createdBy == request.auth.uid
+        && isOwner(request.resource.data.familyId);
+      allow update, delete: if signedIn()
+        && resource.data.ownerUid == request.auth.uid;
     }
 
     match /families/{familyId} {
-      // Members may read the family document itself (to check access
-      // and load the shared monthly budget + category names).
-      // Nobody may create/delete it from the app, and the only fields
-      // members may change are monthlyBudget and categories — manage
-      // members in the Firebase Console.
-      allow read: if isFamilyMember(familyId);
-      allow update: if isFamilyMember(familyId)
-        && request.resource.data.diff(resource.data)
-             .affectedKeys().hasOnly(['monthlyBudget', 'categories'])
-        && (!request.resource.data.diff(resource.data)
-              .affectedKeys().hasAny(['monthlyBudget'])
-            || (request.resource.data.monthlyBudget is number
-                && request.resource.data.monthlyBudget >= 0
-                && request.resource.data.monthlyBudget < 10000000))
-        && (!request.resource.data.diff(resource.data)
-              .affectedKeys().hasAny(['categories'])
-            || (request.resource.data.categories is list
-                && request.resource.data.categories.size() <= 50));
-      allow create, delete: if false;
+      allow read: if isMember(familyId);
 
+      // New workspace: only for yourself, owner = you, sole member.
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.members == [request.auth.uid];
+
+      allow update: if signedIn() && (
+        // Owner: budgets, categories, members (invite/remove),
+        // profiles. ownerUid can never be transferred by update.
+        (isOwner(familyId)
+          && changedOnly(['monthlyBudget', 'groceryBudget',
+                          'dineoutBudget', 'categories', 'members',
+                          'memberProfiles', 'lastJoinCode', 'ownerUid'])
+          && request.resource.data.get('ownerUid', request.auth.uid)
+               == request.auth.uid
+          && request.auth.uid in request.resource.data.members
+          && (!request.resource.data.diff(resource.data)
+                .affectedKeys().hasAny(['monthlyBudget'])
+              || validAmount(request.resource.data.monthlyBudget))
+          && (!request.resource.data.diff(resource.data)
+                .affectedKeys().hasAny(['groceryBudget'])
+              || validAmount(request.resource.data.groceryBudget))
+          && (!request.resource.data.diff(resource.data)
+                .affectedKeys().hasAny(['dineoutBudget'])
+              || validAmount(request.resource.data.dineoutBudget))
+          && (!request.resource.data.diff(resource.data)
+                .affectedKeys().hasAny(['categories'])
+              || (request.resource.data.categories is list
+                  && request.resource.data.categories.size() <= 50)))
+        // Legacy claim: sole member records themselves as owner.
+        || (!('ownerUid' in resource.data)
+            && resource.data.members.size() == 1
+            && resource.data.members[0] == request.auth.uid
+            && changedOnly(['ownerUid', 'memberProfiles'])
+            && request.resource.data.ownerUid == request.auth.uid)
+        // Editor: rename/reorder grocery categories only.
+        || (isMember(familyId)
+            && changedOnly(['categories'])
+            && request.resource.data.categories is list
+            && request.resource.data.categories.size() <= 50)
+        // Self-join with a valid invite code: adds only yourself.
+        || (changedOnly(['members', 'memberProfiles', 'lastJoinCode'])
+            && !(request.auth.uid in resource.data.members)
+            && request.auth.uid in request.resource.data.members
+            && request.resource.data.members.size()
+                 == resource.data.members.size() + 1
+            && resource.data.members.toSet()
+                 .difference(request.resource.data.members.toSet())
+                 .size() == 0
+            && exists(/databases/$(database)/documents/invites/$(request.resource.data.lastJoinCode))
+            && get(/databases/$(database)/documents/invites/$(request.resource.data.lastJoinCode)).data.familyId == familyId
+            && get(/databases/$(database)/documents/invites/$(request.resource.data.lastJoinCode)).data.active == true
+            && get(/databases/$(database)/documents/invites/$(request.resource.data.lastJoinCode)).data.expiresAt
+                 > request.time.toMillis())
+        // Self-leave: removes only yourself (not the owner).
+        || (isMember(familyId)
+            && resource.data.get('ownerUid', '') != request.auth.uid
+            && changedOnly(['members', 'memberProfiles'])
+            && !(request.auth.uid in request.resource.data.members)
+            && request.resource.data.members.size()
+                 == resource.data.members.size() - 1)
+      );
+      allow delete: if false;
+
+      // Shared with editors:
       match /products/{productId} {
-        allow read, write: if isFamilyMember(familyId);
+        allow read, write: if isMember(familyId);
       }
       match /items/{itemId} {
-        allow read, write: if isFamilyMember(familyId);
+        allow read, write: if isMember(familyId);
       }
       match /history/{tripId} {
-        allow read, write: if isFamilyMember(familyId);
+        allow read, write: if isMember(familyId);
       }
       match /dineout/{entryId} {
-        allow read, write: if isFamilyMember(familyId);
+        allow read, write: if isMember(familyId);
       }
+      // Owner ONLY: transactions, month plans, separate budgets,
+      // templates. Editors get permission-denied here.
       match /money/{entryId} {
-        allow read, write: if isFamilyMember(familyId);
+        allow read, write: if isOwner(familyId);
       }
     }
 
-    // Deny everything else.
     match /{document=**} {
       allow read, write: if false;
     }

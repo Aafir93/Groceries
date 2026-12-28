@@ -21,7 +21,7 @@
     <div class="login-card">
       <img class="login-logo" src="icons/icon-192.png" alt="" width="84" height="84">
       <h1>Our Family Basket</h1>
-      <p class="login-sub">Groceries • Dine Out • Money<br>Sign in with your family login</p>
+      <p class="login-sub">Groceries • Dine Out • Money<br><span id="login-mode-sub">Sign in with your family login</span></p>
 
       <div id="demo-banner" class="demo-banner" hidden>
         <strong>Demo mode</strong> — Firebase is not set up yet, so data
@@ -47,6 +47,8 @@
         </button>
       </form>
 
+      <button id="auth-toggle" class="btn btn-ghost btn-block" type="button">
+        New here? Create account</button>
       <button id="demo-button" class="btn btn-ghost btn-block" type="button" hidden>
         Try the demo
       </button>
@@ -71,6 +73,8 @@
           <span id="net-dot" class="net-dot"></span>
           <span id="net-text">Online</span>
         </span>
+        <button id="share-button" class="btn btn-small btn-ghost-light" type="button"
+                title="Sharing & people">👥</button>
         <button id="logout-button" class="btn btn-small btn-ghost-light" type="button">
           Log out
         </button>

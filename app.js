@@ -7,7 +7,11 @@
 
 const CONFIG = window.FAMILY_GROCERIES_CONFIG || {};
 const FB = CONFIG.firebase || {};
-const FAMILY_ID = CONFIG.familyId || "our-family";
+const DEFAULT_FAMILY_ID = CONFIG.familyId || "our-family";
+// The signed-in user's workspace. Aafir's existing data lives in
+// DEFAULT_FAMILY_ID; a brand-new user gets their own family doc
+// (id = their uid), and an invited editor points at the inviter's.
+const activeFamilyId = () => state.familyId || DEFAULT_FAMILY_ID;
 const DEMO_MODE =
   !FB.apiKey || String(FB.apiKey).includes("YOUR_") ||
   !FB.projectId || String(FB.projectId).includes("YOUR_");
@@ -71,7 +75,19 @@ const state = {
   expandedDineoutId: null, // dine-out row with inline details open
   productSearch: "",
   productCategory: "all",
-  budget: null,            // monthly budget (number) or null = not set
+  budget: null,            // overall monthly budget (owner only)
+  groceryBudget: null,     // 🛒 grocery budget; + dineout = Food budget
+  dineoutBudget: null,     // 🍽️ dine-out budget
+  familyId: null,          // workspace this user is currently in
+  role: null,              // "owner" | "editor" (editor: no Money)
+  ownerUid: null,
+  members: [],
+  memberProfiles: {},      // {uid: {username, email, joinedAt}}
+  showShare: false,
+  inviteCode: "",
+  authMode: "login",       // "login" | "signup"
+  moneySearch: "",
+  moneyTemplates: null,    // SINGLE/FAMILY forecast templates (from import)
   addSearch: "",
   addCategory: "all",
   showNewProduct: false,
@@ -169,15 +185,17 @@ const demoStore = {
       if (raw) return JSON.parse(raw);
     } catch (e) { /* fall through */ }
     return { products: [], items: [], history: [], dineout: [], money: [],
-             budgets: {}, monthPlans: {}, categories: null, budget: null, seedVersion: 0 };
+             budgets: {}, monthPlans: {}, categories: null, budget: null,
+             groceryBudget: null, dineoutBudget: null, seedVersion: 0 };
   },
   save() {
     localStorage.setItem(this.key, JSON.stringify({
       products: state.products, items: state.items, history: state.history,
       dineout: state.dineout, money: state.money, budgets: state.budgets,
-      monthPlans: state.monthPlans,
+      monthPlans: state.monthPlans, moneyTemplates: state.moneyTemplates,
       categories: state.categories,
-      budget: state.budget, seedVersion: state.seedVersion
+      budget: state.budget, groceryBudget: state.groceryBudget,
+      dineoutBudget: state.dineoutBudget, seedVersion: state.seedVersion
     }));
   }
 };
@@ -210,10 +228,11 @@ async function initFirebase() {
 }
 
 const colRef = (name) =>
-  fb.fsMod.collection(fb.db, "families", FAMILY_ID, name);
+  fb.fsMod.collection(fb.db, "families", activeFamilyId(), name);
 const docRef = (name, id) =>
-  fb.fsMod.doc(fb.db, "families", FAMILY_ID, name, id);
-const familyDocRef = () => fb.fsMod.doc(fb.db, "families", FAMILY_ID);
+  fb.fsMod.doc(fb.db, "families", activeFamilyId(), name, id);
+const familyDocRef = () => fb.fsMod.doc(fb.db, "families", activeFamilyId());
+const isOwner = () => state.role === "owner";
 
 function subscribeAll() {
   if (DEMO_MODE) {
@@ -225,8 +244,14 @@ function subscribeAll() {
     state.money = data.money || [];
     state.budgets = data.budgets || {};
     state.monthPlans = data.monthPlans || {};
+    state.moneyTemplates = data.moneyTemplates || null;
     state.categories = data.categories || null;
     state.budget = data.budget ?? null;
+    state.groceryBudget = data.groceryBudget ?? null;
+    state.dineoutBudget = data.dineoutBudget ?? null;
+    state.familyId = "demo"; state.role = "owner";
+    state.ownerUid = "demo"; state.members = ["demo"];
+    state.memberProfiles = { demo: { username: state.user?.username || "demo" } };
     state.seedVersion = Number(data.seedVersion) || 0;
     state.familyDocLoaded = true;
     state.productsLoaded = true;
@@ -252,6 +277,20 @@ function subscribeAll() {
   // pending copy on this phone wins until it syncs.
   unsubscribers.push(onSnapshot(familyDocRef(), (snap) => {
     const data = snap.exists() ? snap.data() : {};
+    state.ownerUid = data.ownerUid || null;
+    state.members = Array.isArray(data.members) ? data.members : [];
+    state.memberProfiles = data.memberProfiles || {};
+    // Legacy family (Aafir's) may have no ownerUid yet: the sole
+    // member is the owner (claim writes it; rules allow that once).
+    state.role = (state.ownerUid && state.user &&
+                    state.ownerUid === state.user.uid) ||
+                   (!state.ownerUid && state.members.length === 1 &&
+                    state.user && state.members[0] === state.user.uid)
+      ? "owner" : "editor";
+    if (data.groceryBudget != null)
+      state.groceryBudget = Number(data.groceryBudget) || null;
+    if (data.dineoutBudget != null)
+      state.dineoutBudget = Number(data.dineoutBudget) || null;
     // Custom category list lives on the family doc too; a pending
     // on-phone copy (old rules) wins until it can sync.
     const pendingCats = localStorage.getItem("fgCategoriesPending");
@@ -294,9 +333,9 @@ function subscribeAll() {
   watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
   watch("dineout", "dineout", (a, b) => (b.date || 0) - (a.date || 0));
-  // Money entries; a hidden marker doc holds the separate category
-  // budgets (same trick as the seed marker — no family-doc field).
-  unsubscribers.push(onSnapshot(colRef("money"), (snap) => {
+  // Money is OWNER-ONLY (Firestore rules enforce it too): invited
+  // editors never subscribe, so they never receive financial data.
+  if (isOwner()) unsubscribers.push(onSnapshot(colRef("money"), (snap) => {
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID);
     if (marker && marker.budgets && typeof marker.budgets === "object")
@@ -306,8 +345,10 @@ function subscribeAll() {
       if (d.id.startsWith(PLAN_DOC_PREFIX) && d.plan && d.plan.month)
         state.monthPlans[d.plan.month] = d.plan;
     }
+    const tpl = docs.find((d) => d.id === "__templates__");
+    if (tpl && tpl.templates) state.moneyTemplates = tpl.templates;
     state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID &&
-        !d.id.startsWith(PLAN_DOC_PREFIX))
+        d.id !== "__templates__" && !d.id.startsWith(PLAN_DOC_PREFIX))
       .sort((a, b) => (b.date || 0) - (a.date || 0));
     render();
   }, (err) => {
@@ -371,10 +412,269 @@ function showApp() {
   render();
 }
 
-function enterApp(user) {
+// ---------- workspaces, sharing & roles ----------
+// Every user has a users/{uid} doc pointing at their current
+// family workspace. Aafir's existing workspace is DEFAULT_FAMILY_ID
+// (our-family). A new sign-up gets a fresh family doc (id = uid)
+// with empty lists and their own Money. An invited editor joins
+// the owner's workspace for Groceries + Dine Out only; Money is
+// owner-only in the UI and in Firestore rules.
+function resetWorkspaceData() {
+  stopSubscriptions();
+  state.products = []; state.items = []; state.history = [];
+  state.dineout = []; state.money = []; state.budgets = {};
+  state.monthPlans = {}; state.moneyMonth = null;
+  state.categories = null; state.budget = null;
+  state.groceryBudget = null; state.dineoutBudget = null;
+  state.familyDocLoaded = false; state.productsLoaded = false;
+  state.seedVersion = 0; seedMergeAttempted = false;
+  state.inviteCode = "";
+}
+async function adoptFamily(familyId, data, user) {
+  state.familyId = familyId;
+  state.ownerUid = data.ownerUid || null;
+  state.members = Array.isArray(data.members) ? data.members : [];
+  state.memberProfiles = data.memberProfiles || {};
+  state.role = state.ownerUid === user.uid ||
+    (!state.ownerUid && state.members.length === 1 &&
+     state.members[0] === user.uid) ? "owner" : "editor";
+  const { doc, getDoc, setDoc, updateDoc } = fb.fsMod;
+  // One-time legacy claim: sole member becomes recorded owner.
+  if (!data.ownerUid && state.role === "owner") {
+    try {
+      await updateDoc(doc(fb.db, "families", familyId), {
+        ownerUid: user.uid,
+        ["memberProfiles." + user.uid]: {
+          username: user.username, email: user.email || "",
+          joinedAt: Date.now() } });
+      state.ownerUid = user.uid;
+    } catch (e) { console.warn("owner claim", e); }
+  }
+  try {
+    await setDoc(doc(fb.db, "users", user.uid),
+      { familyId, email: user.email || "", username: user.username,
+        updatedAt: Date.now() }, { merge: true });
+  } catch (e) { console.warn("users doc", e); }
+  void getDoc;
+}
+async function resolveFamily(user) {
+  if (DEMO_MODE) { state.familyId = "demo"; state.role = "owner"; return; }
+  const { doc, getDoc, setDoc } = fb.fsMod;
+  let candidate = null;
+  try {
+    const u = await getDoc(doc(fb.db, "users", user.uid));
+    if (u.exists()) candidate = u.data().familyId || null;
+  } catch (e) { console.warn("users read", e); }
+  // Try the recorded workspace, then the legacy default (Aafir).
+  for (const fid of [candidate, DEFAULT_FAMILY_ID]) {
+    if (!fid) continue;
+    try {
+      const snap = await getDoc(doc(fb.db, "families", fid));
+      if (snap.exists() &&
+          (snap.data().members || []).includes(user.uid)) {
+        await adoptFamily(fid, snap.data(), user);
+        return;
+      }
+    } catch (e) { /* not a member / no access: fall through */ }
+  }
+  // Brand-new user (or removed from a shared workspace): fresh own
+  // workspace, empty lists, own Money. Id = uid, so it is stable.
+  const ownId = user.uid;
+  try {
+    const snap = await getDoc(doc(fb.db, "families", ownId));
+    if (snap.exists() &&
+        (snap.data().members || []).includes(user.uid)) {
+      await adoptFamily(ownId, snap.data(), user);
+      return;
+    }
+    const fresh = {
+      ownerUid: user.uid, members: [user.uid],
+      memberProfiles: { [user.uid]: { username: user.username,
+        email: user.email || "", joinedAt: Date.now() } },
+      categories: DEFAULT_CATEGORY_DEFS.map((c) =>
+        ({ name: c.name, emoji: c.emoji })),
+      monthlyBudget: 0, groceryBudget: 0, dineoutBudget: 0,
+      createdAt: Date.now() };
+    await setDoc(doc(fb.db, "families", ownId), fresh);
+    await adoptFamily(ownId, fresh, user);
+    toast("Welcome! Your own fresh workspace is ready 🎉");
+  } catch (e) {
+    console.error("resolveFamily", e);
+    // Last resort: legacy workspace (rules may still allow owner).
+    state.familyId = DEFAULT_FAMILY_ID; state.role = "editor";
+    toast("Could not set up your workspace — publish the updated " +
+          "Firestore rules, then sign in again.");
+  }
+}
+async function enterApp(user) {
   state.user = user;
   showApp();
+  if (!DEMO_MODE) await resolveFamily(user);
+  else { state.familyId = "demo"; state.role = "owner"; }
   subscribeAll();
+  render();
+}
+function makeInviteCode() {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  let code = "";
+  const buf = new Uint8Array(8);
+  (window.crypto || {}).getRandomValues
+    ? window.crypto.getRandomValues(buf)
+    : buf.forEach((_, i) => buf[i] = Math.random() * 256);
+  for (const b of buf) code += chars[b % chars.length];
+  return code;
+}
+async function createInvite() {
+  if (DEMO_MODE) { toast("Sharing works in the live app, not demo."); return; }
+  if (!isOwner()) { toast("Only the owner can invite people."); return; }
+  const code = makeInviteCode();
+  await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "invites", code), {
+    familyId: activeFamilyId(), ownerUid: state.user.uid,
+    createdBy: state.user.uid, createdAt: Date.now(),
+    expiresAt: Date.now() + 30 * 24 * 3600 * 1000, active: true });
+  state.inviteCode = code;
+  render();
+  toast("Invite code created — share it with your family member");
+}
+async function joinWithCode(rawCode) {
+  const code = String(rawCode || "").trim().toUpperCase();
+  if (!code) { toast("Enter the invite code"); return; }
+  if (DEMO_MODE) { toast("Sharing works in the live app, not demo."); return; }
+  const { doc, getDoc, updateDoc, arrayUnion } = fb.fsMod;
+  const snap = await getDoc(doc(fb.db, "invites", code));
+  if (!snap.exists()) { toast("That invite code was not found."); return; }
+  const inv = snap.data();
+  if (!inv.active || (inv.expiresAt && inv.expiresAt < Date.now())) {
+    toast("That invite code has expired — ask for a new one."); return;
+  }
+  if (inv.familyId === activeFamilyId()) {
+    toast("You are already in this workspace."); return;
+  }
+  await updateDoc(doc(fb.db, "families", inv.familyId), {
+    members: arrayUnion(state.user.uid),
+    ["memberProfiles." + state.user.uid]: {
+      username: state.user.username, email: state.user.email || "",
+      joinedAt: Date.now() },
+    lastJoinCode: code });
+  await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", state.user.uid),
+    { familyId: inv.familyId }, { merge: true });
+  resetWorkspaceData();
+  state.familyId = inv.familyId;
+  await resolveFamily(state.user);
+  state.section = "groceries"; state.showShare = false;
+  subscribeAll(); render();
+  toast("Joined! You can now edit Groceries + Dine Out 🎉");
+}
+async function removeMember(uidToRemove) {
+  const { updateDoc, arrayRemove, deleteField } = fb.fsMod;
+  await updateDoc(familyDocRef(), {
+    members: arrayRemove(uidToRemove),
+    ["memberProfiles." + uidToRemove]: deleteField() });
+  toast("Member removed");
+}
+async function leaveWorkspace() {
+  const { updateDoc, arrayRemove, deleteField } = fb.fsMod;
+  await updateDoc(familyDocRef(), {
+    members: arrayRemove(state.user.uid),
+    ["memberProfiles." + state.user.uid]: deleteField() });
+  resetWorkspaceData();
+  state.familyId = null;
+  await resolveFamily(state.user);
+  state.section = "groceries"; state.showShare = false;
+  subscribeAll(); render();
+  toast("You are back in your own workspace");
+}
+async function switchToOwnWorkspace() {
+  resetWorkspaceData();
+  state.familyId = null;
+  // Point users doc at own family by resolving with candidate=uid:
+  try {
+    await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users", state.user.uid),
+      { familyId: state.user.uid }, { merge: true });
+  } catch (e) { console.warn(e); }
+  await resolveFamily(state.user);
+  state.section = "groceries"; state.showShare = false;
+  subscribeAll(); render();
+}
+function sharePanelHtml() {
+  if (!state.showShare) return "";
+  const owner = isOwner();
+  const memberRows = state.members.map((uid) => {
+    const prof = state.memberProfiles[uid] || {};
+    const label = prof.username || prof.email || uid.slice(0, 8) + "…";
+    const isSelf = state.user && uid === state.user.uid;
+    const isFamOwner = uid === state.ownerUid ||
+      (!state.ownerUid && state.members.length === 1);
+    return `<div class="money-sub-row">
+      <span class="money-sub-name">${esc(label)}${isSelf ? " (you)" : ""}
+        <small class="money-area">${isFamOwner ? "👑 owner · sees Money"
+          : "✏️ editor · Groceries + Dine Out only"}</small></span>
+      ${owner && !isSelf ? `<button type="button" class="btn btn-small btn-ghost"
+        data-remove-member="${esc(uid)}">Remove</button>` : ""}
+    </div>`;
+  }).join("");
+  return `<div class="card form-grid share-panel">
+    <div class="section-label" style="margin:0">👥 Sharing & people</div>
+    <p class="hint" style="margin:0">Editors can view and edit
+      🛒 Groceries and 🍽️ Dine Out. <strong>💰 Money is visible
+      only to the owner</strong> — enforced by the database rules,
+      not just hidden.</p>
+    <div>${memberRows || `<p class="hint">Loading members…</p>`}</div>
+    ${owner ? `<div class="form-row">
+        <button type="button" class="btn btn-small" data-create-invite>
+          🔗 Create invite code</button>
+        ${state.inviteCode ? `<span class="invite-code">${esc(state.inviteCode)}</span>` : ""}
+      </div>
+      ${state.inviteCode ? `<p class="hint" style="margin:0">Share this
+        code (valid 30 days). They sign up in the app first, then tap
+        👥 and enter the code to join as editor.</p>` : ""}` : ""}
+    <form id="join-form" class="form-row">
+      <label class="field">Join another workspace with a code
+        <input id="join-code" autocomplete="off" autocapitalize="characters"
+          placeholder="e.g. ABCD2345"></label>
+      <button type="submit" class="btn btn-small" style="align-self:end">Join</button>
+    </form>
+    ${!owner ? `<div class="form-row">
+        <button type="button" class="btn btn-small btn-ghost" data-leave-workspace>
+          Leave this workspace</button>
+        <button type="button" class="btn btn-small btn-ghost" data-own-workspace>
+          Go to my own workspace</button></div>`
+      : (state.familyId !== state.user?.uid ? `<div class="form-row">
+        <button type="button" class="btn btn-small btn-ghost" data-own-workspace>
+          Go to my own workspace</button></div>` : "")}
+  </div>`;
+}
+function bindSharePanel() {
+  const ci = $("[data-create-invite]");
+  if (ci) ci.onclick = async () => {
+    try { await createInvite(); }
+    catch (e) { console.error(e); toast("Could not create invite — publish the updated Firestore rules."); }
+  };
+  const jf = $("#join-form");
+  if (jf) jf.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try { await joinWithCode($("#join-code").value); }
+    catch (err) { console.error(err); toast("Could not join — check the code / rules."); }
+  });
+  $$("[data-remove-member]").forEach((b) => b.onclick = async () => {
+    if (await confirmDialog("Remove this member? They will lose access " +
+        "to Groceries + Dine Out here (their own workspace stays).", "Remove")) {
+      try { await removeMember(b.dataset.removeMember); }
+      catch (e) { console.error(e); toast("Could not remove member."); }
+    }
+  });
+  const lv = $("[data-leave-workspace]");
+  if (lv) lv.onclick = async () => {
+    if (await confirmDialog("Leave this shared workspace?", "Leave")) {
+      try { await leaveWorkspace(); }
+      catch (e) { console.error(e); toast("Could not leave."); }
+    }
+  };
+  const ow = $("[data-own-workspace]");
+  if (ow) ow.onclick = async () => {
+    try { await switchToOwnWorkspace(); }
+    catch (e) { console.error(e); toast("Could not switch workspace."); }
+  };
 }
 
 async function handleLogin(event) {
@@ -394,23 +694,37 @@ async function handleLogin(event) {
   }
 
   button.disabled = true;
-  button.textContent = "Signing in…";
+  button.textContent = state.authMode === "signup"
+    ? "Creating account…" : "Signing in…";
   try {
     // Accept either a full email address (used as-is) or a friendly
     // username, which maps to a synthetic username@family.local email.
     const cleaned = username.replace(/\s+/g, "");
     const email = cleaned.includes("@") ? cleaned : cleaned + "@family.local";
-    await fb.authMod.signInWithEmailAndPassword(fb.auth, email, password);
+    if (state.authMode === "signup") {
+      if (password.length < 6) {
+        errorEl.textContent = "Password must be at least 6 characters.";
+        errorEl.hidden = false; return;
+      }
+      await fb.authMod.createUserWithEmailAndPassword(
+        fb.auth, email, password);
+      toast("Account created — setting up your own workspace…");
+    } else {
+      await fb.authMod.signInWithEmailAndPassword(fb.auth, email, password);
+    }
     // onAuthStateChanged takes it from here.
   } catch (err) {
     console.error(err);
-    errorEl.textContent =
-      "Sign-in failed. Check the username and password, " +
-      "and that this user was created in Firebase (see README).";
+    errorEl.textContent = state.authMode === "signup"
+      ? "Could not create the account — that email/username may " +
+        "already exist. Try signing in instead."
+      : "Sign-in failed. Check the username and password. " +
+        "New here? Tap “Create account” below.";
     errorEl.hidden = false;
   } finally {
     button.disabled = false;
-    button.textContent = "Sign in";
+    button.textContent = state.authMode === "signup"
+      ? "Create account" : "Sign in";
   }
 }
 
@@ -421,7 +735,11 @@ async function handleLogout() {
   state.dineout = []; state.money = []; state.budgets = {}; state.monthPlans = {};
   state.moneyMonth = null; state.expandedMoneyId = null;
   state.categories = null;
-  state.budget = null; state.familyDocLoaded = false;
+  state.budget = null; state.groceryBudget = null;
+  state.dineoutBudget = null; state.familyId = null;
+  state.role = null; state.ownerUid = null; state.members = [];
+  state.memberProfiles = {}; state.showShare = false;
+  state.familyDocLoaded = false;
   state.productsLoaded = false; state.seedVersion = 0;
   seedMergeAttempted = false;
   if (DEMO_MODE) {
@@ -1131,6 +1449,12 @@ function monthKeyOf(dateMs) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
 }
 const currentMonthKey = () => monthKeyOf(Date.now());
+// "previous-1/2" are pre-2023 aggregates, NOT future months —
+// never compare month keys lexicographically without this guard.
+const isFutureMonth = (ym) =>
+  /^\d{4}-\d{2}$/.test(ym) && ym > currentMonthKey();
+const isCurrentOrFutureMonth = (ym) =>
+  /^\d{4}-\d{2}$/.test(ym) && ym >= currentMonthKey();
 const inMonth = (dateMs, ym) => monthKeyOf(dateMs) === ym;
 function shiftMonth(ym, delta) {
   const [y, m] = ym.split("-").map(Number);
@@ -1172,71 +1496,278 @@ function foodBreakdown(ym) {
 }
 function monthSpentBreakdown() { return foodBreakdown(currentMonthKey()); }
 
-// Full Money totals for one month. If an imported/created month
-// plan exists, its line actuals are the base (sheet history is
-// authoritative) and manual Money entries add on top. Groceries +
-// dine out auto-count as Food only when there is no plan, for
-// future forecast months, or if the plan opts in (autoFood) —
-// imported past/current months already include food actuals in
-// the sheet, so auto-adding would double count.
-function moneySummary(ym) {
-  const entries = state.money.filter((e) => inMonth(e.date, ym));
+// ---------- Sheet-exact Money engine ----------
+// Mirrors Aafir's workbook (Budget + Actual Expense grids) row for
+// row and equation for equation. Row numbers are the sheet's.
+//   Total Income (3)   = Income TOTAL (20) + signed Loan TOTAL (49)
+//   Total Expenses (4) = Living Country (95) + Other (124)
+//                        + Wedding (97) + Transfer net (141)
+//                        Budget sheet also + Investment (131)
+//                        + Budget Adjustment (148)
+//   End Balance (5)    = Starting (2) + Total Income - Total Expenses
+//   Starting (2)       = previous month End (5), same sheet
+//                        (Actual future months gated to 0 in sheet)
+// Loan is signed: positive = received, negative = paid.
+// Early Budget subtotals in the sheet are pasted constants that do
+// not equal their item rows (offsetting reclassifications). Each
+// imported subtotal therefore carries a delta (sheet subtotal minus
+// equation sum at import) so display matches the sheet exactly,
+// while editing an item still moves the subtotal live.
+const SHEET_EQ = {
+  20: [13,14,15,16,17,18],
+  49: Array.from({length: 24}, (_, i) => 24 + i),
+  55: [53,54], 64: [57,58,59,60,61,62,63],
+  75: [66,67,68,69,70,71,72,73,74], 81: [77,78,79,80],
+  93: [83,84,85,86,87,88,89,90,91,92], 95: [55,64,75,81,93],
+  106: [101,102,103,104,105], 115: [108,109,110,111,112,113,114],
+  119: [117,118], 122: [121], 124: [106,115,119,122],
+  131: [128,129], 137: [135,136], 140: [139], 141: [137,140]
+};
+const SUBTOTAL_GROUP = { 20:"income", 49:"loan", 55:"home",
+  64:"daily-living", 75:"transportation", 81:"entertainment",
+  93:"misc", 95:"living-country", 106:"travel-sl",
+  115:"sl-expenses", 119:"education", 122:"other",
+  124:"other-expenses", 131:"investment", 137:"transfer-to-sl",
+  140:"sl-accounts", 141:"transfer", 148:"budget-adjustment" };
+const SUB_ROW = { "Salary":13,"Item Sold":14,"Selma's Income":15,
+  "Loan-Rate Change":16,"Gift":17,"Settlement":18,
+  "Rent":53,"Other Room Related":54,"Food/Living Expense":57,
+  "Phone":58,"Out Door":59,"Clothing":60,"Barber":61,
+  "Selma (Requirement)":62,"My Children":63,"Metro":66,"Taxi":67,
+  "Car":68,"Petrol":69,"Car Maintenance":70,"Isthimara":71,
+  "Traffic Violation":72,"License":73,"Travelling":74,"Netflix":77,
+  "Other Entertainment":78,"Family Entertainment":79,"Badminton":80,
+  "Medical (Own)":83,"Family Visit (Visa & Ticket)":84,
+  "Family Visit Renewal":85,"Family Medical":86,"Umrah/Haj":87,
+  "Phone/iWatch":88,"Friends & Family Treat etc":89,"Office":90,
+  "Saudi Work Visa & Travelling":91,"Purchased Personal Item":92,
+  "Total Wedding Expenses":97,"Airfare & Exit Re-entry":101,
+  "Vacation Expense":102,"Purchasing":103,
+  "SL Transportation/Expense":104,"Airport to AKP (Both Way)":105,
+  "To Home":108,"Family (Other Expense)":109,"Festival":110,
+  "Friends (Sri Lanka)":111,"SLT":112,"To Baby":113,"To Selma":114,
+  "Degree":117,"Professional (MRICS & etc)":118,"Sathka / Zakath":121,
+  "Real Estate":128,"Vellamai":129 };
+const LOAN_ROW_START = 24;
+function eqSum(rows, field, comp) {
+  return (SHEET_EQ[rows] || []).reduce((t, r) => {
+    let v = comp[r] ? (Number(comp[r][field]) || 0) : 0;
+    if (rows === 131 && field === "actual") v = v / 2; // sheet quirk
+    return t + v;
+  }, 0);
+}
+// Materialise subtotal deltas once (at import / first edit) so
+// later item edits move subtotals instead of being absorbed.
+function ensurePlanDeltas(plan) {
+  if (!plan || !Array.isArray(plan.lines) || plan.deltasReady) return;
+  const byRow = {};
+  for (const l of plan.lines) if (l.row) byRow[l.row] = l;
+  for (const l of plan.lines) {
+    if (l.row === 148) { // Budget Adjustment = row146 + delta
+      l.deltaB = Math.round(((Number(l.budget) || 0) -
+        (Number(byRow[146]?.budget) || 0)) * 1e6) / 1e6;
+      l.deltaA = 0;
+      continue;
+    }
+    if (!l.isSubtotal || !SHEET_EQ[l.row]) continue;
+    const comp = {};
+    for (const r of SHEET_EQ[l.row])
+      comp[r] = byRow[r] || { budget: 0, actual: 0 };
+    // 95/124 equations use subtotal rows: use their stored values.
+    l.deltaB = Math.round(((Number(l.budget) || 0) -
+      eqSum(l.row, "budget", comp)) * 1e6) / 1e6;
+    l.deltaA = Math.round(((Number(l.actual) || 0) -
+      eqSum(l.row, "actual", comp)) * 1e6) / 1e6;
+  }
+  plan.deltasReady = true;
+}
+// Compute one month's sheet rows. prevEnd = {budget, actual} of the
+// previous month (for the Starting chain) or null.
+function computePlanRows(ym, prevEnd) {
   const plan = state.monthPlans[ym] || null;
   const lines = plan && Array.isArray(plan.lines) ? plan.lines : [];
-  const sum = (fn) => entries.filter(fn)
-    .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-  const planSum = (type, field) => lines.filter((l) => l.type === type)
-    .reduce((s, l) => s + (Number(l[field]) || 0), 0);
-  const income = sum((e) => e.type === "income") + planSum("income", "actual");
-  const loanPaid = sum((e) => e.type === "loan" && e.direction !== "borrowed") +
-    lines.filter((l) => l.type === "loan")
-      .reduce((s, l) => s + Math.max(-(Number(l.actual) || 0), 0), 0);
-  const loanBorrowed = sum((e) => e.type === "loan" && e.direction === "borrowed") +
-    lines.filter((l) => l.type === "loan")
-      .reduce((s, l) => s + Math.max(Number(l.actual) || 0, 0), 0);
-  const investment = sum((e) => e.type === "investment") +
-    planSum("investment", "actual");
-  const transferNet = planSum("transfer", "actual");
-  const manualExpenses = sum((e) => e.type === "expense");
-  const food = foodBreakdown(ym);
-  const autoFoodCounted = !plan || ym > currentMonthKey() ||
-    !!plan.autoFood || !plan.importedAt;
-  const expenses = manualExpenses + planSum("expense", "actual") +
-    (autoFoodCounted ? food.total : 0);
-  const overallSpent = expenses + transferNet + loanPaid + investment;
-  const balance = income + loanBorrowed - overallSpent;
-  const groupSpent = {}, subSpent = {}, groupBudget = {}, subBudget = {};
-  const addTo = (map, smap, group, sub, amt) => {
-    map[group] = (map[group] || 0) + amt;
-    if (sub) {
-      const k = budgetKey(group, sub);
-      smap[k] = (smap[k] || 0) + amt;
-    }
-  };
+  const comp = {};   // row -> {budget, actual}
+  const lineByRow = {};
   for (const l of lines) {
-    const bud = Number(l.budget) || 0, act = Number(l.actual) || 0;
-    addTo(groupBudget, subBudget, l.group, l.sub, bud);
-    const spentAmt = l.type === "loan" ? Math.max(-act, 0) : act;
-    if (l.type !== "income")
-      addTo(groupSpent, subSpent, l.group, l.sub, spentAmt);
+    if (l.row) {
+      lineByRow[l.row] = l;
+      comp[l.row] = { budget: Number(l.budget) || 0,
+                      actual: Number(l.actual) || 0 };
+    }
   }
+  // Virtual rows for months without an imported plan: budgets from
+  // separate budgets, actuals from entries/food below.
+  if (!plan) {
+    for (const g of allMoneyGroups())
+      for (const sub of g.subs) {
+        const r = SUB_ROW[sub] ||
+          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
+        if (r && !comp[r]) comp[r] = {
+          budget: Number(state.budgets[budgetKey(g.key, sub)]) || 0,
+          actual: 0 };
+      }
+  }
+  const entries = state.money.filter((e) => inMonth(e.date, ym));
+  const food = foodBreakdown(ym);
+  const foodBudget = foodBudgetTotal();
+  // Food/Living budget = Grocery budget + Dine Out budget
+  // (current/future months, when those budgets are set).
+  if (foodBudget != null && isCurrentOrFutureMonth(ym)) {
+    comp[57] = comp[57] || { budget: 0, actual: 0 };
+    comp[57].budget = foodBudget;
+  }
+  // Food actual: imported sheet months are authoritative (no
+  // double count); app-created/current-no-plan months use the
+  // app's groceries + dine out automatically.
+  const autoFoodCounted = !plan || !!plan.autoFood ||
+    (ym === currentMonthKey() && !plan.importedAt);
+  if (autoFoodCounted && !isFutureMonth(ym)) {
+    comp[57] = comp[57] || { budget: 0, actual: 0 };
+    comp[57].actual = food.total;
+  }
+  // Manual Money entries add onto the matching sheet row actual
+  // (signed for loan), so equations include them exactly once.
+  const customByGroup = {};
   for (const e of entries) {
-    if (e.type === "income") continue;
-    if (e.type === "loan" && e.direction === "borrowed") continue;
-    addTo(groupSpent, subSpent, e.group, e.sub, Number(e.amount) || 0);
+    const amt = Number(e.amount) || 0;
+    const signed = e.type === "loan"
+      ? (e.direction === "borrowed" ? amt : -amt) : amt;
+    let r = SUB_ROW[e.sub];
+    if (!r && e.group === "loan") {
+      const loanLine = lines.find((l) => l.group === "loan" &&
+        l.sub.toLowerCase() === String(e.sub).toLowerCase());
+      r = loanLine ? loanLine.row : null;
+    }
+    if (r) {
+      comp[r] = comp[r] || { budget: 0, actual: 0 };
+      comp[r].actual += signed;
+    } else {
+      customByGroup[e.group] = (customByGroup[e.group] || 0) + signed;
+    }
   }
-  if (autoFoodCounted)
-    addTo(groupSpent, subSpent, "daily-living", "Food/Living Expense", food.total);
-  const planOverall = plan
-    ? (Number(plan.overallBudget ?? plan.sheetBudgetExpenses) || 0) : 0;
-  const overallBudget = planOverall || (state.budget || 0);
-  // Sheet overall budget covers expenses+transfer+adjustment (not
-  // loan/investment); without a plan it covers all money out.
-  const overallBudgetSpent = plan && planOverall ? expenses + transferNet : overallSpent;
-  return { entries, plan, income, expenses, manualExpenses, food,
-           autoFoodCounted, loanPaid, loanBorrowed, investment,
-           transferNet, overallSpent, balance, groupSpent, subSpent,
-           groupBudget, subBudget, overallBudget, overallBudgetSpent };
+  // Custom plan lines (no sheet row) feed their group subtotal.
+  for (const l of lines) {
+    if (!l.row && l.custom) {
+      const g = l.group;
+      customByGroup[g] = (customByGroup[g] || 0) + (Number(l.actual) || 0);
+      customByGroup[g + ":budget"] =
+        (customByGroup[g + ":budget"] || 0) + (Number(l.budget) || 0);
+    }
+  }
+  // Subtotals in dependency order (groups, then 95/124/141).
+  const order = [20,49,55,64,75,81,93,106,115,119,122,131,137,140,
+                 95,124,141,148,152,153];
+  for (const r of order) {
+    const line = lineByRow[r];
+    const grp = SUBTOTAL_GROUP[r];
+    if (r === 148) { // Budget Adjustment: budget = row146 (+delta)
+      comp[148] = { budget: (comp[146]?.budget || 0) +
+                      (Number(line?.deltaB) || 0), actual: 0 };
+      continue;
+    }
+    if (r === 152 || r === 153) {
+      const sign = r === 152 ? 1 : -1;
+      const base = r === 152 ? (comp[95]?.budget || 0)
+                             : (comp[124]?.budget || 0);
+      const travel = [101,102,103].reduce(
+        (t, x) => t + (comp[x]?.budget || 0), 0);
+      comp[r] = { budget: line && plan?.importedAt && !plan?.edited
+        ? (Number(line.budget) || 0) : base + sign * travel, actual: 0 };
+      continue;
+    }
+    comp[r] = {
+      budget: eqSum(r, "budget", comp) + (Number(line?.deltaB) || 0) +
+        (customByGroup[grp + ":budget"] || 0),
+      actual: eqSum(r, "actual", comp) + (Number(line?.deltaA) || 0) +
+        (customByGroup[grp] || 0) };
+  }
+  // Header equations.
+  const starting = { budget: 0, actual: 0 };
+  if (plan?.startingOverride) {
+    starting.budget = Number(plan.startingOverride.budget) || 0;
+    starting.actual = Number(plan.startingOverride.actual) || 0;
+  } else if (prevEnd) {
+    starting.budget = prevEnd.budget;
+    // Sheet gates Actual starting to 0 for future imported months.
+    starting.actual = (isFutureMonth(ym) && plan?.importedAt &&
+                       !plan?.autoFood) ? 0 : prevEnd.actual;
+  } else if (plan) {
+    starting.budget = Number(plan.startingBalance?.budget ??
+      comp[2]?.budget) || 0;
+    starting.actual = Number(plan.startingBalance?.actual ??
+      comp[2]?.actual) || 0;
+  }
+  comp[2] = starting;
+  comp[3] = { budget: (comp[20]?.budget || 0) + (comp[49]?.budget || 0),
+              actual: (comp[20]?.actual || 0) + (comp[49]?.actual || 0) };
+  comp[4] = {
+    budget: (comp[95]?.budget || 0) + (comp[124]?.budget || 0) +
+      (comp[97]?.budget || 0) + (comp[131]?.budget || 0) +
+      (comp[141]?.budget || 0) + (comp[148]?.budget || 0),
+    actual: (comp[95]?.actual || 0) + (comp[124]?.actual || 0) +
+      (comp[97]?.actual || 0) + (comp[141]?.actual || 0) };
+  comp[5] = { budget: starting.budget + comp[3].budget - comp[4].budget,
+              actual: starting.actual + comp[3].actual - comp[4].actual };
+  comp[6] = { budget: 0,
+              actual: !isFutureMonth(ym) ? comp[5].budget : 0 };
+  comp[7] = { budget: 0, actual: comp[5].actual - comp[6].actual };
+  return { plan, lines, comp, lineByRow, entries, food, autoFoodCounted };
+}
+// All months computed in order so the Starting chain is live:
+// editing a month moves every later month's starting/end.
+function computeAllMonths() {
+  const months = availableMoneyMonths();
+  const out = {};
+  let prevEnd = null;
+  for (const ym of months) {
+    out[ym] = computePlanRows(ym, prevEnd);
+    prevEnd = out[ym].comp[5];
+  }
+  return out;
+}
+function moneySummary(ym) {
+  const all = computeAllMonths();
+  const c = all[ym] || computePlanRows(ym, null);
+  const comp = c.comp;
+  const plan = c.plan;
+  const loanLines = c.lines.filter((l) => l.group === "loan" && !l.isSubtotal);
+  let loanPaid = 0, loanBorrowed = 0;
+  for (const l of loanLines) {
+    const v = comp[l.row]?.actual || 0;
+    if (v < 0) loanPaid += -v; else loanBorrowed += v;
+  }
+  if (!plan) {
+    for (const e of c.entries.filter((x) => x.type === "loan")) {
+      if (e.direction === "borrowed") loanBorrowed += Number(e.amount) || 0;
+      else loanPaid += Number(e.amount) || 0;
+    }
+  }
+  const groupSpent = {}, subSpent = {}, groupBudget = {}, subBudget = {};
+  for (const [row, grp] of Object.entries(SUBTOTAL_GROUP)) {
+    groupBudget[grp] = comp[row]?.budget || 0;
+    groupSpent[grp] = comp[row]?.actual || 0;
+  }
+  for (const l of c.lines) {
+    if (!l.row || l.isSubtotal || l.isHeader) continue;
+    const k = budgetKey(l.group, l.sub);
+    subBudget[k] = comp[l.row]?.budget || 0;
+    subSpent[k] = comp[l.row]?.actual || 0;
+  }
+  const overallBudget = plan ? (comp[4]?.budget || 0)
+    : (state.budget || comp[4]?.budget || 0);
+  return { entries: c.entries, plan, comp, lines: c.lines,
+    starting: comp[2], totalIncome: comp[3], totalExpenses: comp[4],
+    endBalance: comp[5], variance: comp[7]?.actual || 0,
+    income: comp[3]?.actual || 0, incomeBudget: comp[3]?.budget || 0,
+    expenses: comp[4]?.actual || 0, expensesBudget: comp[4]?.budget || 0,
+    manualExpenses: 0, food: c.food, autoFoodCounted: c.autoFoodCounted,
+    loanPaid, loanBorrowed, loanNet: comp[49]?.actual || 0,
+    investment: comp[131]?.actual || 0,
+    transferNet: comp[141]?.actual || 0,
+    overallSpent: comp[4]?.actual || 0,
+    balance: comp[5]?.actual || 0,
+    groupSpent, subSpent, groupBudget, subBudget,
+    overallBudget, overallBudgetSpent: comp[4]?.actual || 0 };
 }
 // Overall-budget spent this month = ALL money out (expenses incl.
 // groceries/dine out + loan paid + investment).
@@ -1266,6 +1797,77 @@ async function saveBudget(value) {
   render();
 }
 
+// 🛒 Grocery budget + 🍽️ Dine Out budget are separate settings on
+// the family doc; together they automatically become the
+// Food/Living Expense budget in 💰 Money (current/future months).
+const foodBudgetTotal = () =>
+  (state.groceryBudget == null && state.dineoutBudget == null) ? null
+    : (Number(state.groceryBudget) || 0) + (Number(state.dineoutBudget) || 0);
+async function saveFamilyBudgetField(field, value) {
+  if (field === "groceryBudget") state.groceryBudget = value;
+  if (field === "dineoutBudget") state.dineoutBudget = value;
+  render();
+  if (DEMO_MODE) { demoStore.save(); return; }
+  try {
+    await fb.fsMod.updateDoc(familyDocRef(),
+      { [field]: value === null ? 0 : value });
+    toast("Budget saved ✓");
+  } catch (err) {
+    console.error(err);
+    toast("Could not save budget — only the owner can set budgets " +
+          "(publish the updated Firestore rules).");
+  }
+  render();
+}
+async function editFoodBudget(kind) {
+  const isGrocery = kind === "grocery";
+  const current = isGrocery ? state.groceryBudget : state.dineoutBudget;
+  const entered = await amountDialog({
+    title: isGrocery ? "🛒 Grocery budget" : "🍽️ Dine Out budget",
+    message: (isGrocery ? "Monthly budget for groceries."
+                        : "Monthly budget for eating out.") +
+      " Together, Grocery + Dine Out automatically become the " +
+      "Food/Living Expense budget in Money.",
+    value: current ? String(current) : "",
+    okLabel: "Save budget",
+    hint: "Leave empty (or 0) to remove this budget."
+  });
+  if (entered === null) return;
+  const n = Number(entered);
+  if (entered !== "" && (!Number.isFinite(n) || n < 0)) {
+    toast("Please enter a valid amount"); return;
+  }
+  await saveFamilyBudgetField(
+    isGrocery ? "groceryBudget" : "dineoutBudget",
+    !entered || n === 0 ? null : Math.round(n * 100) / 100);
+}
+function foodBudgetCardHtml(kind) {
+  const isGrocery = kind === "grocery";
+  const budget = isGrocery ? state.groceryBudget : state.dineoutBudget;
+  const f = foodBreakdown(currentMonthKey());
+  const spent = isGrocery ? f.groceries : f.dineout;
+  const title = isGrocery ? "🛒 Grocery budget" : "🍽️ Dine Out budget";
+  const editBtn = isOwner()
+    ? `<button type="button" class="btn btn-small ${budget ? "btn-ghost" : ""}"
+         data-edit-food-budget="${kind}">${budget ? "Edit" : "Set budget"}</button>`
+    : "";
+  if (!budget) return `<div class="card budget-card">
+    <div class="budget-head"><span>${title}</span>${editBtn}</div>
+    <p class="hint" style="margin:4px 0 0">Spent this month:
+      <strong>${money(spent)}</strong>.${isOwner()
+        ? " Set a budget to see remaining." : ""}</p></div>`;
+  const remaining = budget - spent;
+  const pct = Math.min(100, Math.round(spent / budget * 100));
+  return `<div class="card budget-card">
+    <div class="budget-head"><span>${title}</span>${editBtn}</div>
+    <div class="budget-remaining ${remaining < 0 ? "over" : ""}">
+      ${remaining < 0 ? money(-remaining) + " over budget"
+                       : money(remaining) + " remaining"}</div>
+    <div class="progress-wrap"><div class="progress-bar ${remaining < 0 ? "over" : ""}"
+      style="width:${pct}%"></div></div>
+    <p class="hint" style="margin:6px 0 0">Spent <strong>${money(spent)}</strong>
+      of ${money(budget)} this month (${pct}%).</p></div>`;
+}
 async function editBudget() {
   const entered = await amountDialog({
     title: "Overall monthly budget",
@@ -1320,6 +1922,8 @@ function budgetCardHtml() {
 
 function bindBudget() {
   $$("[data-edit-budget]").forEach((b) => b.onclick = editBudget);
+  $$("[data-edit-food-budget]").forEach((b) => b.onclick = () =>
+    editFoodBudget(b.dataset.editFoodBudget));
 }
 
 // ============================================================
@@ -1330,8 +1934,15 @@ function render() {
   // Don't yank an in-place editor out from under the user's fingers
   // when a sync snapshot arrives; re-render when editing finishes.
   if (inlineEditing) { renderPending = true; return; }
-  $$("[data-section]").forEach((b) =>
-    b.classList.toggle("active", b.dataset.section === state.section));
+  // Editors never see Money (rules enforce it server-side too).
+  if (!isOwner() && state.section === "money") state.section = "groceries";
+  $$("[data-section]").forEach((b) => {
+    b.hidden = b.dataset.section === "money" && !isOwner();
+    b.classList.toggle("active", b.dataset.section === state.section);
+  });
+  const switcher = $(".section-switcher");
+  if (switcher) switcher.style.gridTemplateColumns =
+    isOwner() ? "1fr 1fr 1fr" : "1fr 1fr";
   const tabBar = $(".tab-bar");
   if (tabBar) tabBar.hidden = state.section !== "groceries";
   document.body.classList.toggle("dineout-section",
@@ -1343,12 +1954,18 @@ function render() {
   badge.hidden = open === 0;
   badge.textContent = open;
 
-  // Overall budget monitors everything together and stays visible
-  // in all top-level sections.
+  // Budget card follows the section: grocery budget in Groceries,
+  // dine-out budget in Dine Out, overall (owner only) in Money.
   const slot = $("#budget-slot");
-  if (slot) { slot.innerHTML = budgetCardHtml(); bindBudget(); }
+  if (slot) {
+    slot.innerHTML = state.section === "money" && isOwner()
+      ? budgetCardHtml()
+      : foodBudgetCardHtml(state.section === "dineout" ? "dineout" : "grocery");
+    bindBudget();
+  }
 
   const view = $("#view");
+  const shareHtml = sharePanelHtml();
   if (state.section === "dineout") {
     view.innerHTML = dineoutView(); bindDineout();
   }
@@ -1360,6 +1977,10 @@ function render() {
   else if (state.tab === "shop") view.innerHTML = shopView(), bindShop();
   else if (state.tab === "products") view.innerHTML = productsView(), bindProducts();
   else if (state.tab === "history") view.innerHTML = historyView(), bindHistory();
+  if (shareHtml) {
+    view.innerHTML = shareHtml + view.innerHTML;
+    bindSharePanel();
+  }
   bindInlineEdits(view);
 }
 
@@ -2714,7 +3335,48 @@ async function setPlanLineAmount(ym, group, sub, type, groupName, field, value) 
     line = { type, group, groupName, sub, budget: 0, actual: 0 };
     plan.lines.push(line);
   }
+  ensurePlanDeltas(plan);
   line[field] = Math.round((Number(value) || 0) * 100) / 100;
+  plan.edited = true;
+  await saveMonthPlan(ym);
+}
+async function setPlanRowAmount(ym, row, field, value) {
+  let plan = state.monthPlans[ym];
+  if (!plan) {
+    plan = { month: ym, label: planLabel(ym),
+             kind: ym > currentMonthKey() ? "forecast" : "current",
+             lines: [], autoFood: true };
+    state.monthPlans[ym] = plan;
+  }
+  if (!Array.isArray(plan.lines)) plan.lines = [];
+  ensurePlanDeltas(plan);
+  if (row === 2) { // Starting Balance override breaks the chain here
+    const cur = moneySummary(ym).starting;
+    plan.startingOverride = { budget: cur.budget, actual: cur.actual,
+      [field]: Math.round((Number(value) || 0) * 100) / 100 };
+    plan.edited = true;
+    await saveMonthPlan(ym);
+    return;
+  }
+  let line = plan.lines.find((l) => l.row === row);
+  if (!line) {
+    // Find the structure item for this row to label the new line.
+    let found = null;
+    for (const g of allMoneyGroups())
+      for (const sub of g.subs) {
+        const r = SUB_ROW[sub] ||
+          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
+        if (r === row) found = { type: g.type, group: g.key,
+                                 groupName: g.name, sub };
+      }
+    line = { row, ...(found || { type: "expense", group: "other",
+             groupName: "Other", sub: "Row " + row }),
+             budget: 0, actual: 0 };
+    plan.lines.push(line);
+    plan.lines.sort((a, b) => (a.row || 999) - (b.row || 999));
+  }
+  line[field] = Math.round((Number(value) || 0) * 100) / 100;
+  plan.edited = true;
   await saveMonthPlan(ym);
 }
 async function importBudgetData(data) {
@@ -2727,11 +3389,25 @@ async function importBudgetData(data) {
     const plan = { ...m, overallBudget:
       Number(m.overallBudget ?? m.sheetBudgetExpenses) || 0,
       importedAt: Date.now() };
+    if (Array.isArray(plan.lines))
+      plan.lines = plan.lines.map((l) => {
+        const { budgetFormulaPattern, actualFormulaPattern, ...rest } = l;
+        void budgetFormulaPattern; void actualFormulaPattern;
+        return rest;
+      });
+    ensurePlanDeltas(plan);
     state.monthPlans[m.month] = plan;
     count++;
     if (!DEMO_MODE)
       await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + m.month),
         { plan });
+  }
+  if (data.parameters?.templates) {
+    state.moneyTemplates = data.parameters.templates;
+    if (!DEMO_MODE) {
+      try { await fb.fsMod.setDoc(docRef("money", "__templates__"),
+        { templates: data.parameters.templates }); } catch (e) {}
+    }
   }
   if (DEMO_MODE) demoStore.save();
   render();
@@ -2751,7 +3427,9 @@ async function addForecastMonth() {
         budget: Number(state.budgets[budgetKey(g.key, sub)]) || 0,
         actual: 0 }))).filter((l) => l.budget);
   state.monthPlans[next] = { month: next, label: monthLabel(next),
-    kind: "forecast", lines,
+    kind: "forecast", lines, autoFood: true,
+    livingWith: src?.livingWith || "",
+    deltasReady: !!src?.deltasReady,
     overallBudget: src ? (Number(src.overallBudget) || 0) : (state.budget || 0),
     createdAt: Date.now() };
   await saveMonthPlan(next);
@@ -2765,71 +3443,193 @@ async function addForecastMonth() {
 // in place. Bars compare budget (light) vs actual (solid).
 function budgetVsActualHtml(ym, s) {
   const plan = s.plan;
-  const groups = [...allMoneyGroups(),
-    { key: "transfer", name: "Transfer", emoji: "🔁", type: "transfer", subs: [] }];
-  if (plan && Array.isArray(plan.lines)) {
-    for (const l of plan.lines) {
-      if (!groups.some((g) => g.key === l.group))
-        groups.push({ key: l.group, name: l.groupName || l.group,
-                      emoji: "💰", type: l.type, subs: [] });
-    }
-  }
-  const amt = (group, sub, type, groupName, field, value) =>
-    `<span class="bva-amt" data-plan-inline="${esc(ym)}|${esc(group)}|` +
-    `${esc(sub)}|${esc(type)}|${esc(groupName)}|${field}" ` +
-    `title="Tap to edit">${money(value)}</span>`;
-  return groups.map((g) => {
-    const subs = [...g.subs];
-    if (plan && Array.isArray(plan.lines))
-      for (const l of plan.lines)
-        if (l.group === g.key && !subs.includes(l.sub)) subs.push(l.sub);
-    if (!subs.length) return "";
-    const gBudget = plan ? (s.groupBudget[g.key] || 0)
-      : (Number(state.budgets[g.key]) || subs.reduce((t, sub) =>
-          t + (Number(state.budgets[budgetKey(g.key, sub)]) || 0), 0));
-    const gActual = g.type === "income"
-      ? subs.reduce((t, sub) => {
-          const l = planLine(ym, g.key, sub);
-          return t + (l ? (Number(l.actual) || 0) : 0); }, 0) +
-        (plan ? 0 : s.income)
-      : (s.groupSpent[g.key] || 0);
-    const maxBar = Math.max(Math.abs(gBudget), Math.abs(gActual), 1);
-    const rows = subs.map((sub) => {
-      const line = planLine(ym, g.key, sub);
-      const k = budgetKey(g.key, sub);
-      const bud = line ? (Number(line.budget) || 0)
-        : (Number(state.budgets[k]) || 0);
-      const act = line ? (Number(line.actual) || 0)
-        : (g.type === "loan" ? 0 : (s.subSpent[k] || 0));
-      if (!plan && !bud && !act) return "";
-      const bal = bud - act;
-      return `<div class="bva-row">
-        <span class="bva-name">${esc(sub)}${line && line.custom
-          ? ` <button type="button" class="icon-btn" data-del-plan-line="${esc(ym)}|${esc(g.key)}|${esc(sub)}" aria-label="Remove item">🗑️</button>` : ""}</span>
-        <span class="bva-cell">${amt(g.key, sub, g.type, g.name, "budget", bud)}</span>
-        <span class="bva-cell">${amt(g.key, sub, g.type, g.name, "actual", act)}</span>
-        <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${money(bal)}</span>
-      </div>`;
-    }).join("");
-    if (plan && !rows) return "";
-    return `<div class="card money-budget-card">
-      <div class="budget-head"><span>${g.emoji} ${esc(g.name)}${
-        g.area ? ` <small class="money-area">${esc(g.area)}</small>` : ""}</span>
-        <span class="meta">Budget ${money(gBudget)} · Actual ${money(gActual)} ·
-          Bal <strong class="${gBudget - gActual < 0 ? "money-over" : ""}">${
-            money(gBudget - gActual)}</strong></span></div>
-      <div class="bva-bars">
-        <div class="bva-bar budget" style="width:${Math.round(Math.abs(gBudget) / maxBar * 100)}%"></div>
-        <div class="bva-bar actual ${Math.abs(gActual) > Math.abs(gBudget) && gBudget ? "over" : ""}" style="width:${Math.round(Math.abs(gActual) / maxBar * 100)}%"></div>
-      </div>
-      <div class="bva-row bva-head"><span class="bva-name">Item</span>
-        <span class="bva-cell">Budget</span><span class="bva-cell">Actual</span>
-        <span class="bva-cell">Bal</span></div>
-      ${rows || `<p class="hint">No amounts yet — tap a budget to set it.</p>`}
+  const comp = s.comp || {};
+  const q = (state.moneySearch || "").trim().toLowerCase();
+  const amt = (row, field, value, editable) => editable
+    ? `<span class="bva-amt" data-plan-row="${esc(ym)}|${row}|${field}"
+         title="Tap to edit">${money(value)}</span>`
+    : money(value);
+  const rowHtml = (label, row, opts = {}) => {
+    const v = comp[row] || { budget: 0, actual: 0 };
+    const bal = v.budget - v.actual;
+    return `<div class="bva-row ${opts.cls || ""}">
+      <span class="bva-name">${esc(label)}${opts.extra || ""}</span>
+      <span class="bva-cell">${amt(row, "budget", v.budget, opts.editable)}</span>
+      <span class="bva-cell">${amt(row, "actual", v.actual, opts.editable)}</span>
+      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${money(bal)}</span>
     </div>`;
-  }).join("");
+  };
+  const head = `<div class="bva-row bva-head"><span class="bva-name">Item</span>
+    <span class="bva-cell">Budget</span><span class="bva-cell">Actual</span>
+    <span class="bva-cell">Bal</span></div>`;
+  // Sheet header rows, exactly as the workbook: Starting, Total
+  // Income, Total Expenses, End Balance (+ variance).
+  let html = `<div class="card money-budget-card sheet-head-card">
+    <div class="budget-head"><span>📊 Sheet summary — ${esc(planLabel(ym))}</span>
+      <span class="meta">${plan?.livingWith
+        ? "Living: " + esc(plan.livingWith) : ""}</span></div>
+    ${head}
+    ${rowHtml("Starting Balance", 2, { cls: "bva-strong", editable: true })}
+    ${rowHtml("Total Income (incl. signed Loan)", 3, { cls: "bva-strong" })}
+    ${rowHtml("Total Expenses", 4, { cls: "bva-strong" })}
+    ${rowHtml("End Balance", 5, { cls: "bva-strong bva-end" })}
+    <div class="bva-row"><span class="bva-name">Variance (Actual End − Projected End)</span>
+      <span class="bva-cell"></span>
+      <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${money(s.variance)}</span>
+      <span class="bva-cell"></span></div>
+    <p class="hint" style="margin:6px 0 0">Equations as in your sheet:
+      Total Income = Income + signed Loan · Total Expenses = Living
+      Country + Other + Wedding + Transfer${plan ? " + Budget Adjustment (Budget)" : ""}
+      · End = Starting + Income − Expenses · next month Starting = this End.</p>
+  </div>`;
+  if (plan && Array.isArray(plan.lines) && plan.lines.some((l) => l.row)) {
+    // Every sheet row, in sheet order, grouped as in the sheet.
+    let currentGroup = null, rows = "";
+    const flush = () => {
+      if (currentGroup && rows) html += `<div class="card money-budget-card">
+        <div class="budget-head"><span>${esc(currentGroup)}</span></div>
+        ${head}${rows}</div>`;
+      rows = "";
+    };
+    for (const l of plan.lines) {
+      if (l.isHeader || l.group === "sheet-header") continue;
+      if (q && !String(l.sub).toLowerCase().includes(q) &&
+          !String(l.groupName || "").toLowerCase().includes(q)) continue;
+      const gName = l.groupName || l.group;
+      if (gName !== currentGroup) { flush(); currentGroup = gName; }
+      const editable = !l.isSubtotal;
+      let extra = "";
+      if (l.row === 57 && foodBudgetTotal() != null &&
+          isCurrentOrFutureMonth(ym))
+        extra = ` <small class="money-area">= 🛒 ${money(state.groceryBudget || 0)} + 🍽️ ${money(state.dineoutBudget || 0)}</small>`;
+      if (l.custom)
+        extra += ` <button type="button" class="icon-btn"
+          data-del-plan-line="${esc(ym)}|${esc(l.group)}|${esc(l.sub)}"
+          aria-label="Remove item">🗑️</button>`;
+      rows += rowHtml(l.sub, l.row,
+        { cls: l.isSubtotal ? "bva-subtotal" : "", editable, extra });
+    }
+    flush();
+    // Custom lines without a sheet row.
+    const customs = plan.lines.filter((l) => !l.row && l.custom &&
+      (!q || String(l.sub).toLowerCase().includes(q)));
+    if (customs.length) html += `<div class="card money-budget-card">
+      <div class="budget-head"><span>Custom items</span></div>${head}` +
+      customs.map((l) => `<div class="bva-row">
+        <span class="bva-name">${esc(l.sub)} <small class="money-area">${esc(l.groupName || l.group)}</small></span>
+        <span class="bva-cell">${money(l.budget)}</span>
+        <span class="bva-cell">${money(l.actual)}</span>
+        <span class="bva-cell">${money((Number(l.budget)||0) - (Number(l.actual)||0))}</span>
+      </div>`).join("") + `</div>`;
+    return html;
+  }
+  // No imported plan: show the full structure with separate budgets.
+  for (const g of allMoneyGroups()) {
+    const subs = g.subs.filter((sub) =>
+      !q || sub.toLowerCase().includes(q));
+    if (!subs.length) continue;
+    html += `<div class="card money-budget-card">
+      <div class="budget-head"><span>${g.emoji} ${esc(g.name)}</span></div>
+      ${head}` + subs.map((sub) => {
+        const r = SUB_ROW[sub] ||
+          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
+        return r ? rowHtml(sub, r, { editable: true }) : "";
+      }).join("") + `</div>`;
+  }
+  return html;
 }
 
+// Loan cumulative balances, end-balance chart, export, templates.
+function loanCumulativeHtml(ym) {
+  const months = availableMoneyMonths().filter((k) => k <= ym || ym.startsWith("previous"));
+  const totals = {};
+  for (const k of availableMoneyMonths()) {
+    if (k > ym && !ym.startsWith("previous")) break;
+    const plan = state.monthPlans[k];
+    if (!plan?.lines) continue;
+    for (const l of plan.lines)
+      if (l.group === "loan" && !l.isSubtotal)
+        totals[l.sub] = (totals[l.sub] || 0) + (Number(l.actual) || 0);
+    if (k === ym) break;
+  }
+  void months;
+  const rows = Object.entries(totals).filter(([, v]) => Math.abs(v) > 0.005)
+    .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  if (!rows.length) return "";
+  return `<div class="card money-budget-card">
+    <div class="budget-head"><span>🤝 Loan balances (cumulative to ${esc(planLabel(ym))})</span></div>
+    <p class="hint" style="margin:4px 0">Positive = received / owed back ·
+      negative = paid out more than received.</p>` +
+    rows.map(([name, v]) => `<div class="money-sub-row">
+      <span class="money-sub-name">${esc(name)}</span>
+      <span class="money-sub-spent ${v < 0 ? "money-over" : "money-in"}">${money(v)}</span>
+    </div>`).join("") + `</div>`;
+}
+function endBalanceChartHtml() {
+  const all = computeAllMonths();
+  const keys = availableMoneyMonths()
+    .filter((k) => /^\d{4}-\d{2}$/.test(k)).slice(-12);
+  if (keys.length < 2) return "";
+  const vals = keys.map((k) => all[k]?.comp[5]?.actual || 0);
+  const max = Math.max(...vals.map(Math.abs), 1);
+  return `<div class="card money-budget-card">
+    <div class="budget-head"><span>📈 End Balance — last ${keys.length} months</span></div>
+    <div class="end-chart">${keys.map((k, i) => `
+      <div class="end-bar-wrap" title="${esc(planLabel(k))}: ${money(vals[i])}">
+        <div class="end-bar ${vals[i] < 0 ? "over" : ""}"
+          style="height:${Math.max(4, Math.round(Math.abs(vals[i]) / max * 64))}px"></div>
+        <small>${esc(k.slice(2))}</small></div>`).join("")}
+    </div></div>`;
+}
+function moneyExtrasHtml(ym, s) {
+  const tpl = state.moneyTemplates;
+  const isForecast = isFutureMonth(ym);
+  return `${endBalanceChartHtml()}${loanCumulativeHtml(ym)}
+  <div class="card form-grid">
+    <div class="section-label" style="margin:0">Tools</div>
+    <div class="form-row">
+      <button type="button" class="btn btn-small" data-export-json>
+        ⬇️ Backup (JSON)</button>
+      <button type="button" class="btn btn-small" data-export-csv>
+        ⬇️ This month (CSV)</button>
+    </div>
+    ${tpl && isForecast && s.plan ? `<div class="form-row">
+      <span class="hint" style="align-self:center">Apply forecast template:</span>
+      <button type="button" class="btn btn-small" data-template="single">SINGLE</button>
+      <button type="button" class="btn btn-small" data-template="family">FAMILY</button>
+    </div>
+    <p class="hint" style="margin:0">Template from your sheet
+      (living: ${esc(s.plan.livingWith || "—")}). Applying overwrites
+      template item budgets for ${esc(planLabel(ym))} only.</p>` : ""}
+  </div>`;
+}
+function downloadFile(name, text, type) {
+  const blob = new Blob([text], { type });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+async function applyTemplate(ym, which) {
+  const tpl = state.moneyTemplates?.[which];
+  const plan = state.monthPlans[ym];
+  if (!tpl || !plan) return;
+  ensurePlanDeltas(plan);
+  let changed = 0;
+  for (const l of plan.lines) {
+    if (l.isSubtotal || l.isHeader) continue;
+    const v = tpl[l.sub] ?? tpl[l.label];
+    if (v != null && Number(l.budget) !== Number(v)) {
+      l.budget = Number(v); changed++;
+    }
+  }
+  plan.livingWith = which === "single" ? "Single" : "Family";
+  plan.edited = true;
+  await saveMonthPlan(ym);
+  toast(`Template ${which.toUpperCase()} applied (${changed} items) ✓`);
+  render();
+}
 function moneyView() {
   const ym = state.moneyMonth || currentMonthKey();
   const s = moneySummary(ym);
@@ -2838,46 +3638,17 @@ function moneyView() {
   const groups = moneyGroups(f.type);
   if (!groups.some((g) => g.key === f.group)) f.group = groups[0].key;
   const group = groups.find((g) => g.key === f.group);
-  if (!group.subs.includes(f.sub)) f.sub = group.subs[0];
+  const groupSubs = [...group.subs];
+  if (s.plan?.lines) for (const l of s.plan.lines)
+    if (l.group === group.key && !l.isSubtotal && !groupSubs.includes(l.sub))
+      groupSubs.push(l.sub);
+  if (!groupSubs.includes(f.sub)) f.sub = groupSubs[0];
   const todayStr = dateInputValue(Date.now());
 
   const summaryCard = (label, value, cls = "") => `
     <div class="money-summary-card ${cls}">
       <span>${label}</span><strong>${money(value)}</strong></div>`;
   const overallRemaining = s.overallBudget ? s.overallBudget - s.overallBudgetSpent : null;
-
-  // Separate budgets: every group + every item.
-  const budgetGroups = allMoneyGroups().filter((g) => g.type !== "income");
-  const budgetsHtml = budgetGroups.map((g) => {
-    const spent = s.groupSpent[g.key] || 0;
-    const budget = Number(state.budgets[g.key]) || 0;
-    const subs = g.subs.map((sub) => {
-      const k = budgetKey(g.key, sub);
-      const subSpentAmt = s.subSpent[k] || 0;
-      const subBudget = Number(state.budgets[k]) || 0;
-      return `<div class="money-sub-row">
-        <span class="money-sub-name">${esc(sub)}</span>
-        <span class="money-sub-spent">${money(subSpentAmt)}${
-          subBudget ? " / " + money(subBudget) : ""}</span>
-        <button type="button" class="btn btn-small btn-ghost"
-          data-budget-key="${esc(k)}" data-budget-label="${esc(sub)}">
-          ${subBudget ? "Edit" : "Set budget"}</button>
-      </div>${subBudget ? budgetProgressHtml(subSpentAmt, subBudget) : ""}`;
-    }).join("");
-    return `<div class="card money-budget-card">
-      <div class="budget-head">
-        <span>${g.emoji} ${esc(g.name)}${
-          g.area ? ` <small class="money-area">${esc(g.area)}</small>` : ""}</span>
-        <button type="button" class="btn btn-small ${budget ? "btn-ghost" : ""}"
-          data-budget-key="${esc(g.key)}" data-budget-label="${esc(g.name)}">
-          ${budget ? "Edit budget" : "Set budget"}</button>
-      </div>
-      <div class="meta">Spent <strong>${money(spent)}</strong>${
-        budget ? "" : " · no separate budget set"}</div>
-      ${budgetProgressHtml(spent, budget)}
-      <div class="money-subs">${subs}</div>
-    </div>`;
-  }).join("");
 
   // Entries grouped by type, then group.
   const entryHtml = (e) => {
@@ -2949,7 +3720,7 @@ function moneyView() {
   const kindLabel = s.plan
     ? (s.plan.kind === "forecast" ? "🔮 Forecast"
        : ym === currentMonthKey() ? "📍 Current month" : "🗂️ History")
-    : (ym > currentMonthKey() ? "🔮 Forecast" : "📍 Current month");
+    : (isFutureMonth(ym) ? "🔮 Forecast" : "📍 Current month");
   return `<h2>💰 Money</h2>
     <div class="money-month-nav">
       <button type="button" class="btn btn-small" data-money-month="-1"
@@ -2978,7 +3749,7 @@ function moneyView() {
         <button type="button" class="btn btn-small" data-add-forecast>
           🔮 Add forecast month</button>
       </div>
-      ${s.plan && ym > currentMonthKey() ? `<button type="button"
+      ${s.plan && isFutureMonth(ym) ? `<button type="button"
         class="btn btn-small btn-ghost" data-delete-forecast="${esc(ym)}">
         🗑️ Delete this forecast month</button>` : ""}
       ${s.plan && !s.autoFoodCounted ? `<p class="hint" style="margin:0">
@@ -2987,13 +3758,18 @@ function moneyView() {
         forecast months auto-count them.</p>` : ""}
     </div>
     <div class="money-summary">
-      ${summaryCard("💵 Income", s.income, "in")}
-      ${summaryCard("🧾 Expenses", s.expenses)}
-      ${summaryCard("🤝 Loan paid", s.loanPaid)}
-      ${summaryCard("📈 Investment", s.investment)}
-      ${s.loanBorrowed ? summaryCard("🤝 Loan borrowed", s.loanBorrowed, "in") : ""}
-      ${summaryCard("⚖️ Balance", s.balance, s.balance >= 0 ? "in" : "over")}
+      ${summaryCard("🏦 Starting Balance", s.starting.actual)}
+      ${summaryCard("💵 Total Income", s.income, "in")}
+      ${summaryCard("🧾 Total Expenses", s.expenses)}
+      ${summaryCard("⚖️ End Balance", s.balance, s.balance >= 0 ? "in" : "over")}
+      ${summaryCard("🔮 Projected End (Budget)", s.endBalance.budget)}
+      ${summaryCard("↔️ Variance", s.variance, s.variance >= 0 ? "in" : "over")}
     </div>
+    <p class="hint" style="text-align:center;margin:0 0 10px">
+      Budget: Income ${money(s.incomeBudget)} · Expenses ${money(s.expensesBudget)}
+      · Loan net ${money(s.loanNet)} (paid ${money(s.loanPaid)} /
+      received ${money(s.loanBorrowed)}) · Transfer ${money(s.transferNet)}</p>
+    ${moneyExtrasHtml(ym, s)}
     <div class="card budget-card">
       <div class="budget-head"><span>💰 Overall budget — ${esc(planLabel(ym))}</span>
         <button type="button" class="btn btn-small btn-ghost" data-edit-budget>
@@ -3004,12 +3780,11 @@ function moneyView() {
             ? money(-overallRemaining) + " over budget"
             : money(overallRemaining) + " remaining"}</div>
         ${budgetProgressHtml(s.overallBudgetSpent, s.overallBudget)}
-        <p class="hint">${s.plan
-          ? "Sheet overall: expenses + transfer. Loan paid " + money(s.loanPaid) +
-            " and investment " + money(s.investment) + " are tracked separately."
-          : "Overall spent = expenses " + money(s.expenses) +
-            " + loan paid " + money(s.loanPaid) +
-            " + investment " + money(s.investment) + "."}</p>`
+        <p class="hint">Sheet Total Expenses (row 4): Living Country +
+          Other + Wedding + Transfer${s.plan ? " + Budget Adjustment on Budget" : ""}.
+          Food budget = 🛒 ${money(state.groceryBudget || 0)} +
+          🍽️ ${money(state.dineoutBudget || 0)} =
+          ${money(foodBudgetTotal() || 0)}.</p>`
       : `<p class="hint">Spent <strong>${money(s.overallBudgetSpent)}</strong> in
           ${esc(planLabel(ym))}. Set an overall budget to see remaining.</p>`}
     </div>
@@ -3027,7 +3802,7 @@ function moneyView() {
               g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>
       </div>
       <label class="field">Item
-        <select id="money-sub">${group.subs.map((sub) =>
+        <select id="money-sub">${groupSubs.map((sub) =>
           `<option value="${esc(sub)}" ${f.sub === sub ? "selected" : ""}>${
             esc(sub)}</option>`).join("")}</select></label>
       ${f.type === "loan" ? `<label class="field">Direction
@@ -3052,12 +3827,18 @@ function moneyView() {
         enter them again here.</p>
     </form>
 
-    <div class="section-label">Entries — ${esc(planLabel(ym))}</div>
+    <div class="section-label">App entries — ${esc(planLabel(ym))}</div>
+    <p class="hint" style="margin-bottom:10px">Entries you add here feed
+      the matching sheet row below. The Budget vs Actual table is the
+      sheet itself — totals there are authoritative.</p>
     ${typeSections || `<div class="card empty"><span class="big">💰</span>
       No entries in ${esc(planLabel(ym))} yet.<br>Add income, expenses,
       loan payments or investment above.</div>`}
 
     <div class="section-label">Budget vs Actual — ${esc(planLabel(ym))}</div>
+    <label class="field" style="margin-bottom:10px">🔎 Search items
+      <input id="money-search" autocomplete="off" value="${esc(state.moneySearch)}"
+        placeholder="e.g. petrol, Selma, rent"></label>
     <p class="hint" style="margin-bottom:10px">Separate budget for every
       category and item, plus the overall budget above. Tap any Budget
       or Actual amount to edit it in place. Loan amounts are signed:
@@ -3177,6 +3958,64 @@ function bindMoney() {
       });
     };
   });
+  $$("[data-plan-row]").forEach((el) => {
+    el.classList.add("inline-editable");
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const [ym, rowStr, field] = el.dataset.planRow.split("|");
+      const row = Number(rowStr);
+      const current = moneySummary(ym).comp[row]?.[field] || 0;
+      openInlineEditor(el, current, "signed", async (raw) => {
+        const value = raw === "" ? 0 : Number(raw);
+        if (!Number.isFinite(value)) {
+          toast("Please enter a valid amount"); return;
+        }
+        await setPlanRowAmount(ym, row, field, value);
+        toast("Saved ✓ totals & balances updated");
+      });
+    };
+  });
+  const searchEl = $("#money-search");
+  if (searchEl) searchEl.addEventListener("input", () => {
+    state.moneySearch = searchEl.value;
+    const pos = searchEl.selectionStart;
+    render();
+    const again = $("#money-search");
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  });
+  $$("[data-template]").forEach((b) => b.onclick = async () => {
+    if (await confirmDialog(
+      `Apply ${b.dataset.template.toUpperCase()} template to ` +
+      `${planLabel(ymNow)} budget?`, "Apply")) {
+      try { await applyTemplate(ymNow, b.dataset.template); }
+      catch (e) { console.error(e); toast("Could not apply template."); }
+    }
+  });
+  const expJson = $("[data-export-json]");
+  if (expJson) expJson.onclick = () => {
+    downloadFile("our-family-basket-backup.json", JSON.stringify({
+      exportedAt: new Date().toISOString(),
+      monthPlans: state.monthPlans, money: state.money,
+      budgets: state.budgets, products: state.products,
+      items: state.items, history: state.history,
+      dineout: state.dineout }, null, 2), "application/json");
+    toast("Backup downloaded — keep it private 🔒");
+  };
+  const expCsv = $("[data-export-csv]");
+  if (expCsv) expCsv.onclick = () => {
+    const s = moneySummary(ymNow);
+    const lines = (s.plan?.lines || []).filter((l) => l.row);
+    const csv = ["Row,Item,Group,Budget,Actual,Bal"].concat(
+      lines.map((l) => {
+        const v = s.comp[l.row] || { budget: 0, actual: 0 };
+        const q = (x) => '"' + String(x ?? "").replace(/"/g, '""') + '"';
+        return [l.row, q(l.sub), q(l.groupName || l.group),
+          v.budget.toFixed(2), v.actual.toFixed(2),
+          (v.budget - v.actual).toFixed(2)].join(",");
+      })).join("\n");
+    downloadFile(`money-${ymNow}.csv`, csv, "text/csv");
+    toast("CSV downloaded");
+  };
   $$("[data-del-plan-line]").forEach((b) => b.onclick = async () => {
     const [ym, group, sub] = b.dataset.delPlanLine.split("|");
     const plan = state.monthPlans[ym];
@@ -3300,6 +4139,25 @@ async function boot() {
     enterApp({ uid: "demo", username: "demo" });
   });
   $("#logout-button").addEventListener("click", handleLogout);
+  const shareBtn = $("#share-button");
+  if (shareBtn) shareBtn.addEventListener("click", () => {
+    state.showShare = !state.showShare; render();
+  });
+  const authToggle = $("#auth-toggle");
+  if (authToggle) authToggle.addEventListener("click", () => {
+    state.authMode = state.authMode === "signup" ? "login" : "signup";
+    const signup = state.authMode === "signup";
+    $("#login-button").textContent = signup ? "Create account" : "Sign in";
+    authToggle.textContent = signup
+      ? "Already have an account? Sign in"
+      : "New here? Create account";
+    const sub = $("#login-mode-sub");
+    if (sub) sub.textContent = signup
+      ? "Create your account — you get your own fresh workspace"
+      : "Sign in with your family login";
+    $("#login-password").autocomplete =
+      signup ? "new-password" : "current-password";
+  });
   $$("[data-section]").forEach((b) => b.addEventListener("click", () => {
     state.section = b.dataset.section;
     render();
@@ -3314,7 +4172,16 @@ async function boot() {
 
   if ("serviceWorker" in navigator &&
       (location.protocol === "https:" || location.hostname === "localhost")) {
-    navigator.serviceWorker.register("sw.js").catch((e) =>
+    navigator.serviceWorker.register("sw.js").then((reg) => {
+      reg.addEventListener("updatefound", () => {
+        const nw = reg.installing;
+        if (nw) nw.addEventListener("statechange", () => {
+          if (nw.state === "installed" &&
+              navigator.serviceWorker.controller)
+            toast("✨ App updated — close & reopen to get the new version");
+        });
+      });
+    }).catch((e) =>
       console.warn("Service worker registration failed", e));
   }
 
@@ -3333,7 +4200,7 @@ async function boot() {
       if (user) {
         const username = (user.email || "").split("@")[0] || "family";
         if (!state.user || state.user.uid !== user.uid) {
-          enterApp({ uid: user.uid, username });
+          enterApp({ uid: user.uid, username, email: user.email || "" });
         }
       } else {
         stopSubscriptions();

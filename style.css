@@ -386,3 +386,16 @@ body.dineout-section .view {
 .bva-bar.actual{background:var(--green-500)}
 .bva-bar.actual.over{background:var(--danger)}
 #money-month-select{font-weight:700;color:var(--green-900);border:1px solid var(--sage-200);border-radius:10px;padding:6px;background:#fff;max-width:55vw}
+
+/* Sheet-exact Money + sharing */
+.bva-strong{font-weight:800;background:var(--sage-100,#eef5f0)}
+.bva-subtotal{font-weight:700;border-top:2px solid var(--sage-200)}
+.bva-end{color:var(--green-900)}
+.sheet-head-card{border:1.5px solid var(--green-500)}
+.share-panel{margin-bottom:14px}
+.invite-code{font-size:1.3rem;font-weight:800;letter-spacing:.18em;color:var(--green-900);align-self:center}
+.end-chart{display:flex;align-items:flex-end;gap:4px;margin-top:10px;overflow-x:auto}
+.end-bar-wrap{flex:1;min-width:26px;text-align:center}
+.end-bar{background:var(--green-500);border-radius:4px 4px 0 0;margin:0 auto;width:70%}
+.end-bar.over{background:var(--danger)}
+.end-bar-wrap small{color:var(--muted);font-size:.62rem}

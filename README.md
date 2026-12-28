@@ -308,3 +308,32 @@ previous month's budget forward, editable; future forecast months
 can be deleted. Imported past/current months use sheet actuals as
 authoritative (groceries/dine out are not auto-added on top);
 future months auto-count groceries + dine out as Food.
+
+## Sheet-exact Money, accounts & sharing (v8)
+
+- **Money mirrors the workbook equations exactly**: Total Income =
+  Income + signed Loan; Total Expenses = Living Country + Other +
+  Wedding + Transfer (+ Investment + Budget Adjustment on Budget);
+  End = Starting + Income − Expenses; next month Starting = End.
+  Every sheet row (headers, subtotals, adjustment, transfer) is
+  shown Budget | Actual | Bal; tap an item amount to edit — totals,
+  end balance and later months' starting balances update live.
+  Re-import the v2 budget file once after updating so subtotal
+  deltas (early-sheet pasted constants) are captured.
+- **Food budget** = 🛒 Grocery budget + 🍽️ Dine Out budget (set in
+  those sections; owner only). It feeds Food/Living Expense budget
+  for current/future months, shown as a composition in Money.
+- **Accounts**: anyone can Create account (email or username) and
+  gets their own fresh workspace (empty lists, own Money).
+- **Sharing**: owner taps 👥 → Create invite code; the other person
+  signs up, taps 👥, enters the code, and joins as editor —
+  Groceries + Dine Out editable, **Money owner-only in Firestore
+  rules** (editors cannot read it at all). Owner can remove members;
+  editors can leave / return to their own workspace.
+- **Publish the new `firestore.rules`** for accounts/sharing/Money
+  privacy. The legacy sole member claims `ownerUid` automatically
+  on first load; no console step needed beyond publishing rules.
+- Extras: Money search, loan cumulative balances, end-balance
+  chart, JSON backup + CSV export, SINGLE/FAMILY forecast template
+  apply (templates come from the private import, stored in
+  Firestore — never in app code), PWA update notice.
