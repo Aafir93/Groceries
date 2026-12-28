@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v21";
+const APP_VERSION = "v22";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -123,7 +123,10 @@ const state = {
   showForecastList: false, // End Balance: strip vs full list
   showTemplatePopup: false, // Single/Family template popup open
   templateMonth: null,     // month the template popup targets
-  splitwiseRolloverMonth: null // last month Splitwise rollover ran
+  splitwiseRolloverMonth: null, // last month Splitwise rollover ran
+  newItemDraft: null,      // Money ＋ New item draft (auto-saves)
+  templateApplyWhich: null, // "single" | "family" in template popup
+  saveStatus: ""           // Saving… / ✓ Saved indicator text
 };
 let inlineEditing = false; // an in-place editor is open; hold re-renders
 let renderPending = false;
@@ -206,6 +209,308 @@ function amountDialog({ title, message, value = "", okLabel = "Save",
     input.select();
   });
 }
+
+
+// ============================================================
+//  Auto-save indicator + Undo/Redo (Ctrl+Z, like a reset)
+//  Every edit auto-saves immediately (blur/Enter/change) — no
+//  Save button needed. Before a Money change we snapshot ONLY
+//  the affected docs (month plans / entries / accounts /
+//  templates / budgets), so ↩ Undo restores exactly those and
+//  the sheet equations recompute from the restored data.
+//  Stacks live in memory + sessionStorage (per workspace), so
+//  undo survives a reload in the same tab session.
+// ============================================================
+let savePending = 0;
+let saveHideTimer = null;
+function setSaveIndicator(text, cls = "", hideAfter = 0) {
+  state.saveStatus = text;
+  document.querySelectorAll(".save-indicator").forEach((el) => {
+    el.textContent = text;
+    el.className = "save-indicator " + cls +
+      (el.id === "save-indicator" ? "" : " save-indicator-inline");
+    el.hidden = !text;
+  });
+  clearTimeout(saveHideTimer);
+  if (hideAfter) saveHideTimer = setTimeout(() => {
+    if (!savePending) setSaveIndicator("");
+  }, hideAfter);
+}
+function beginSave() {
+  savePending++;
+  setSaveIndicator("Saving…", "saving");
+}
+function endSave(ok = true) {
+  savePending = Math.max(0, savePending - 1);
+  if (savePending) return;
+  if (ok) setSaveIndicator("✓ Saved", "saved", 1800);
+  else setSaveIndicator("⚠️ Could not save", "save-error", 3200);
+}
+async function withSaveIndicator(fn) {
+  beginSave();
+  try { const r = await fn(); endSave(true); return r; }
+  catch (err) { endSave(false); throw err; }
+}
+
+const cloneData = (v) => v == null ? v
+  : (typeof structuredClone === "function"
+      ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
+let undoStack = [];
+let redoStack = [];
+let undoTxnDepth = 0;
+let applyingUndo = false;
+let undoLoadedFor = null;
+const undoStorageKey = () =>
+  "fgMoneyUndo:" + (state.familyId || (DEMO_MODE ? "demo" : ""));
+function persistUndoStacks() {
+  try {
+    let undo = undoStack.slice(-30), redo = redoStack.slice(-30);
+    let raw = JSON.stringify({ undo, redo });
+    // Session storage is small; a full import snapshot can be
+    // large. Drop oldest entries until it fits (in-memory stack
+    // keeps everything for this session regardless).
+    while (raw.length > 1500000 && (undo.length > 1 || redo.length)) {
+      if (undo.length > 1) undo = undo.slice(1);
+      else redo = redo.slice(1);
+      raw = JSON.stringify({ undo, redo });
+    }
+    if (raw.length <= 1500000)
+      sessionStorage.setItem(undoStorageKey(), raw);
+  } catch (e) { /* private mode / quota: memory-only undo */ }
+}
+function loadUndoStacks() {
+  const key = undoStorageKey();
+  if (undoLoadedFor === key) return;
+  undoLoadedFor = key;
+  undoStack = []; redoStack = [];
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (raw) {
+      const data = JSON.parse(raw);
+      if (Array.isArray(data.undo)) undoStack = data.undo;
+      if (Array.isArray(data.redo)) redoStack = data.redo;
+    }
+  } catch (e) { /* memory-only */ }
+}
+// Scope: {plans:[ym], docs:{money:[id],history:[id],...},
+//         accounts:true, templates:true, budgets:true,
+//         familyBudget:true}
+function captureUndoPatch(scope = {}) {
+  const patch = {};
+  if (scope.plans?.length) {
+    patch.plans = {};
+    for (const ym of scope.plans)
+      patch.plans[ym] = state.monthPlans[ym]
+        ? cloneData(state.monthPlans[ym]) : null;
+  }
+  if (scope.docs) {
+    patch.docs = {};
+    for (const [col, ids] of Object.entries(scope.docs)) {
+      patch.docs[col] = {};
+      for (const id of ids || []) {
+        const doc = (state[col] || []).find((d) => d.id === id);
+        patch.docs[col][id] = doc ? cloneData(doc) : null;
+      }
+    }
+  }
+  if (scope.accounts) patch.accounts = {
+    accounts: cloneData(state.accounts),
+    slBaseRate: state.slBaseRate,
+    splitwiseRolloverMonth: state.splitwiseRolloverMonth };
+  if (scope.templates)
+    patch.templates = cloneData(state.moneyTemplates);
+  if (scope.budgets) patch.budgets = cloneData(state.budgets);
+  if (scope.familyBudget) patch.familyBudget = state.budget;
+  return patch;
+}
+function scopeFromPatch(patch) {
+  const scope = {};
+  if (patch.plans) scope.plans = Object.keys(patch.plans);
+  if (patch.docs) {
+    scope.docs = {};
+    for (const [col, docs] of Object.entries(patch.docs))
+      scope.docs[col] = Object.keys(docs);
+  }
+  if (patch.accounts) scope.accounts = true;
+  if ("templates" in patch) scope.templates = true;
+  if ("budgets" in patch) scope.budgets = true;
+  if ("familyBudget" in patch) scope.familyBudget = true;
+  return scope;
+}
+function pushUndoEntry(label, before) {
+  if (applyingUndo || !before) return;
+  // Money undo is owner-only (editors never see Money); grocery /
+  // dine-out edit snapshots are fine for whoever made the edit.
+  undoStack.push({ label, before, at: Date.now(),
+                   familyId: state.familyId });
+  if (undoStack.length > 30) undoStack = undoStack.slice(-30);
+  redoStack = [];
+  persistUndoStacks();
+}
+// Run fn as one undoable change: snapshot affected docs BEFORE
+// the auto-save, push one stack entry (nested calls fold in).
+async function withMoneyUndo(label, scope, fn) {
+  if (undoTxnDepth > 0 || applyingUndo) return fn();
+  const before = captureUndoPatch(scope);
+  undoTxnDepth++;
+  try {
+    const result = await fn();
+    const after = captureUndoPatch(scope);
+    if (JSON.stringify(before) !== JSON.stringify(after))
+      pushUndoEntry(label, before);
+    return result;
+  } catch (err) {
+    // Partial writes (e.g. import) still deserve an undo path.
+    const after = captureUndoPatch(scope);
+    if (JSON.stringify(before) !== JSON.stringify(after))
+      pushUndoEntry(label, before);
+    throw err;
+  } finally { undoTxnDepth--; }
+}
+async function applyUndoPatch(patch) {
+  // Mutate local state first so figures recompute instantly,
+  // then persist the restored docs.
+  if (patch.plans) for (const [ym, plan] of Object.entries(patch.plans)) {
+    if (plan) state.monthPlans[ym] = cloneData(plan);
+    else delete state.monthPlans[ym];
+  }
+  if (patch.docs) for (const [col, docs] of Object.entries(patch.docs)) {
+    for (const [id, doc] of Object.entries(docs)) {
+      state[col] = (state[col] || []).filter((d) => d.id !== id);
+      if (doc) state[col].push(cloneData(doc));
+    }
+  }
+  if (patch.accounts) {
+    state.accounts = cloneData(patch.accounts.accounts);
+    state.slBaseRate = patch.accounts.slBaseRate;
+    state.splitwiseRolloverMonth =
+      patch.accounts.splitwiseRolloverMonth;
+    state.accountsLoaded = true;
+    if (typeof hasAccountAnchors === "function" &&
+        hasAccountAnchors(state.accounts)) backupAccounts();
+    else {
+      try { localStorage.removeItem(accountsBackupKey()); }
+      catch (e) {}
+    }
+  }
+  if ("templates" in patch)
+    state.moneyTemplates = cloneData(patch.templates);
+  if ("budgets" in patch) state.budgets = cloneData(patch.budgets);
+  if ("familyBudget" in patch) state.budget = patch.familyBudget;
+  render();
+  if (DEMO_MODE) { demoStore.save(); return; }
+  const ops = [];
+  if (patch.plans) for (const [ym, plan] of Object.entries(patch.plans))
+    ops.push(plan
+      ? ["set", docRef("money", PLAN_DOC_PREFIX + ym), { plan }]
+      : ["delete", docRef("money", PLAN_DOC_PREFIX + ym)]);
+  if (patch.docs) for (const [col, docs] of Object.entries(patch.docs))
+    for (const [id, doc] of Object.entries(docs)) {
+      if (!doc) ops.push(["delete", docRef(col, id)]);
+      else { const { id: _id, ...rest } = doc;
+             ops.push(["set", docRef(col, id), rest]); }
+    }
+  if (patch.accounts) ops.push(["set", docRef("money", "__accounts__"),
+    { accounts: state.accounts, slBaseRate: state.slBaseRate,
+      splitwiseRolloverMonth: state.splitwiseRolloverMonth || null },
+    { merge: true }]);
+  if ("templates" in patch) ops.push(["set",
+    docRef("money", "__templates__"),
+    { templates: state.moneyTemplates }, { merge: true }]);
+  if ("budgets" in patch) ops.push(["set",
+    docRef("money", BUDGETS_MARKER_ID),
+    { budgets: state.budgets }, { merge: true }]);
+  const writeBatch = fb?.fsMod?.writeBatch;
+  if (writeBatch) {
+    for (let n = 0; n < ops.length; n += 400) {
+      const batch = writeBatch(fb.db);
+      for (const [kind, ref, data, opts] of ops.slice(n, n + 400)) {
+        if (kind === "delete") batch.delete(ref);
+        else if (opts) batch.set(ref, data, opts);
+        else batch.set(ref, data);
+      }
+      await batch.commit();
+    }
+  } else {
+    for (const [kind, ref, data, opts] of ops) {
+      if (kind === "delete") await fb.fsMod.deleteDoc(ref);
+      else if (opts) await fb.fsMod.setDoc(ref, data, opts);
+      else await fb.fsMod.setDoc(ref, data);
+    }
+  }
+  if ("familyBudget" in patch)
+    await fb.fsMod.updateDoc(familyDocRef(),
+      { monthlyBudget: state.budget === null ? 0 : state.budget });
+  syncFoodPoolMirror();
+  render();
+}
+async function doUndoRedo(direction) {
+  loadUndoStacks();
+  const from = direction === "undo" ? undoStack : redoStack;
+  const to = direction === "undo" ? redoStack : undoStack;
+  const entry = from[from.length - 1];
+  if (!entry) {
+    toast(direction === "undo" ? "Nothing to undo" : "Nothing to redo");
+    return;
+  }
+  from.pop();
+  // Snapshot current state of the same docs = the redo/undo entry.
+  const current = captureUndoPatch(scopeFromPatch(entry.before));
+  applyingUndo = true;
+  try {
+    await withSaveIndicator(() => applyUndoPatch(entry.before));
+    to.push({ label: entry.label, before: current, at: Date.now(),
+              familyId: state.familyId });
+    persistUndoStacks();
+    toast((direction === "undo" ? "↩ Undid: " : "↪ Redid: ") +
+          entry.label);
+  } catch (err) {
+    console.error(err);
+    from.push(entry); // keep it so the user can retry
+    toast("Could not " + direction + " — check connection.");
+  } finally {
+    applyingUndo = false;
+    lastRenderSig = null;
+    render();
+    if (state.showTemplatePopup) renderTemplatePopup();
+  }
+}
+const undoMoneyChange = () => doUndoRedo("undo");
+const redoMoneyChange = () => doUndoRedo("redo");
+// Auto-save a details form on change/blur (no Save button):
+// collect() returns the patch object; save(patch) persists it.
+// Only saves when something actually changed.
+function bindAutoSaveForm(form, collect, save) {
+  let last = JSON.stringify(collect());
+  let timer = null, saving = null;
+  const flush = async () => {
+    clearTimeout(timer);
+    if (saving) await saving;
+    const patch = collect();
+    const sig = JSON.stringify(patch);
+    if (sig === last) return true;
+    saving = (async () => {
+      try { await save(patch); last = sig; return true; }
+      catch (err) {
+        console.error(err); toast("Could not save — try again.");
+        return false;
+      } finally { saving = null; }
+    })();
+    return saving;
+  };
+  const schedule = () => {
+    clearTimeout(timer);
+    timer = setTimeout(flush, 250);
+  };
+  form.addEventListener("input", schedule);
+  form.addEventListener("change", flush);
+  form.addEventListener("focusout", schedule);
+  form.addEventListener("submit", (e) => { e.preventDefault(); flush(); });
+  return flush;
+}
+const autoSaveHintHtml =
+  `<p class="hint" style="margin:0">✨ Auto-saves as you edit — ` +
+  `no Save button needed.</p>`;
 
 // ---------- online / offline indicator ----------
 function renderNet() {
@@ -302,6 +607,7 @@ function scheduleRender() {
 }
 
 function subscribeAll() {
+  loadUndoStacks();
   if (DEMO_MODE) {
     const data = demoStore.load();
     state.products = data.products || [];
@@ -323,6 +629,7 @@ function subscribeAll() {
     state.historyLoaded = true; state.dineoutLoaded = true;
     state.moneyLoaded = true; state.accountsLoaded = true;
     state.familyId = "demo"; state.role = "owner";
+    loadUndoStacks();
     state.ownerUid = "demo"; state.members = ["demo"];
     state.memberProfiles = { demo: { username: state.user?.username || "demo" } };
     state.seedVersion = Number(data.seedVersion) || 0;
@@ -653,14 +960,16 @@ function liveBadgeHtml() {
 async function createDoc(collection, data) {
   data = { ...data, updatedAt: Date.now(),
            updatedBy: state.user ? state.user.username : "" };
-  if (DEMO_MODE) {
-    const doc = { id: uid(), ...data };
-    state[collection].push(doc);
-    demoStore.save(); render();
-    return doc;
-  }
-  const ref = await fb.fsMod.addDoc(colRef(collection), data);
-  return { id: ref.id, ...data };
+  return withSaveIndicator(async () => {
+    if (DEMO_MODE) {
+      const doc = { id: uid(), ...data };
+      state[collection].push(doc);
+      demoStore.save(); render();
+      return doc;
+    }
+    const ref = await fb.fsMod.addDoc(colRef(collection), data);
+    return { id: ref.id, ...data };
+  });
 }
 const RESERVED_DOC_IDS = new Set(["__accounts__", "__templates__",
   "__budgets__", "__seed_version__"]);
@@ -676,23 +985,27 @@ async function updateDocById(collection, id, patch) {
     throw new Error("Reserved document: " + id);
   patch = { ...patch, updatedAt: Date.now(),
             updatedBy: state.user ? state.user.username : "" };
-  if (DEMO_MODE) {
-    const doc = state[collection].find((d) => d.id === id);
-    if (doc) Object.assign(doc, patch);
-    demoStore.save(); render();
-    return;
-  }
-  await fb.fsMod.updateDoc(docRef(collection, id), patch);
+  await withSaveIndicator(async () => {
+    if (DEMO_MODE) {
+      const doc = state[collection].find((d) => d.id === id);
+      if (doc) Object.assign(doc, patch);
+      demoStore.save(); render();
+      return;
+    }
+    await fb.fsMod.updateDoc(docRef(collection, id), patch);
+  });
 }
 async function deleteDocById(collection, id) {
   if (isReservedDocId(collection, id))
     throw new Error("Reserved document: " + id);
-  if (DEMO_MODE) {
-    state[collection] = state[collection].filter((d) => d.id !== id);
-    demoStore.save(); render();
-    return;
-  }
-  await fb.fsMod.deleteDoc(docRef(collection, id));
+  await withSaveIndicator(async () => {
+    if (DEMO_MODE) {
+      state[collection] = state[collection].filter((d) => d.id !== id);
+      demoStore.save(); render();
+      return;
+    }
+    await fb.fsMod.deleteDoc(docRef(collection, id));
+  });
 }
 
 // ============================================================
@@ -738,6 +1051,8 @@ function resetWorkspaceData() {
   state.familyDocLoaded = false; state.productsLoaded = false;
   state.seedVersion = 0; seedMergeAttempted = false;
   state.inviteCode = "";
+  state.newItemDraft = null;
+  undoStack = []; redoStack = []; undoLoadedFor = null;
 }
 function rememberMembership(familyId, data, user) {
   const ownerUid = data.ownerUid || null;
@@ -1236,12 +1551,15 @@ function groupTitleHtml(key, extra = "") {
 async function saveCategories(list) {
   state.categories = list;
   render();
-  if (DEMO_MODE) { demoStore.save(); return true; }
+  if (DEMO_MODE) { demoStore.save(); setSaveIndicator("✓ Saved", "saved", 1800); return true; }
+  beginSave();
   try {
     await fb.fsMod.updateDoc(familyDocRef(), { categories: list });
+    endSave(true);
     localStorage.removeItem("fgCategoriesPending");
     return true;
   } catch (err) {
+    endSave(false);
     // Old published rules don't allow the categories field yet.
     console.error(err);
     localStorage.setItem("fgCategoriesPending", JSON.stringify(list));
@@ -1716,7 +2034,7 @@ function openInlineEditor(el, currentValue, type, onSave) {
     if (finished) return;
     finished = true;
     inlineEditing = false;
-    if (save) {
+    if (save && input.value.trim() !== String(currentValue ?? "").trim()) {
       try { await onSave(input.value.trim()); }
       catch (err) { console.error(err); toast("Could not save — try again."); }
     }
@@ -1774,11 +2092,18 @@ function startInlineEdit(el) {
       }
     }
     const patch = { [field]: value };
+    const undoLabel = (collection === "money" ? "Money entry edit"
+      : collection === "dineout" ? "Dine-out edit"
+      : collection === "history" ? "Trip edit" : "Edit") +
+      (doc.name || doc.sub ? " — " + (doc.name || doc.sub) : "");
+    const beforePatch = captureUndoPatch(
+      { docs: { [collection]: [id] } });
     // Editing a transfer amount keeps received amount in sync.
     if (collection === "money" && field === "amount" &&
         doc.type === "transfer" && Number(doc.rate) > 0)
       patch.receivedAmount = Math.round(value * Number(doc.rate) * 100) / 100;
     await updateDocById(collection, id, patch);
+    pushUndoEntry(undoLabel, beforePatch);
     // Renamed to something recognizable while sitting in Produce/
     // Other? Re-segregate it into its proper category.
     if (field === "name" &&
@@ -1787,7 +2112,7 @@ function startInlineEdit(el) {
       await updateDocById(collection, id,
         { category: resolveCategoryKey(guessCategory(value)) });
     }
-    toast("Saved ✓");
+    toast("Saved ✓ auto-saved");
   });
 }
 
@@ -1895,7 +2220,7 @@ function monthLabel(ym) {
 function inCurrentMonth(dateMs) { return inMonth(dateMs, currentMonthKey()); }
 function planLabel(ym) {
   const plan = state.monthPlans[ym];
-  if (plan && plan.label) return plan.label;
+  if (plan && plan.label && plan.label !== ym) return plan.label;
   if (/^\d{4}-\d{2}$/.test(ym)) return monthLabel(ym);
   return ym;
 }
@@ -2345,6 +2670,13 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
       actual: eqSum(r, "actual", comp) + (Number(line?.deltaA) || 0) +
         (customByGroup[grp] || 0) };
   }
+  // Custom Wedding items feed row 97 directly (it is an item
+  // row in Total Expenses, not a group subtotal).
+  if (customByGroup.wedding || customByGroup["wedding:budget"]) {
+    comp[97] = comp[97] || { budget: 0, actual: 0 };
+    comp[97].budget += customByGroup["wedding:budget"] || 0;
+    comp[97].actual += customByGroup.wedding || 0;
+  }
   // Header equations.
   const starting = { budget: 0, actual: 0 };
   if (plan?.startingOverride) {
@@ -2401,7 +2733,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
                   ? comp[145].budget : 0) - comp[7].actual,
                 actual: 0 };
   return { plan, lines, comp, lineByRow, entries, food, foodDetail,
-           autoFoodCounted };
+           autoFoodCounted, customByGroup };
 }
 // All months computed in order so the Starting chain is live:
 // editing a month moves every later month's starting/end.
@@ -2435,9 +2767,11 @@ function computeAllMonths() {
       const delta = c.comp[49] || { budget: 0, actual: 0 };
       c.comp[49] = {
         budget: loanRows.reduce((t, r) => t + (c.comp[r]?.budget || 0), 0) +
-          (c.lineByRow[49]?.deltaB || 0),
+          (c.lineByRow[49]?.deltaB || 0) +
+          (c.customByGroup?.["loan:budget"] || 0),
         actual: loanRows.reduce((t, r) => t + (c.comp[r]?.actual || 0), 0) +
-          (c.lineByRow[49]?.deltaA || 0) };
+          (c.lineByRow[49]?.deltaA || 0) +
+          (c.customByGroup?.loan || 0) };
       void delta;
       c.comp[3] = { budget: (c.comp[20]?.budget || 0) + c.comp[49].budget,
                     actual: (c.comp[20]?.actual || 0) + c.comp[49].actual };
@@ -2517,17 +2851,23 @@ function moneySummary(ym) {
 function monthSpent() { return moneySummary(currentMonthKey()).overallSpent; }
 
 async function saveBudget(value) {
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo("Overall budget edit",
+      { familyBudget: true }, () => saveBudget(value));
   // value: number > 0, or null to clear.
   state.budget = value;
   localStorage.setItem("fgBudgetLocal", value === null ? "" : String(value));
   render();
-  if (DEMO_MODE) { demoStore.save(); return; }
+  if (DEMO_MODE) { demoStore.save(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
+  beginSave();
   try {
     await fb.fsMod.updateDoc(familyDocRef(),
       { monthlyBudget: value === null ? 0 : value });
+    endSave(true);
     localStorage.removeItem("fgBudgetPending");
     toast(value === null ? "Budget cleared" : "Monthly budget saved");
   } catch (err) {
+    endSave(false);
     // Most likely the published Firestore rules predate budget support.
     // Keep it on this phone so it still works; it syncs once the
     // updated firestore.rules are published and the budget is re-saved.
@@ -2883,12 +3223,20 @@ function render() {
   const active = document.activeElement;
   const activeId = active && active.id &&
     $("#view").contains(active) ? active.id : null;
-  const activeValue = activeId && "value" in active
+  const activeForm = !activeId && active?.closest
+    ? active.closest("form") : null;
+  const activeFormKey = activeForm
+    ? Object.entries(activeForm.dataset || {})
+        .map(([k, v]) => `[data-${k.replace(/[A-Z]/g,
+          (c) => "-" + c.toLowerCase())}="${v}"]`).join("")
+    : null;
+  const activeName = activeForm && active.name ? active.name : null;
+  const activeValue = (activeId || activeName) && "value" in active
     ? active.value : null;
-  const selStart = activeId && active.selectionStart != null
-    ? active.selectionStart : null;
-  const selEnd = activeId && active.selectionEnd != null
-    ? active.selectionEnd : null;
+  const selStart = (activeId || activeName) &&
+    active.selectionStart != null ? active.selectionStart : null;
+  const selEnd = (activeId || activeName) &&
+    active.selectionEnd != null ? active.selectionEnd : null;
 
   const slot = $("#budget-slot");
   if (slot) { slot.innerHTML = slotHtml; bindBudget(); }
@@ -2899,8 +3247,10 @@ function render() {
   bindInlineEdits(view);
   renderTemplatePopup();
 
-  if (activeId) {
-    const el = document.getElementById(activeId);
+  if (activeId || (activeFormKey && activeName)) {
+    const el = activeId ? document.getElementById(activeId)
+      : document.querySelector(
+          `form${activeFormKey} [name="${activeName}"]`);
     if (el) {
       if (activeValue !== null && "value" in el &&
           el.value !== activeValue) el.value = activeValue;
@@ -3436,9 +3786,9 @@ function listView() {
         </div>
         <label class="field">Note (optional)
           <input name="note" value="${esc(i.note || "")}" placeholder="e.g. low fat"></label>
+        ${autoSaveHintHtml}
         <div class="confirm-actions">
-          <button type="button" class="btn btn-ghost" data-details-cancel>Cancel</button>
-          <button type="submit" class="btn btn-primary">Save</button>
+          <button type="button" class="btn btn-primary" data-details-cancel>Done</button>
         </div>
       </form>` : ""}`;
     }
@@ -3467,23 +3817,21 @@ function bindList() {
   };
   void step; // inc/dec/edit/remove: document delegation (bindGlobalTaps)
   $$("[data-item-details]").forEach((form) => {
-    form.querySelector("[data-details-cancel]").onclick = () => {
+    const get = (n) => form.querySelector(`[name="${n}"]`).value;
+    const flush = bindAutoSaveForm(form, () => ({
+        category: get("category"), unit: get("unit"),
+        shop: get("shop").trim(), note: get("note").trim(),
+        emoji: get("emoji").trim() || categoryEmoji(get("category"))
+      }), async (patch) => {
+        const before = captureUndoPatch(
+          { docs: { items: [form.dataset.itemDetails] } });
+        await updateDocById("items", form.dataset.itemDetails, patch);
+        pushUndoEntry("Grocery item edit", before);
+      });
+    form.querySelector("[data-details-cancel]").onclick = async () => {
+      await flush();
       state.expandedItemId = null; render();
     };
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const get = (n) => form.querySelector(`[name="${n}"]`).value;
-      try {
-        await updateDocById("items", form.dataset.itemDetails, {
-          category: get("category"), unit: get("unit"),
-          shop: get("shop").trim(), note: get("note").trim(),
-          emoji: get("emoji").trim() || categoryEmoji(get("category"))
-        });
-        state.expandedItemId = null;
-        toast("Saved ✓");
-        render();
-      } catch (err) { console.error(err); toast("Could not save."); }
-    });
   });
   // (remove: document delegation)
 }
@@ -3786,9 +4134,9 @@ function productsView() {
             <label class="field">Emoji
               <input name="emoji" maxlength="4" value="${esc(p.emoji || "")}"></label>
           </div>
+          ${autoSaveHintHtml}
           <div class="confirm-actions">
-            <button type="button" class="btn btn-ghost" data-details-cancel>Cancel</button>
-            <button type="submit" class="btn btn-primary">Save</button>
+            <button type="button" class="btn btn-primary" data-details-cancel>Done</button>
           </div>
         </form>` : ""}`;
       }).join("")).join("")}`;
@@ -3867,23 +4215,21 @@ function bindProducts() {
     render();
   });
   $$("[data-product-details]").forEach((form) => {
-    form.querySelector("[data-details-cancel]").onclick = () => {
+    const get = (n) => form.querySelector(`[name="${n}"]`).value;
+    const flush = bindAutoSaveForm(form, () => ({
+        category: get("category"), unit: get("unit"),
+        shop: get("shop").trim(),
+        emoji: get("emoji").trim() || categoryEmoji(get("category"))
+      }), async (patch) => {
+        const before = captureUndoPatch(
+          { docs: { products: [form.dataset.productDetails] } });
+        await updateDocById("products", form.dataset.productDetails, patch);
+        pushUndoEntry("Product edit", before);
+      });
+    form.querySelector("[data-details-cancel]").onclick = async () => {
+      await flush();
       state.expandedProductId = null; render();
     };
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const get = (n) => form.querySelector(`[name="${n}"]`).value;
-      try {
-        await updateDocById("products", form.dataset.productDetails, {
-          category: get("category"), unit: get("unit"),
-          shop: get("shop").trim(),
-          emoji: get("emoji").trim() || categoryEmoji(get("category"))
-        });
-        state.expandedProductId = null;
-        toast("Saved ✓");
-        render();
-      } catch (err) { console.error(err); toast("Could not save."); }
-    });
   });
   $$("[data-del-prod]").forEach((b) => b.onclick = async () => {
     const p = state.products.find((x) => x.id === b.dataset.delProd);
@@ -4064,10 +4410,10 @@ function historyView() {
                 inputmode="decimal" value="${esc(trip.total ?? "")}"></label>
           </div>
           <p class="hint">Moving the date moves this trip's total to
-            that month in Money Food/Living.</p>
+            that month in Money Food/Living. ✨ Auto-saves as you
+            edit — ↩ Undo / Ctrl+Z brings it back.</p>
           <div class="confirm-actions">
-            <button type="button" class="btn btn-ghost" data-trip-cancel>Cancel</button>
-            <button type="submit" class="btn btn-primary">Save</button>
+            <button type="button" class="btn btn-primary" data-trip-cancel>Done</button>
           </div>
         </form>` : ""}
       </div>`;
@@ -4082,34 +4428,31 @@ function bindHistory() {
     render();
   });
   $$("[data-trip-details]").forEach((form) => {
-    form.querySelector("[data-trip-cancel]").onclick = () => {
-      state.expandedTripId = null; render();
+    const trip = state.history.find(
+      (t) => t.id === form.dataset.tripDetails);
+    if (!trip) return;
+    const flush = bindAutoSaveForm(form, () => {
+        const dateVal = form.querySelector('[name="date"]').value;
+        const total = Number(form.querySelector('[name="total"]').value);
+        return { date: dateVal
+            ? new Date(dateVal + "T12:00:00").getTime() : trip.date,
+          total: Number.isFinite(total) && total >= 0
+            ? Math.round(total * 100) / 100 : trip.total };
+      }, async (patch) => {
+        const before = captureUndoPatch(
+          { docs: { history: [trip.id] } });
+        await updateDocById("history", trip.id, patch);
+        pushUndoEntry("Trip edit — Money month updated", before);
+      });
+    form.querySelector("[data-trip-cancel]").onclick = async () => {
+      await flush();
+      const t2 = state.history.find((t) => t.id === trip.id);
+      state.expandedTripId = null;
+      if (t2) state.foodMonth =
+        monthKeyOf(t2.date) === currentMonthKey()
+          ? null : monthKeyOf(t2.date);
+      render();
     };
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const trip = state.history.find(
-        (t) => t.id === form.dataset.tripDetails);
-      if (!trip) return;
-      const dateVal = form.querySelector('[name="date"]').value;
-      const total = Number(form.querySelector('[name="total"]').value);
-      if (!Number.isFinite(total) || total < 0) {
-        toast("Please enter a valid total"); return;
-      }
-      const date = dateVal
-        ? new Date(dateVal + "T12:00:00").getTime() : trip.date;
-      if (!await confirmDialog(
-        `Save trip as ${money(total)} in ${monthLabel(monthKeyOf(date))}? ` +
-        "Money Food/Living updates for that month.", "Save")) return;
-      try {
-        await updateDocById("history", trip.id,
-          { date, total: Math.round(total * 100) / 100 });
-        state.expandedTripId = null;
-        state.foodMonth = monthKeyOf(date) === currentMonthKey()
-          ? null : monthKeyOf(date);
-        toast("Trip saved ✓ Money month updated");
-        render();
-      } catch (err) { console.error(err); toast("Could not save."); }
-    });
   });
   $$("[data-del-trip]").forEach((b) => b.onclick = async () => {
     const trip = state.history.find((t) => t.id === b.dataset.delTrip);
@@ -4170,9 +4513,9 @@ function dineoutView() {
           <input name="note" value="${esc(e.note || "")}"
                  placeholder="e.g. family dinner"></label>
       </div>
+      ${autoSaveHintHtml}
       <div class="confirm-actions">
-        <button type="button" class="btn btn-ghost" data-details-cancel>Cancel</button>
-        <button type="submit" class="btn btn-primary">Save</button>
+        <button type="button" class="btn btn-primary" data-details-cancel>Done</button>
       </div>
     </form>` : ""}`;
   };
@@ -4269,28 +4612,30 @@ function bindDineout() {
     render();
   });
   $$("[data-dineout-details]").forEach((form) => {
-    form.querySelector("[data-details-cancel]").onclick = () => {
-      state.expandedDineoutId = null; render();
-    };
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const get = (n) => form.querySelector(`[name="${n}"]`).value;
-      const dateVal = get("date");
-      try {
-        await updateDocById("dineout", form.dataset.dineoutDetails, {
-          note: get("note").trim(),
+    const get = (n) => form.querySelector(`[name="${n}"]`).value;
+    const flush = bindAutoSaveForm(form, () => {
+        const dateVal = get("date");
+        const cur = state.dineout.find(
+          (x) => x.id === form.dataset.dineoutDetails);
+        return { note: get("note").trim(),
           date: dateVal ? new Date(dateVal + "T12:00:00").getTime()
-                        : Date.now()
-        });
-        state.expandedDineoutId = null;
-        state.foodMonth = monthKeyOf(dateVal
-          ? new Date(dateVal + "T12:00:00").getTime() : Date.now())
-          === currentMonthKey() ? null
-          : monthKeyOf(new Date(dateVal + "T12:00:00").getTime());
-        toast("Saved ✓ Money month updated");
-        render();
-      } catch (err) { console.error(err); toast("Could not save."); }
-    });
+                        : (cur?.date || Date.now()) };
+      }, async (patch) => {
+        const before = captureUndoPatch(
+          { docs: { dineout: [form.dataset.dineoutDetails] } });
+        await updateDocById("dineout", form.dataset.dineoutDetails, patch);
+        pushUndoEntry("Dine-out edit — Money month updated", before);
+      });
+    form.querySelector("[data-details-cancel]").onclick = async () => {
+      await flush();
+      const e2 = state.dineout.find(
+        (x) => x.id === form.dataset.dineoutDetails);
+      state.expandedDineoutId = null;
+      if (e2) state.foodMonth =
+        monthKeyOf(e2.date) === currentMonthKey()
+          ? null : monthKeyOf(e2.date);
+      render();
+    };
   });
   $$("[data-del-dineout]").forEach((b) => b.onclick = async () => {
     const e = state.dineout.find((x) => x.id === b.dataset.delDineout);
@@ -4309,11 +4654,14 @@ function bindDineout() {
 // budget (monthlyBudget). Groceries + dine out auto-count once as
 // Daily Living → Food/Living Expense; they are not transactions.
 async function saveBudgets() {
-  if (DEMO_MODE) { demoStore.save(); render(); return; }
+  if (DEMO_MODE) { demoStore.save(); render(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
+  beginSave();
   try {
     await fb.fsMod.setDoc(docRef("money", BUDGETS_MARKER_ID),
       { budgets: state.budgets }, { merge: true });
+    endSave(true);
   } catch (err) {
+    endSave(false);
     console.error(err);
     toast("Budget kept on this phone — publish the updated " +
           "Firestore rules to share it.");
@@ -4329,17 +4677,24 @@ const isPlanMonthKey = (ym) =>
   /^(\d{4}-\d{2}|previous-[12])$/.test(String(ym || ""));
 async function saveMonthPlan(ym) {
   if (!isPlanMonthKey(ym)) throw new Error("Bad plan month: " + ym);
-  if (DEMO_MODE) { demoStore.save(); render(); return; }
-  await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + ym),
-    { plan: state.monthPlans[ym] });
-  render();
+  await withSaveIndicator(async () => {
+    if (DEMO_MODE) { demoStore.save(); render(); return; }
+    await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + ym),
+      { plan: state.monthPlans[ym] });
+    render();
+  });
 }
 async function deleteMonthPlan(ym) {
   if (!isPlanMonthKey(ym)) throw new Error("Bad plan month: " + ym);
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo("Delete forecast month " + planLabel(ym),
+      { plans: [ym] }, () => deleteMonthPlan(ym));
   delete state.monthPlans[ym];
-  if (DEMO_MODE) { demoStore.save(); render(); return; }
-  await fb.fsMod.deleteDoc(docRef("money", PLAN_DOC_PREFIX + ym));
-  render();
+  await withSaveIndicator(async () => {
+    if (DEMO_MODE) { demoStore.save(); render(); return; }
+    await fb.fsMod.deleteDoc(docRef("money", PLAN_DOC_PREFIX + ym));
+    render();
+  });
 }
 function planLine(ym, group, sub) {
   const plan = state.monthPlans[ym];
@@ -4347,6 +4702,11 @@ function planLine(ym, group, sub) {
   return plan.lines.find((l) => l.group === group && l.sub === sub) || null;
 }
 async function setPlanLineAmount(ym, group, sub, type, groupName, field, value) {
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo(
+      `Money edit — ${sub} ${field} (${planLabel(ym)})`,
+      { plans: [ym] },
+      () => setPlanLineAmount(ym, group, sub, type, groupName, field, value));
   // Food/Living is the shared pool (row 57): same handling as
   // editing it in the sheet table, wherever it is edited from.
   if (group === "daily-living" && sub === "Food/Living Expense")
@@ -4370,6 +4730,10 @@ async function setPlanLineAmount(ym, group, sub, type, groupName, field, value) 
   await saveMonthPlan(ym);
 }
 async function setPlanRowAmount(ym, row, field, value) {
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo(
+      `Money edit — row ${row} ${field} (${planLabel(ym)})`,
+      { plans: [ym] }, () => setPlanRowAmount(ym, row, field, value));
   let plan = state.monthPlans[ym];
   if (!plan) {
     plan = { month: ym, label: planLabel(ym),
@@ -4436,6 +4800,11 @@ async function importBudgetData(data) {
   if (!data || data.format !== "our-family-basket-budget-import" ||
       !Array.isArray(data.months))
     throw new Error("Not a budget import file");
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo("Budget import (" + data.months.length +
+      " months)", { plans: data.months.map((m) => m.month)
+        .filter(isPlanMonthKey), accounts: true, templates: true },
+      () => withSaveIndicator(() => importBudgetData(data)));
   let count = 0;
   for (const m of data.months) {
     if (!isPlanMonthKey(m.month) || !Array.isArray(m.lines)) continue;
@@ -4509,12 +4878,20 @@ async function importBudgetData(data) {
   render();
   return count;
 }
-async function addForecastMonth() {
+function nextForecastMonthKey() {
   const months = availableMoneyMonths()
     .filter((k) => /^\d{4}-\d{2}$/.test(k));
   const base = months[months.length - 1] || currentMonthKey();
-  const next = shiftMonth(base > currentMonthKey() ? base : currentMonthKey(), 1);
-  if (state.monthPlans[next]) { state.moneyMonth = next; render(); return; }
+  return shiftMonth(base > currentMonthKey() ? base : currentMonthKey(), 1);
+}
+async function addForecastMonth(which = null) {
+  const months = availableMoneyMonths()
+    .filter((k) => /^\d{4}-\d{2}$/.test(k));
+  const base = months[months.length - 1] || currentMonthKey();
+  const next = nextForecastMonthKey();
+  if (state.monthPlans[next]) {
+    state.moneyMonth = next; render(); return next;
+  }
   const src = state.monthPlans[base];
   const lines = src && Array.isArray(src.lines)
     ? src.lines.map((l) => ({ ...l, actual: 0 }))
@@ -4522,17 +4899,29 @@ async function addForecastMonth() {
         type: g.type, group: g.key, groupName: g.name, sub,
         budget: Number(state.budgets[budgetKey(g.key, sub)]) || 0,
         actual: 0 }))).filter((l) => l.budget);
+  const beforeForecast = captureUndoPatch({ plans: [next] });
   state.monthPlans[next] = { month: next, label: monthLabel(next),
     kind: "forecast", lines, autoFood: true,
     livingWith: src?.livingWith || "",
     deltasReady: !!src?.deltasReady,
     overallBudget: src ? (Number(src.overallBudget) || 0) : (state.budget || 0),
     createdAt: Date.now() };
+  let applied = 0;
+  if (which === "single" || which === "family")
+    applied = applyTemplateToPlan(state.monthPlans[next], which, next);
   await saveMonthPlan(next);
+  pushUndoEntry("Add forecast month " + monthLabel(next) +
+    (applied ? " + apply " + which.toUpperCase() + " template" : ""),
+    beforeForecast);
   state.moneyMonth = next;
+  state.templateMonth = next;
   toast("Forecast month added: " + monthLabel(next) +
-        " (copied previous budget — tap amounts to edit)");
+        (applied
+          ? " ✓ " + which.toUpperCase() + " template applied (" +
+            applied + " items) — ↩ Undo / Ctrl+Z recalls it"
+          : " (copied previous budget — tap amounts to edit)"));
   render();
+  return next;
 }
 // Budget vs Actual table for the selected month: every group/item,
 // budget (forecast) vs actual vs balance, tap an amount to edit it
@@ -4578,13 +4967,206 @@ mnySigned(carry)}</span>
       <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${mny(s.variance)}</span>
       <span class="bva-cell"></span></div>`;
 }
+
+// ---------- ＋ New item in Money (custom item per group) ----------
+// A custom item lives in that month's plan lines (custom:true,
+// customId) and feeds its group subtotal -> Total Expenses /
+// Total Income / End Balance through the same sheet equations.
+// Fields auto-save on blur/change/Enter (no Save button); the
+// undo snapshot is taken before the auto-save.
+function customLineKey(l) {
+  return l.customId || ("legacy:" + l.group + ":" + l.sub);
+}
+function findCustomLine(ym, key) {
+  const plan = state.monthPlans[ym];
+  return (plan?.lines || []).find(
+    (l) => l.custom && customLineKey(l) === key) || null;
+}
+function ensurePlanForCustom(ym) {
+  let plan = state.monthPlans[ym];
+  if (!plan) {
+    plan = { month: ym, label: planLabel(ym),
+             kind: isFutureMonth(ym) ? "forecast" : "current",
+             lines: [], autoFood: true };
+    state.monthPlans[ym] = plan;
+  }
+  if (!Array.isArray(plan.lines)) plan.lines = [];
+  ensurePlanDeltas(plan);
+  return plan;
+}
+function futurePlanMonths(ym) {
+  return availableMoneyMonths().filter(
+    (k) => /^\d{4}-\d{2}$/.test(k) && k > ym && state.monthPlans[k]);
+}
+async function commitNewItemDraft() {
+  const d = state.newItemDraft;
+  if (!d) return false;
+  const name = String(d.name || "").trim();
+  if (!name) return false;
+  const budget = Math.round((Number(d.budget) || 0) * 100) / 100;
+  const actual = Math.round((Number(d.actual) || 0) * 100) / 100;
+  if (!Number.isFinite(budget) || !Number.isFinite(actual)) {
+    toast("Please enter valid amounts"); return false;
+  }
+  const g = moneyGroupByKey(d.group);
+  if (!g || g.type === "transfer") {
+    toast("Choose a category for the new item"); return false;
+  }
+  const ym = d.ym;
+  const plan0 = state.monthPlans[ym];
+  const dup = (plan0?.lines || []).some((l) =>
+    l.group === g.key &&
+    String(l.sub).toLowerCase() === name.toLowerCase() &&
+    customLineKey(l) !== d.customId);
+  if (dup) {
+    toast("“" + name + "” already exists in " + g.name +
+          " this month — edit that row instead.");
+    return false;
+  }
+  const future = d.future ? futurePlanMonths(ym) : [];
+  const scopeMonths = [ym, ...future];
+  const isNew = !d.customId || !findCustomLine(ym, d.customId);
+  await withMoneyUndo(
+    (isNew ? "New item — " : "New item edit — ") + name +
+      " (" + g.name + ", " + planLabel(ym) + ")",
+    { plans: scopeMonths }, async () => {
+      if (!d.customId) d.customId = uid();
+      const plan = ensurePlanForCustom(ym);
+      let line = plan.lines.find(
+        (l) => l.custom && customLineKey(l) === d.customId);
+      if (!line) {
+        line = { custom: true, customId: d.customId, type: g.type,
+                 group: g.key, groupName: g.name, sub: name,
+                 budget: 0, actual: 0 };
+        plan.lines.push(line);
+      }
+      line.type = g.type; line.group = g.key;
+      line.groupName = g.name; line.sub = name;
+      line.budget = budget; line.actual = actual;
+      plan.edited = true;
+      await saveMonthPlan(ym);
+      // Also copy the BUDGET to future forecast months (actual
+      // starts 0 there); editing later is per-month.
+      for (const fym of future) {
+        const fplan = ensurePlanForCustom(fym);
+        let fline = fplan.lines.find(
+          (l) => l.custom && customLineKey(l) === d.customId);
+        if (!fline) {
+          fline = { custom: true, customId: d.customId, type: g.type,
+                    group: g.key, groupName: g.name, sub: name,
+                    budget: 0, actual: 0 };
+          fplan.lines.push(fline);
+        }
+        fline.type = g.type; fline.group = g.key;
+        fline.groupName = g.name; fline.sub = name;
+        fline.budget = budget;
+        fplan.edited = true;
+        await saveMonthPlan(fym);
+      }
+    });
+  d.savedName = name;
+  if (isNew) toast("✓ Saved — “" + name + "” in " + g.name +
+        (future.length
+          ? " (+ budget copied to " + future.length +
+            " future month" + (future.length === 1 ? "" : "s") + ")"
+          : "") + " · ↩ Undo / Ctrl+Z to recall");
+  return true;
+}
+async function updateCustomLine(ym, key, field, value) {
+  const line = findCustomLine(ym, key);
+  if (!line) return;
+  await withMoneyUndo(
+    `Money edit — ${line.sub} ${field} (${planLabel(ym)})`,
+    { plans: [ym] }, async () => {
+      if (field === "sub") line.sub = String(value).trim();
+      else line[field] =
+        Math.round((Number(value) || 0) * 100) / 100;
+      state.monthPlans[ym].edited = true;
+      await saveMonthPlan(ym);
+    });
+}
+async function deleteCustomLine(ym, key) {
+  const line = findCustomLine(ym, key);
+  if (!line) return;
+  if (!await confirmDialog(
+      `Remove “${line.sub}” from ${planLabel(ym)}? ` +
+      "You can undo with ↩ Undo / Ctrl+Z.", "Remove")) return;
+  await withMoneyUndo(
+    `Remove item — ${line.sub} (${planLabel(ym)})`,
+    { plans: [ym] }, async () => {
+      const plan = state.monthPlans[ym];
+      plan.lines = plan.lines.filter(
+        (l) => !(l.custom && customLineKey(l) === key));
+      plan.edited = true;
+      await saveMonthPlan(ym);
+    });
+  if (state.newItemDraft?.customId === key)
+    state.newItemDraft = null;
+  toast("Item removed — ↩ Undo brings it back");
+  render();
+}
+function openNewItemDraft(ym, groupKey) {
+  const g = moneyGroupByKey(groupKey) ||
+    moneyGroupByKey("daily-living");
+  state.newItemDraft = { ym, group: g.key, name: "", budget: "",
+                         actual: "", future: false, customId: null };
+  state.moneyMonth = ym === currentMonthKey() ? null : ym;
+  render();
+  setTimeout(() => $("#new-item-name")?.focus(), 60);
+}
+function newItemDraftHtml(ym) {
+  const d = state.newItemDraft;
+  if (!d || d.ym !== ym) return "";
+  const futureCount = futurePlanMonths(ym).length;
+  return `<form id="new-item-form" class="new-item-form">
+    <div class="section-label" style="margin:0">＋ New item — ${
+      esc(planLabel(ym))}</div>
+    <div class="form-row">
+      <label class="field">Category
+        <select id="new-item-group">${allMoneyGroups()
+          .filter((g) => g.type !== "transfer").map((g) =>
+          `<option value="${esc(g.key)}" ${
+            g.key === d.group ? "selected" : ""}>${g.emoji} ${
+            esc(g.name)}</option>`).join("")}</select></label>
+      <label class="field">Item name
+        <input id="new-item-name" autocomplete="off"
+          placeholder="e.g. School fees" value="${esc(d.name)}"></label>
+    </div>
+    <div class="form-row">
+      <label class="field">Budget
+        <input id="new-item-budget" type="number" step="any"
+          inputmode="decimal" placeholder="0.00"
+          value="${esc(d.budget)}"></label>
+      <label class="field">Actual
+        <input id="new-item-actual" type="number" step="any"
+          inputmode="decimal" placeholder="0.00"
+          value="${esc(d.actual)}"></label>
+    </div>
+    <label class="new-item-future">
+      <input id="new-item-future" type="checkbox" ${
+        d.future ? "checked" : ""}>
+      Also copy budget to future forecast months${
+        futureCount ? " (" + futureCount + ")" : " (none yet)"}
+    </label>
+    <p class="hint" style="margin:0">✨ Auto-saves as you edit
+      (tap away / Enter) — no Save button. It counts in the group
+      subtotal, Total Expenses and End Balance. ↩ Undo / Ctrl+Z
+      recalls it.</p>
+    <div class="confirm-actions">
+      <button type="button" class="btn btn-ghost"
+        data-close-new-item>Close</button>
+      <button type="submit" class="btn btn-primary">✓ Done</button>
+    </div>
+  </form>`;
+}
+
 function budgetVsActualHtml(ym, s) {
   const plan = s.plan;
   const comp = s.comp || {};
   const q = (state.moneySearch || "").trim().toLowerCase();
   const amt = (row, field, value, editable) => editable
     ? `<span class="bva-amt" data-plan-row="${esc(ym)}|${row}|${field}"
-         title="Tap to edit">${mny(value)}</span>`
+         title="Tap to edit — auto-saves">${mny(value)}</span>`
     : mny(value);
   const rowHtml = (label, row, opts = {}) => {
     const v = comp[row] || { budget: 0, actual: 0 };
@@ -4599,8 +5181,47 @@ function budgetVsActualHtml(ym, s) {
   const head = `<div class="bva-row bva-head"><span class="bva-name">Item</span>
     <span class="bva-cell">Budget</span><span class="bva-cell">Actual</span>
     <span class="bva-cell">Bal</span></div>`;
-  // Sheet header rows, exactly as the workbook: Starting, Total
-  // Income, Total Expenses, End Balance (+ variance).
+  // Custom (new) items: editable name/budget/actual in place,
+  // deletable, included in the group subtotal by the engine.
+  const customRowHtml = (l) => {
+    const key = customLineKey(l);
+    const bal = (Number(l.budget) || 0) - (Number(l.actual) || 0);
+    const cell = (field, value) =>
+      `<span class="bva-amt" title="Tap to edit — auto-saves"
+        data-custom-amt="${esc(ym)}|${esc(key)}|${field}">${
+        mny(value)}</span>`;
+    return `<div class="bva-row bva-custom">
+      <span class="bva-name"><span class="bva-amt"
+        title="Tap to rename — auto-saves"
+        data-custom-name="${esc(ym)}|${esc(key)}">${esc(l.sub)}</span>
+        <small class="money-area">new item</small>
+        <button type="button" class="icon-btn"
+          data-del-custom="${esc(ym)}|${esc(key)}"
+          aria-label="Remove ${esc(l.sub)}">🗑️</button></span>
+      <span class="bva-cell">${cell("budget", l.budget)}</span>
+      <span class="bva-cell">${cell("actual", l.actual)}</span>
+      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
+    </div>`;
+  };
+  const customsFor = (groupKey) => (plan?.lines || []).filter(
+    (l) => l.custom && !l.row && l.group === groupKey &&
+      (!q || String(l.sub).toLowerCase().includes(q)));
+  const groupFooter = (g) => {
+    if (!g || g.type === "transfer") return "";
+    const draftHere = state.newItemDraft?.ym === ym &&
+      state.newItemDraft?.group === g.key;
+    return customsFor(g.key).map(customRowHtml).join("") +
+      (draftHere ? newItemDraftHtml(ym) : "") +
+      `<div class="new-item-row">
+        <button type="button" class="btn btn-small btn-ghost"
+          data-new-item="${esc(g.key)}">＋ New item in ${esc(g.name)}</button>
+      </div>`;
+  };
+  const groupCard = (title, g, rows) =>
+    `<div class="card money-budget-card">
+      <div class="budget-head"><span>${esc(title)}</span></div>
+      ${head}${rows}${groupFooter(g)}</div>`;
+
   let html = `<div class="card money-budget-card sheet-head-card">
     <div class="budget-head"><span>📊 Summary — ${esc(planLabel(ym))}</span>
       <span class="meta">${plan?.livingWith
@@ -4612,25 +5233,29 @@ function budgetVsActualHtml(ym, s) {
     ${rowHtml("End Balance", 5, { cls: "bva-strong bva-end" })}
     ${budgetAdjustmentHtml(ym, s)}
   </div>`;
-  if (plan && Array.isArray(plan.lines) && plan.lines.some((l) => l.row)) {
+  const shownGroups = new Set();
+  if (plan && Array.isArray(plan.lines) &&
+      plan.lines.some((l) => l.row)) {
     // Every sheet row, in sheet order, grouped as in the sheet.
-    let currentGroup = null, rows = "";
+    let currentGroup = null, currentKey = null, rows = "";
     const flush = () => {
-      if (currentGroup && rows) html += `<div class="card money-budget-card">
-        <div class="budget-head"><span>${esc(currentGroup)}</span></div>
-        ${head}${rows}</div>`;
+      if (currentGroup && rows) {
+        const g = moneyGroupByKey(currentKey) ||
+          allMoneyGroups().find((x) => x.name === currentGroup);
+        if (g) shownGroups.add(g.key);
+        html += groupCard(currentGroup, g, rows);
+      }
       rows = "";
     };
     for (const l of plan.lines) {
       if (l.isHeader || l.group === "sheet-header") continue;
-      // Budget Adjustment / emergency / required-amount rows are
-      // derived sheet plugs, not items — hidden from the main
-      // table (equation still applied; see summary line below).
-      if (l.row >= 143) continue;
+      if (l.row >= 143) continue; // derived plugs, see summary
       if (q && !String(l.sub).toLowerCase().includes(q) &&
           !String(l.groupName || "").toLowerCase().includes(q)) continue;
       const gName = l.groupName || l.group;
-      if (gName !== currentGroup) { flush(); currentGroup = gName; }
+      if (gName !== currentGroup) {
+        flush(); currentGroup = gName; currentKey = l.group;
+      }
       const editable = !l.isSubtotal;
       let extra = "";
       if (l.row === 57 && isCurrentOrFutureMonth(ym) && s.foodDetail)
@@ -4647,31 +5272,37 @@ function budgetVsActualHtml(ym, s) {
         { cls: l.isSubtotal ? "bva-subtotal" : "", editable, extra });
     }
     flush();
-    // Custom lines without a sheet row.
-    const customs = plan.lines.filter((l) => !l.row && l.custom &&
-      (!q || String(l.sub).toLowerCase().includes(q)));
-    if (customs.length) html += `<div class="card money-budget-card">
-      <div class="budget-head"><span>Custom items</span></div>${head}` +
-      customs.map((l) => `<div class="bva-row">
-        <span class="bva-name">${esc(l.sub)} <small class="money-area">${esc(l.groupName || l.group)}</small></span>
-        <span class="bva-cell">${mny(l.budget)}</span>
-        <span class="bva-cell">${mny(l.actual)}</span>
-        <span class="bva-cell">${mny((Number(l.budget)||0) - (Number(l.actual)||0))}</span>
-      </div>`).join("") + `</div>`;
+    // Groups with custom items / an open draft but no sheet card
+    // this month still get their card + ＋ New item button.
+    for (const g of allMoneyGroups()) {
+      if (g.type === "transfer" || shownGroups.has(g.key)) continue;
+      if (customsFor(g.key).length ||
+          (state.newItemDraft?.ym === ym &&
+           state.newItemDraft?.group === g.key)) {
+        shownGroups.add(g.key);
+        html += groupCard(g.emoji + " " + g.name, g, "");
+      }
+    }
+    // One clear ＋ New item entry point under the table too.
+    html += `<button type="button" class="btn btn-primary btn-block"
+      data-new-item="daily-living" style="margin:4px 0 14px">
+      ＋ New item in Money</button>`;
     return html;
   }
-  // No imported plan: show the full structure with separate budgets.
+  // No imported plan: full structure with separate budgets,
+  // custom items and ＋ New item per group.
   for (const g of allMoneyGroups()) {
+    if (g.type === "transfer") continue;
     const subs = g.subs.filter((sub) =>
       !q || sub.toLowerCase().includes(q));
-    if (!subs.length) continue;
-    html += `<div class="card money-budget-card">
-      <div class="budget-head"><span>${g.emoji} ${esc(g.name)}</span></div>
-      ${head}` + subs.map((sub) => {
+    if (!subs.length && !customsFor(g.key).length &&
+        state.newItemDraft?.group !== g.key) continue;
+    html += groupCard(g.emoji + " " + g.name, g,
+      subs.map((sub) => {
         const r = SUB_ROW[sub] ||
           (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
         return r ? rowHtml(sub, r, { editable: true }) : "";
-      }).join("") + `</div>`;
+      }).join(""));
   }
   return html;
 }
@@ -4706,7 +5337,15 @@ function endBalanceChartHtml() {
   const all = computeAllMonths();
   const keys = availableMoneyMonths()
     .filter((k) => /^\d{4}-\d{2}$/.test(k)).slice(-12);
-  if (keys.length < 2) return "";
+  if (keys.length < 2) return `<div class="forecast-strip">
+    <div class="forecast-strip-head">
+      <span class="forecast-strip-title">End Balance — forecast</span>
+    </div>
+    <button type="button" class="forecast-chip forecast-add"
+      data-add-forecast>
+      <span class="fc-month">＋ Add forecast month</span>
+      <span class="fc-end">${esc(monthLabel(nextForecastMonthKey()))}</span>
+    </button></div>`;
   const vals = keys.map((k) => all[k]?.comp[5]?.actual || 0);
   const max = Math.max(...vals.map(Math.abs), 1);
   return `<div class="card money-budget-card">
@@ -4847,7 +5486,7 @@ function accountBalance(acct) {
   return Math.round(bal * 100) / 100;
 }
 async function saveAccounts() {
-  if (DEMO_MODE) { demoStore.save(); render(); return; }
+  if (DEMO_MODE) { demoStore.save(); render(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
   // NEVER write empty/null accounts, and always merge: an early
   // cache snapshot (plans, no accounts doc yet) used to trigger
   // the Splitwise marker stamp, which overwrote the real
@@ -4855,6 +5494,7 @@ async function saveAccounts() {
   // everywhere and Variance = -End Balance tally.
   if (!hasAccountAnchors(state.accounts)) return;
   backupAccounts();
+  beginSave();
   try {
     const payload = { accounts: state.accounts,
       slBaseRate: state.slBaseRate };
@@ -4862,7 +5502,9 @@ async function saveAccounts() {
       payload.splitwiseRolloverMonth = state.splitwiseRolloverMonth;
     await fb.fsMod.setDoc(docRef("money", "__accounts__"),
       payload, { merge: true });
+    endSave(true);
   } catch (err) {
+    endSave(false);
     console.error(err);
     toast("Accounts kept on this phone — check Firestore rules.");
   }
@@ -4881,6 +5523,10 @@ async function saveAccountsMeta() {
   } catch (err) { console.warn("accounts marker", err); }
 }
 async function setAccountBalance(id, value) {
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo("Account balance edit — " +
+      (accountById(id)?.name || id), { accounts: true },
+      () => setAccountBalance(id, value));
   // Preserve every saved entry exactly; only the tapped account
   // is re-anchored. Defaults without anchors are not persisted,
   // so one manual set can never blank the other balances.
@@ -5124,10 +5770,14 @@ function ensureTemplates() {
 // Write ONLY the edited cell (templates.<which>.<label>), so an
 // edit can never rewrite or copy the other column. Blank = null.
 async function saveTemplateCell(which, label, value) {
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo(`Template edit — ${label} (${which})`,
+      { templates: true }, () => saveTemplateCell(which, label, value));
   const tpl = ensureTemplates();
   tpl[which] = { ...tpl[which], [label]: value };
   state.moneyTemplates = tpl;
-  if (DEMO_MODE) { demoStore.save(); render(); return; }
+  if (DEMO_MODE) { demoStore.save(); render(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
+  beginSave();
   const ref = docRef("money", "__templates__");
   try {
     const { updateDoc, FieldPath } = fb.fsMod;
@@ -5145,6 +5795,7 @@ async function saveTemplateCell(which, label, value) {
       console.error(e2); toast("Could not save template.");
     }
   }
+  endSave(true);
   render();
 }
 // Extract ONLY the templates from a private budget-import file
@@ -5163,6 +5814,10 @@ function extractTemplatesFromImport(data) {
 // Templates-only reset: writes ONLY money/__templates__. Month
 // plans, accounts and everything else stay exactly as they are.
 async function importTemplatesOnly(data) {
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo("Template reset from Excel file",
+      { templates: true },
+      () => withSaveIndicator(() => importTemplatesOnly(data)));
   const tpl = extractTemplatesFromImport(data);
   state.moneyTemplates = tpl;
   if (DEMO_MODE) demoStore.save();
@@ -5174,6 +5829,10 @@ async function importTemplatesOnly(data) {
 }
 async function handleTemplateResetFile(file) {
   if (!file) return;
+  if (!await confirmDialog(
+      "Reset Single/Family template from your Excel import file? " +
+      "Months and accounts will not change. You can undo with " +
+      "↩ Undo / Ctrl+Z.", "Reset template")) return;
   try {
     const data = JSON.parse(await file.text());
     await importTemplatesOnly(data);
@@ -5267,6 +5926,10 @@ function applyTemplateToPlan(plan, which, ym) {
 async function applyTemplate(ym, which) {
   const plan = state.monthPlans[ym];
   if (!plan || !isFutureMonth(ym)) return;
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo(
+      `Apply ${which.toUpperCase()} template to ${planLabel(ym)}`,
+      { plans: [ym] }, () => applyTemplate(ym, which));
   const changed = applyTemplateToPlan(plan, which, ym);
   await saveMonthPlan(ym);
   toast(`Template ${which.toUpperCase()} applied to ${planLabel(ym)} ` +
@@ -5274,14 +5937,21 @@ async function applyTemplate(ym, which) {
   render();
 }
 // Apply writes forecast PLANS only — it must never write templates.
-async function applyTemplatesToForecast() {
+async function applyTemplatesToForecast(chosen = null) {
   const future = availableMoneyMonths().filter(isFutureMonth)
     .filter((ym) => state.monthPlans[ym]);
+  if (undoTxnDepth === 0 && !applyingUndo && future.length)
+    return withMoneyUndo(
+      chosen ? "Apply " + chosen.toUpperCase() +
+                 " template to ALL forecast months"
+             : "Apply templates to ALL forecast months",
+      { plans: future },
+      () => withSaveIndicator(() => applyTemplatesToForecast(chosen)));
   let months = 0, items = 0;
   for (const ym of future) {
     const plan = state.monthPlans[ym];
-    const which = /single/i.test(plan.livingWith || "")
-      ? "single" : "family";
+    const which = chosen ||
+      (/single/i.test(plan.livingWith || "") ? "single" : "family");
     items += applyTemplateToPlan(plan, which, ym);
     months++;
     if (DEMO_MODE) continue;
@@ -5290,7 +5960,7 @@ async function applyTemplatesToForecast() {
   if (DEMO_MODE) demoStore.save();
   toast(months
     ? `Forecast updated: ${months} month(s), ${items} item(s) ✓ ` +
-      `Past & current untouched.`
+      `Past & current untouched. ↩ Undo / Ctrl+Z recalls it.`
     : "No forecast months yet — add one first.");
   render();
 }
@@ -5320,6 +5990,40 @@ function templatesEditorHtml(ym) {
       v == null ? "—" : mny(v)}</span></span>`;
   };
   const corrupted = templatesLookCorrupted(tpl);
+  const futureMonths = availableMoneyMonths().filter(isFutureMonth)
+    .filter((k) => state.monthPlans[k]);
+  const selectedTarget = isFutureMonth(ym) && state.monthPlans[ym]
+    ? ym : futureMonths[0] || null;
+  const which = state.templateApplyWhich ||
+    (/single/i.test(state.monthPlans[selectedTarget]?.livingWith || "")
+      ? "single" : "family");
+  state.templateApplyWhich = which;
+  const nextNew = nextForecastMonthKey();
+  const applyPanel = `<div class="tpl-apply-panel">
+    <div class="section-label" style="margin:0">Apply template</div>
+    <div class="living-toggle" role="group"
+      aria-label="Single or Family template">
+      <button type="button" data-template-which="single"
+        class="${which === "single" ? "active" : ""}">👤 Single</button>
+      <button type="button" data-template-which="family"
+        class="${which === "family" ? "active" : ""}">👨‍👩‍👧 Family</button>
+    </div>
+    <button type="button" class="btn btn-primary btn-block"
+      data-apply-selected ${selectedTarget ? "" : "disabled"}>
+      ✅ Apply ${which.toUpperCase()} to selected month${
+        selectedTarget ? ": " + esc(planLabel(selectedTarget)) : ""}</button>
+    <button type="button" class="btn btn-block"
+      data-apply-all ${futureMonths.length ? "" : "disabled"}>
+      🔮 Apply ${which.toUpperCase()} to ALL forecast months${
+        futureMonths.length ? " (" + futureMonths.length + ")" : ""}</button>
+    <button type="button" class="btn btn-block"
+      data-add-forecast-apply>
+      ＋ Add new forecast month (${esc(monthLabel(nextNew))}) +
+      apply ${which.toUpperCase()}</button>
+    <p class="hint" style="margin:0">Only future forecast months
+      change — past and current never change. Every apply
+      auto-saves and ↩ Undo / Ctrl+Z recalls it.</p>
+  </div>`;
   return `${corrupted ? `<div class="tpl-warning" role="alert">
       ⚠️ Template values look corrupted — Single and Family are
       identical on every row. Reset from your Excel import file
@@ -5331,7 +6035,9 @@ function templatesEditorHtml(ym) {
       (applies as 0). Rows marked ref are in your Excel table but
       have no forecast formula, so Apply does not overwrite them.
       Food/Living becomes that month's shared Groceries + Dine Out
-      pool budget.</p>
+      pool budget. Edits auto-save (tap away / Enter); ↩ Undo /
+      Ctrl+Z recalls template edits and Apply.</p>
+    ${applyPanel}
     <div class="tpl-row tpl-head"><span class="tpl-name">Item</span>
       <span class="tpl-cell">Single</span>
       <span class="tpl-cell">Family</span></div>
@@ -5347,14 +6053,10 @@ function templatesEditorHtml(ym) {
     <p class="hint" style="margin:6px 0 0">Choose your private
       budget-import.json — only the Single/Family template is
       restored. Months, accounts and balances stay untouched.</p>
-    <button type="button" class="btn btn-primary btn-block"
-      data-apply-templates style="margin-top:12px">
-      🔮 Apply templates to forecast months</button>
-    ${isFutureMonth(ym) ? `<div class="form-row" style="margin-top:8px">
-      <button type="button" class="btn btn-small" data-template="single">
-        Apply SINGLE to ${esc(planLabel(ym))}</button>
-      <button type="button" class="btn btn-small" data-template="family">
-        Apply FAMILY to ${esc(planLabel(ym))}</button></div>` : ""}`;
+    <p class="hint" style="margin:10px 0 0">Use the three
+      <strong>Apply template</strong> choices at the top:
+      selected month, ALL forecast months, or add a new forecast
+      month + apply.</p>`;
 }
 function moneyExtrasHtml(ym, s) {
   // Collapsed into ⚙️ More: chart, loan balances, export.
@@ -5420,26 +6122,59 @@ function bindTemplateControls(root, ymNow) {
         // never copied or rewritten by an edit.
         await saveTemplateCell(which, label,
           value === null ? null : Math.round(value * 100) / 100);
-        toast("Template saved ✓ Apply to update forecast");
+        toast("Template saved ✓ auto-saved — Apply to update forecast");
       });
     };
   });
-  $$("[data-apply-templates]", root).forEach((b) => b.onclick = async () => {
+  const futureMonths = availableMoneyMonths().filter(isFutureMonth)
+    .filter((k) => state.monthPlans[k]);
+  const selectedTarget = isFutureMonth(ymNow) && state.monthPlans[ymNow]
+    ? ymNow : futureMonths[0] || null;
+  const which = state.templateApplyWhich || "family";
+  $$("[data-template-which]", root).forEach((b) => b.onclick = () => {
+    state.templateApplyWhich = b.dataset.templateWhich;
+    renderTemplatePopup();
+  });
+  $$("[data-apply-selected]", root).forEach((b) => b.onclick = async () => {
+    if (!selectedTarget) return;
     if (await confirmDialog(
-      "Apply Single/Family templates to ALL future forecast months? " +
-      "Past and current months will not change.", "Apply to forecast")) {
-      try { await applyTemplatesToForecast(); }
-      catch (e) { console.error(e); toast("Could not apply templates."); }
+      `Apply ${which.toUpperCase()} template to selected month ` +
+      `${planLabel(selectedTarget)}? Only that month changes. ` +
+      "You can undo with ↩ Undo / Ctrl+Z.", "Apply to selected")) {
+      try {
+        await applyTemplate(selectedTarget, which);
+        renderTemplatePopup();
+      } catch (e) { console.error(e); toast("Could not apply template."); }
     }
   });
-  $$("[data-template]", root).forEach((b) => b.onclick = async () => {
+  $$("[data-apply-all]", root).forEach((b) => b.onclick = async () => {
     if (await confirmDialog(
-      `Apply ${b.dataset.template.toUpperCase()} template to ` +
-      `${planLabel(ymNow)} budget?`, "Apply")) {
-      try { await applyTemplate(ymNow, b.dataset.template); }
-      catch (e) { console.error(e); toast("Could not apply template."); }
+      `Apply ${which.toUpperCase()} template to ALL ` +
+      `${futureMonths.length} forecast months? Past and current ` +
+      "months will not change. You can undo with ↩ Undo / Ctrl+Z.",
+      "Apply to ALL forecast")) {
+      try {
+        await applyTemplatesToForecast(which);
+        renderTemplatePopup();
+      } catch (e) { console.error(e); toast("Could not apply templates."); }
     }
   });
+  $$("[data-add-forecast-apply]", root).forEach((b) =>
+    b.onclick = async () => {
+      const nextNew = nextForecastMonthKey();
+      if (await confirmDialog(
+        `Add new forecast month ${monthLabel(nextNew)} and apply ` +
+        `${which.toUpperCase()} template to it? It will appear in ` +
+        "the month selector and End Balance strip. You can undo " +
+        "with ↩ Undo / Ctrl+Z.", "Add month + apply")) {
+        try {
+          await addForecastMonth(which);
+          renderTemplatePopup();
+        } catch (e) {
+          console.error(e); toast("Could not add forecast month.");
+        }
+      }
+    });
 }
 function bindTemplatePopupChrome() {
   const dlg = $("#template-dialog");
@@ -5538,9 +6273,20 @@ r.delta >= 0 ? "▲ " + mnySigned(r.delta)
         <button type="button" class="btn btn-small btn-ghost" data-forecast-list>
           ${state.showForecastList ? "Chips" : "☰ All"}</button>
       </span></div>
-    <div class="forecast-chips" id="forecast-chips">${rows.map(chip).join("")}</div>
+    <div class="forecast-chips" id="forecast-chips">${rows.map(chip).join("")}
+      <button type="button" class="forecast-chip forecast-add"
+        data-add-forecast title="Add the next forecast month">
+        <span class="fc-month">＋ Add month</span>
+        <span class="fc-end">${esc(monthLabel(nextForecastMonthKey()))}</span>
+        <span class="fc-delta">new forecast</span>
+      </button></div>
     <p class="hint forecast-hint">Drag or swipe sideways to see every month →</p>
-    ${list}</div>`;
+    ${list}
+    ${state.showForecastList ? `<button type="button"
+      class="forecast-list-row forecast-add-row" data-add-forecast>
+      <span>＋ Add forecast month</span>
+      <strong>${esc(monthLabel(nextForecastMonthKey()))}</strong>
+      <span></span></button>` : ""}</div>`;
 }
 function moneyView() {
   const ym = state.moneyMonth || currentMonthKey();
@@ -5609,9 +6355,9 @@ function moneyView() {
         <label class="field">Note (optional)
           <input name="note" value="${esc(e.note || "")}"></label>
       </div>
+      ${autoSaveHintHtml}
       <div class="confirm-actions">
-        <button type="button" class="btn btn-ghost" data-details-cancel>Cancel</button>
-        <button type="submit" class="btn btn-primary">Save</button>
+        <button type="button" class="btn btn-primary" data-details-cancel>Done</button>
       </div>
     </form>` : ""}`;
   };
@@ -5656,6 +6402,19 @@ function moneyView() {
         ${isCurrent ? "" : `<button type="button" class="btn btn-small btn-ghost"
           data-money-month="0">Today</button>`}
         <button type="button" class="btn btn-small btn-ghost"
+          data-money-undo ${undoStack.length ? "" : "disabled"}
+          title="Undo last change (Ctrl+Z)${undoStack.length
+            ? ": " + esc(undoStack[undoStack.length - 1].label) : ""}">↩ Undo</button>
+        <button type="button" class="btn btn-small btn-ghost"
+          data-money-redo ${redoStack.length ? "" : "disabled"}
+          title="Redo (Ctrl+Shift+Z)">↪</button>
+        <button type="button" class="btn btn-small"
+          data-new-item="daily-living"
+          title="Add a new item to a Money group">＋ New item</button>
+        <button type="button" class="btn btn-small"
+          data-add-forecast
+          title="Add the next forecast month">＋ Forecast month</button>
+        <button type="button" class="btn btn-small btn-ghost"
           data-open-templates title="Single / Family Template">🧩 Template</button>
         <button type="button" class="btn btn-small ${state.showMoneyMore ? "" : "btn-ghost"}"
           data-money-more aria-expanded="${state.showMoneyMore}">⚙️ More</button>
@@ -5673,30 +6432,18 @@ function moneyView() {
         <label class="btn btn-small" style="text-align:center">↺ Template only
           <input id="template-import-file" type="file" accept=".json,application/json" hidden></label>
         <button type="button" class="btn btn-small" data-add-forecast>
-          🔮 Add forecast month</button>
+          ＋ Add forecast month (${esc(monthLabel(nextForecastMonthKey()))})</button>
       </div>
       ${s.plan && isFutureMonth(ym) ? `<button type="button"
         class="btn btn-small btn-ghost" data-delete-forecast="${esc(ym)}">
         🗑️ Delete this forecast month</button>` : ""}
       ${moneyExtrasHtml(ym, s)}
-      <form id="plan-custom-form" class="form-grid">
-        <div class="section-label" style="margin:0">Add custom item to ${esc(planLabel(ym))}</div>
-        <div class="form-row">
-          <label class="field">Category
-            <select id="plan-custom-group">${allMoneyGroups()
-              .filter((g) => g.type !== "transfer").map((g) =>
-              `<option value="${esc(g.key)}" data-type="${g.type}" data-name="${esc(g.name)}">${g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>
-          <label class="field">Item name
-            <input id="plan-custom-name" autocomplete="off" required placeholder="e.g. School fees"></label>
-        </div>
-        <div class="form-row">
-          <label class="field">Budget
-            <input id="plan-custom-budget" type="number" step="any" inputmode="decimal" placeholder="0.00"></label>
-          <label class="field">Actual
-            <input id="plan-custom-actual" type="number" step="any" inputmode="decimal" placeholder="0.00"></label>
-        </div>
-        <button class="btn btn-ghost btn-block" type="submit">Add item</button>
-      </form>
+      <button type="button" class="btn btn-primary btn-block"
+        data-new-item="daily-living">＋ New item in Money</button>
+      <p class="hint" style="margin:0">Add a custom item to any
+        group (name, budget, actual). It auto-saves and counts in
+        the group subtotal, Total Expenses and End Balance.
+        ↩ Undo / Ctrl+Z recalls any Money change.</p>
     </div>` : ""}
     <button type="button" class="btn btn-primary btn-block add-entry-toggle"
       data-toggle-add-entry aria-expanded="${state.showAddEntry}">
@@ -5776,7 +6523,7 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
     const received = from.currency === to.currency ? amt
       : (r > 0 ? Math.round(amt * r * 100) / 100 : null);
     if (received == null) return null;
-    return createDoc("money", {
+    const savedTransfer = await createDoc("money", {
       type, group: "transfer",
       sub: to.id === "sl-bank" ? "To SL"
         : from.id === "sl-bank" ? "From SL" : "Between accounts",
@@ -5788,6 +6535,10 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
       note: String(note || "").trim(),
       addedBy: state.user ? state.user.username : "",
       createdAt: Date.now() });
+    if (savedTransfer?.id) pushUndoEntry(
+      `Transfer ${from.name} → ${to.name} ${money(amt)}`,
+      { docs: { money: { [savedTransfer.id]: null } } });
+    return savedTransfer;
   }
   const entry = {
     type, group, sub,
@@ -5799,10 +6550,17 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
     createdAt: Date.now()
   };
   if (!moneyGroupByKey(group)) return null;
-  return createDoc("money", entry);
+  const savedEntry = await createDoc("money", entry);
+  if (savedEntry?.id) pushUndoEntry(
+    `${type === "transfer" ? "Transfer" : "Money entry"} — ${sub} ${money(amt)}`,
+    { docs: { money: { [savedEntry.id]: null } } });
+  return savedEntry;
 }
 
 async function setAdjustmentOverride(ym, carry) {
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo("Budget Adjustment edit (" + planLabel(ym) + ")",
+      { plans: [ym] }, () => setAdjustmentOverride(ym, carry));
   let plan = state.monthPlans[ym];
   if (!plan) {
     plan = { month: ym, label: planLabel(ym),
@@ -5971,7 +6729,8 @@ function bindMoney() {
       const ok = await confirmDialog(
         `Import ${data.months.length} months (${first.label || first.month} → ` +
         `${last.label || last.month}), ${lines} budget/actual lines? ` +
-        `Existing plan months with the same month will be replaced.`,
+        `Existing plan months with the same month will be replaced. ` +
+        `You can undo this afterwards with ↩ Undo / Ctrl+Z.`,
         "Import");
       if (!ok) return;
       const n = await importBudgetData(data);
@@ -6074,27 +6833,101 @@ function bindMoney() {
   $$("[data-del-plan-line]").forEach((b) => b.onclick = async () => {
     const [ym, group, sub] = b.dataset.delPlanLine.split("|");
     const plan = state.monthPlans[ym];
-    if (plan && await confirmDialog(`Remove “${sub}” from ${planLabel(ym)}?`, "Remove")) {
+    if (plan && await confirmDialog(
+        `Remove “${sub}” from ${planLabel(ym)}? ` +
+        "You can undo with ↩ Undo / Ctrl+Z.", "Remove")) {
+      const before = captureUndoPatch({ plans: [ym] });
       plan.lines = plan.lines.filter((l) => !(l.group === group && l.sub === sub));
       await saveMonthPlan(ym);
-      toast("Item removed");
+      pushUndoEntry(`Remove item — ${sub} (${planLabel(ym)})`, before);
+      toast("Item removed — ↩ Undo brings it back");
     }
   });
-  const customForm = $("#plan-custom-form");
-  if (customForm) customForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const sel = $("#plan-custom-group");
-    const opt = sel.options[sel.selectedIndex];
-    const name = $("#plan-custom-name").value.trim();
-    if (!name) { toast("Please enter the item name"); return; }
-    await setPlanLineAmount(ymNow, sel.value, name, opt.dataset.type,
-      opt.dataset.name, "budget", Number($("#plan-custom-budget").value) || 0);
-    await setPlanLineAmount(ymNow, sel.value, name, opt.dataset.type,
-      opt.dataset.name, "actual", Number($("#plan-custom-actual").value) || 0);
-    const line = planLine(ymNow, sel.value, name);
-    if (line) { line.custom = true; await saveMonthPlan(ymNow); }
-    toast("Item added ✓");
-    render();
+  // ↩ Undo / ↪ Redo / ＋ New item (also Ctrl+Z / Ctrl+Shift+Z)
+  $$("[data-money-undo]").forEach((b) => b.onclick = () =>
+    undoMoneyChange());
+  $$("[data-money-redo]").forEach((b) => b.onclick = () =>
+    redoMoneyChange());
+  $$("[data-new-item]").forEach((b) => b.onclick = () =>
+    openNewItemDraft(ymNow, b.dataset.newItem));
+  $$("[data-close-new-item]").forEach((b) => b.onclick = async () => {
+    await commitNewItemDraft(); // auto-save anything typed
+    state.newItemDraft = null; render();
+  });
+  const draftForm = $("#new-item-form");
+  if (draftForm && state.newItemDraft) {
+    const d = state.newItemDraft;
+    const syncDraft = () => {
+      d.name = $("#new-item-name")?.value ?? d.name;
+      d.budget = $("#new-item-budget")?.value ?? d.budget;
+      d.actual = $("#new-item-actual")?.value ?? d.actual;
+      d.future = !!$("#new-item-future")?.checked;
+    };
+    // Typing updates the draft silently (no re-render, no freeze);
+    // blur / change / Enter auto-saves it as a real item.
+    draftForm.addEventListener("input", syncDraft);
+    draftForm.addEventListener("focusout", () => {
+      syncDraft(); commitNewItemDraft();
+    });
+    draftForm.addEventListener("change", (e) => {
+      if (e.target.id === "new-item-group") {
+        syncDraft();
+        d.group = e.target.value;
+        if (d.customId) commitNewItemDraft();
+        render();
+        setTimeout(() => $("#new-item-name")?.focus(), 60);
+        return;
+      }
+      syncDraft(); commitNewItemDraft();
+    });
+    draftForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      syncDraft();
+      if (!String(d.name || "").trim()) {
+        toast("Please enter the item name");
+        $("#new-item-name")?.focus();
+        return;
+      }
+      await commitNewItemDraft();
+      state.newItemDraft = null; render();
+    });
+  }
+  // Custom item rows: tap name/amount to edit (auto-save on
+  // blur/Enter via the inline editor), 🗑️ removes (undoable).
+  $$("[data-custom-amt]").forEach((el) => {
+    el.classList.add("inline-editable");
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const [ym, key, field] = el.dataset.customAmt.split("|");
+      const line = findCustomLine(ym, key);
+      if (!line) return;
+      openInlineEditor(el, line[field] ?? 0, "signed", async (raw) => {
+        const value = raw === "" ? 0 : Number(raw);
+        if (!Number.isFinite(value)) {
+          toast("Please enter a valid amount"); return;
+        }
+        await updateCustomLine(ym, key, field, value);
+        toast("Saved ✓ auto-saved");
+      });
+    };
+  });
+  $$("[data-custom-name]").forEach((el) => {
+    el.classList.add("inline-editable");
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const [ym, key] = el.dataset.customName.split("|");
+      const line = findCustomLine(ym, key);
+      if (!line) return;
+      openInlineEditor(el, line.sub, "text", async (raw) => {
+        if (!raw.trim()) { toast("Name can't be empty"); return; }
+        await updateCustomLine(ym, key, "sub", raw.trim());
+        toast("Saved ✓ auto-saved");
+      });
+    };
+  });
+  $$("[data-del-custom]").forEach((b) => b.onclick = () => {
+    const [ym, key] = b.dataset.delCustom.split("|");
+    deleteCustomLine(ym, key);
   });
   bindBudget(); // overall budget Edit button inside Money view
 
@@ -6169,31 +7002,35 @@ function bindMoney() {
     render();
   });
   $$("[data-money-details]").forEach((formEl) => {
-    formEl.querySelector("[data-details-cancel]").onclick = () => {
+    const get = (n) => formEl.querySelector(`[name="${n}"]`).value;
+    const flush = bindAutoSaveForm(formEl, () => {
+        const dateVal = get("date");
+        const cur = state.money.find(
+          (x) => x.id === formEl.dataset.moneyDetails);
+        return { note: get("note").trim(),
+          date: dateVal ? new Date(dateVal + "T12:00:00").getTime()
+                        : (cur?.date || Date.now()) };
+      }, async (patch) => {
+        const before = captureUndoPatch(
+          { docs: { money: [formEl.dataset.moneyDetails] } });
+        await updateDocById("money", formEl.dataset.moneyDetails, patch);
+        pushUndoEntry("Money entry edit", before);
+      });
+    formEl.querySelector("[data-details-cancel]").onclick = async () => {
+      await flush();
       state.expandedMoneyId = null; render();
     };
-    formEl.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const get = (n) => formEl.querySelector(`[name="${n}"]`).value;
-      const dateVal = get("date");
-      try {
-        await updateDocById("money", formEl.dataset.moneyDetails, {
-          note: get("note").trim(),
-          date: dateVal ? new Date(dateVal + "T12:00:00").getTime()
-                        : Date.now()
-        });
-        state.expandedMoneyId = null;
-        toast("Saved ✓"); render();
-      } catch (err) { console.error(err); toast("Could not save."); }
-    });
   });
   $$("[data-del-money]").forEach((b) => b.onclick = async () => {
     const e = state.money.find((x) => x.id === b.dataset.delMoney);
     if (e && await confirmDialog(
-      `Delete ${MONEY_TYPES[e.type] || ""} entry “${e.sub}” (${money(e.amount)})?`,
+      `Delete ${MONEY_TYPES[e.type] || ""} entry “${e.sub}” (${money(e.amount)})? ` +
+      "You can undo with ↩ Undo / Ctrl+Z.",
       "Delete")) {
+      const before = captureUndoPatch({ docs: { money: [e.id] } });
       await deleteDocById("money", e.id);
-      toast("Entry deleted");
+      pushUndoEntry(`Delete entry — ${e.sub} ${money(e.amount)}`, before);
+      toast("Entry deleted — ↩ Undo brings it back");
     }
   });
 }
@@ -6316,6 +7153,23 @@ function bindGlobalTaps() {
     }
   });
   document.addEventListener("keydown", (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey &&
+        ["z", "y"].includes(String(e.key).toLowerCase())) {
+      const t = e.target;
+      const typing = t && (t.tagName === "INPUT" ||
+        t.tagName === "TEXTAREA" || t.tagName === "SELECT" ||
+        t.isContentEditable);
+      if (!typing && state.user &&
+          (state.section === "money" || state.showTemplatePopup ||
+           undoStack.length || redoStack.length)) {
+        e.preventDefault();
+        if (String(e.key).toLowerCase() === "y" || e.shiftKey)
+          redoMoneyChange();
+        else undoMoneyChange();
+        return;
+      }
+    }
     const row = e.target.closest?.("[data-toggle]");
     if (row && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();

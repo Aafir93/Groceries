@@ -598,3 +598,39 @@ body{background:linear-gradient(180deg,#eef6f0,#f7faf7 220px)}
   border-color: var(--green-600); background: var(--sage-100, #eef6f0);
 }
 .month-chip-name { font-weight: 800; color: var(--green-900); }
+
+
+/* ---------- v22: auto-save, undo, new Money item ---------- */
+.save-indicator{
+  position:fixed;right:14px;bottom:calc(86px + env(safe-area-inset-bottom));
+  z-index:90;padding:8px 14px;border-radius:999px;font-weight:800;
+  font-size:.88rem;box-shadow:var(--shadow);pointer-events:none;
+  background:var(--green-900);color:#fff}
+.save-indicator.saving{background:#8a6d00}
+.save-indicator.saved{background:var(--green-600)}
+.save-indicator.save-error{background:var(--danger)}
+.money-month-nav{flex-wrap:wrap}
+.money-month-nav button[disabled]{opacity:.4}
+.new-item-row{padding:8px 0 2px}
+.new-item-form{
+  display:grid;gap:10px;margin:10px 0;padding:12px;
+  border:1.5px dashed var(--green-500);border-radius:14px;
+  background:var(--sage-100,#eef5f0)}
+.new-item-future{display:flex;gap:8px;align-items:center;
+  font-weight:700;color:var(--green-900)}
+.new-item-future input{width:20px;height:20px}
+.bva-custom{background:rgba(20,83,45,.04)}
+
+.tpl-apply-panel{display:grid;gap:8px;margin:10px 0 14px;padding:12px;
+  border:1.5px solid var(--green-500);border-radius:14px;
+  background:var(--sage-100,#eef5f0)}
+.tpl-apply-panel .btn{min-height:46px}
+.forecast-add{border-style:dashed;align-content:center;text-align:center}
+.forecast-add .fc-month{font-weight:900;color:var(--green-700)}
+.forecast-add-row{width:100%;text-align:left;cursor:pointer;
+  background:#fff;border:1.5px dashed var(--green-500);
+  border-radius:12px;padding:10px 12px;font-weight:800;
+  color:var(--green-700)}
+
+.save-indicator-inline{position:static;box-shadow:none;
+  padding:4px 10px;font-size:.8rem}

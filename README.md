@@ -582,3 +582,42 @@ Money remains owner-only.
   workspace) and restored + healed after a reload. Total in
   hand / Variance show "—" unless balances are loaded with
   real anchors — never 0.00 / −tally placeholders.
+
+
+## v22 — New Money item, Undo (Ctrl+Z), auto-save everything
+- **＋ New item in Money**: a clear button in the Money bar, in
+  ⚙️ More, under the Budget vs Actual table, and inside every
+  group card ("＋ New item in Daily Living", etc.). Name, budget
+  and actual; optional "also copy budget to future forecast
+  months". The item appears in its group, is editable/deletable
+  in place, and counts in the group subtotal, Total Expenses /
+  Total Income and End Balance through the same sheet equations.
+  Month-scoped: it lives in the selected month's plan.
+- **Undo like Ctrl+Z**: ↩ Undo / ↪ Redo buttons in the Money bar
+  plus Ctrl/Cmd+Z, Ctrl+Shift+Z and Ctrl+Y. Covers amount edits,
+  new item add/edit/delete, entry add/edit/delete, transfers,
+  Budget Adjustment edits, account balance edits, template cell
+  edits, template Apply, template reset, budget import, forecast
+  month add/delete and overall budget edits — plus grocery /
+  dine-out / trip detail edits. Only the affected docs are
+  snapshotted before the change (in memory + sessionStorage per
+  workspace), so undo restores exactly those and figures
+  recompute. Import and template reset ask first and are
+  undoable afterwards.
+- **Whatever edit, auto-save**: inline amounts/names save on
+  blur/Enter, new-item fields save on blur/change/Enter,
+  template popup cells, Budget Adjustment, account balances and
+  grocery/dine-out/trip/product/money detail forms all save as
+  you edit — no Save button needed (detail forms now have Done).
+  A small "Saving… / ✓ Saved" pill shows every auto-save, and
+  the undo snapshot is always taken before it.
+
+- Template popup apply choices are explicit, with a Single/Family
+  selector: **Apply to selected month**, **Apply to ALL forecast
+  months**, and **Add new forecast month + apply**. The
+  **＋ Forecast month** button is visible in the Money month bar
+  and as a **＋ Add month** card at the end of the End Balance
+  forecast strip (and list) — not buried in ⚙️ More. A new month
+  is the month after the last forecast month, appears in the
+  selector/strip immediately, auto-saves, and undo covers both
+  apply and add-month.
