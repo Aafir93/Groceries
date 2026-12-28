@@ -704,3 +704,20 @@ Money remains owner-only.
   🧾 Records shows the entry log for that item/month (delete
   there too); ↩ Undo / Ctrl+Z recalls the addition. Totals and
   End Balance update through the same sheet equations.
+
+## v27 — Owner workspace resolution fix
+
+- Reload resolution is deterministic owner-first: every known
+  workspace is probed and roles recomputed from the live family
+  docs. If the stored pointer points at a shared Editor
+  workspace but the user owns their family workspace
+  (`our-family`, incl. legacy sole-member claim), the app
+  auto-returns there as Owner (Money loads), corrects the
+  stored pointer, and shows a notice banner.
+- Switching workspace by tapping the switcher (or joining with
+  a code) records an explicit choice for that browser session
+  only; automatic resolution never writes it. Next session the
+  owner lands back in their own workspace.
+- Editor-only users still load the shared workspace (their
+  personal uid workspace does not steal them); brand-new users
+  still get their own fresh workspace.

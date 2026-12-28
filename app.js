@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v26";
+const APP_VERSION = "v27";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -122,6 +122,7 @@ const state = {
   sync: {},                // collection -> {at, fromCache, pending}
   memberships: [],         // [{familyId,label,role}] known workspaces
   workspaceError: null,    // set when workspace setup truly fails
+  workspaceNotice: null,   // e.g. auto-returned to owner workspace
   subscribedFamilyId: null,
   lastSyncAt: 0,
   showForecastList: false, // End Balance: strip vs full list
@@ -964,6 +965,11 @@ function membershipButtonLabel(m) {
 // otherwise both phones show "My workspace 👑 Owner" and neither
 // sees the other's list.
 function sharedWorkspaceBannerHtml() {
+  if (state.workspaceNotice) return `<div class="card" role="status">
+    <strong>🏠 ${esc(state.workspaceNotice)}</strong>
+    <div class="form-row" style="margin-top:8px">
+      <button type="button" class="btn btn-small btn-ghost"
+        data-dismiss-workspace-notice>OK</button></div></div>`;
   if (DEMO_MODE || !isOwner()) return "";
   const shared = (state.memberships || []).find(
     (m) => m.role === "editor" && m.familyId !== state.familyId);
@@ -1104,11 +1110,33 @@ function resetWorkspaceData() {
   state.newItemDraft = null;
   undoStack = []; redoStack = []; undoLoadedFor = null;
 }
+function roleForFamilyData(data, user) {
+  const ownerUid = (data && data.ownerUid) || null;
+  const members = (data && data.members) || [];
+  return ownerUid === user.uid ||
+    (!ownerUid && members.length === 1 && members[0] === user.uid)
+    ? "owner" : "editor";
+}
+// Explicit workspace choice for THIS browser session only. Set
+// ONLY when the user taps a workspace switcher (or joins with a
+// code); never written by automatic resolution. Without it, load
+// resolution is deterministic owner-first (see resolveFamily), so
+// a stored pointer left pointing at a shared Editor workspace
+// can never strand the owner there with Money hidden.
+const explicitWorkspaceKey = (uid) => "fgExplicitWorkspace:" + uid;
+function getExplicitWorkspace(uid) {
+  try { return sessionStorage.getItem(explicitWorkspaceKey(uid)); }
+  catch (e) { return null; }
+}
+function setExplicitWorkspace(uid, fid) {
+  try {
+    if (fid) sessionStorage.setItem(explicitWorkspaceKey(uid), fid);
+    else sessionStorage.removeItem(explicitWorkspaceKey(uid));
+  } catch (e) {}
+}
 function rememberMembership(familyId, data, user) {
   const ownerUid = data.ownerUid || null;
-  const role = ownerUid === user.uid ||
-    (!ownerUid && (data.members || []).length === 1 &&
-     data.members[0] === user.uid) ? "owner" : "editor";
+  const role = roleForFamilyData(data, user);
   const ownerProf = (data.memberProfiles || {})[ownerUid] || {};
   const ownerName = ownerProf.username ||
     (ownerProf.email || "").split("@")[0];
@@ -1207,17 +1235,64 @@ async function resolveFamily(user) {
           .filter((m) => m && m.familyId);
     }
   } catch (e) { console.warn("users read", e); }
-  // Recorded workspace first (shared editors stay shared), then
-  // known memberships, then legacy default (Aafir), then own.
-  const tries = [...new Set([candidate,
-    ...state.memberships.map((m) => m.familyId),
-    DEFAULT_FAMILY_ID].filter(Boolean))];
-  for (const fid of tries) {
+  const explicit = getExplicitWorkspace(user.uid);
+  const storedOrder = [...new Set([candidate,
+    ...state.memberships.map((m) => m.familyId)].filter(Boolean))];
+  // Probe EVERY workspace we might belong to before choosing.
+  // The old code adopted the stored pointer first, so if that
+  // pointer ever landed on a shared workspace (editor test, a
+  // switch on another phone, join), every reload settled there
+  // as Editor and Money stayed hidden — even though this user
+  // owns DEFAULT_FAMILY_ID. Roles are recomputed from each live
+  // family doc, never trusted from stored memberships.
+  const probeIds = [...new Set([explicit, ...storedOrder,
+    DEFAULT_FAMILY_ID, user.uid].filter(Boolean))];
+  const found = new Map(); // fid -> {data, role}
+  for (const fid of probeIds) {
     const data = await readFamilyIfMember(fid, user);
-    if (data) { await adoptFamily(fid, data, user); return; }
-    // Stale membership (removed): forget it.
-    state.memberships = state.memberships
-      .filter((m) => m.familyId !== fid);
+    if (data) {
+      found.set(fid, { data, role: roleForFamilyData(data, user) });
+      rememberMembership(fid, data, user); // correct stale role/label
+    } else if (fid !== DEFAULT_FAMILY_ID && fid !== user.uid) {
+      // Stale membership (removed): forget it.
+      state.memberships = state.memberships
+        .filter((m) => m.familyId !== fid);
+    }
+  }
+  const pick = (fid) => (fid && found.has(fid)) ? fid : null;
+  // 1. Explicit switch this session wins.
+  let chosen = pick(explicit);
+  // 2. A workspace this user OWNS that is not just their personal
+  //    uid workspace (Aafir's our-family) beats any Editor
+  //    pointer — the owner is primary, Money must load. Prefer
+  //    the legacy default, then stored order.
+  if (!chosen) {
+    const ownedShared = [DEFAULT_FAMILY_ID, ...storedOrder]
+      .filter((fid, i, a) => a.indexOf(fid) === i)
+      .find((fid) => fid !== user.uid &&
+        found.get(fid)?.role === "owner");
+    chosen = pick(ownedShared);
+  }
+  // 3. Stored pointer (editor-only users stay in the shared
+  //    workspace; their personal uid workspace does not steal
+  //    them), then any Editor membership, then personal own.
+  if (!chosen) chosen = pick(candidate);
+  if (!chosen)
+    chosen = storedOrder.find((fid) =>
+      found.get(fid)?.role === "editor") || null;
+  if (!chosen) chosen = pick(user.uid);
+  if (!chosen) chosen = [...found.keys()][0] || null;
+  if (chosen) {
+    const cand = candidate && found.get(candidate);
+    if (!explicit && cand && cand.role === "editor" &&
+        chosen !== candidate &&
+        found.get(chosen).role === "owner") {
+      state.workspaceNotice =
+        "Back in My workspace (Owner) — Money is here. " +
+        "You were pointed at a shared Editor workspace.";
+    }
+    await adoptFamily(chosen, found.get(chosen).data, user);
+    return;
   }
   if (await ensureOwnWorkspace(user)) return;
   // Never pretend to be in someone else's workspace.
@@ -1257,7 +1332,12 @@ async function createInvite() {
   toast("Invite code created — share it with your family member");
 }
 async function switchWorkspace(fid) {
-  if (!fid || fid === state.familyId) return;
+  if (!fid) return;
+  // A user tap is the ONLY thing that records an explicit
+  // session choice; automatic resolution never does.
+  if (state.user) setExplicitWorkspace(state.user.uid, fid);
+  state.workspaceNotice = null;
+  if (fid === state.familyId) return;
   resetWorkspaceData();
   state.section = "groceries"; state.showShare = false;
   if (fid === state.user.uid) {
@@ -1270,6 +1350,7 @@ async function switchWorkspace(fid) {
       state.memberships = state.memberships
         .filter((m) => m.familyId !== fid);
       toast("You are no longer a member of that workspace.");
+      setExplicitWorkspace(state.user.uid, null);
       await resolveFamily(state.user);
     }
   }
@@ -1304,6 +1385,8 @@ async function joinWithCode(rawCode) {
   if (!data) throw new Error("join-not-visible");
   resetWorkspaceData();
   state.section = "groceries"; state.showShare = false;
+  setExplicitWorkspace(state.user.uid, inv.familyId);
+  state.workspaceNotice = null;
   await adoptFamily(inv.familyId, data, state.user);
   subscribeAll(); render();
   toast("Joined " + workspaceLabel() +
@@ -1324,6 +1407,8 @@ async function leaveWorkspace() {
     ["memberProfiles." + state.user.uid]: deleteField() });
   state.memberships = state.memberships
     .filter((m) => m.familyId !== leaving);
+  setExplicitWorkspace(state.user.uid, null);
+  state.workspaceNotice = null;
   resetWorkspaceData();
   state.familyId = null;
   if (!await ensureOwnWorkspace(state.user))
@@ -1501,6 +1586,8 @@ async function handleLogin(event) {
 async function handleLogout() {
   lastRenderSig = null;
   stopSubscriptions();
+  if (state.user) setExplicitWorkspace(state.user.uid, null);
+  state.workspaceNotice = null;
   state.user = null;
   state.products = []; state.items = []; state.history = [];
   state.dineout = []; state.money = []; state.budgets = {}; state.monthPlans = {};
@@ -8014,6 +8101,9 @@ async function boot() {
   });
   $("#logout-button").addEventListener("click", handleLogout);
   document.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-dismiss-workspace-notice]")) {
+      state.workspaceNotice = null; render(); return;
+    }
     const rb = e.target.closest("[data-refresh-sync]");
     if (!rb) return;
     rb.disabled = true;
