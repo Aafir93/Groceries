@@ -531,12 +531,28 @@ body{background:linear-gradient(180deg,#eef6f0,#f7faf7 220px)}
   color: var(--green-900); font-size: 1.02rem;
 }
 .template-dialog-body {
-  overflow-y: auto; -webkit-overflow-scrolling: touch;
-  padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
+  overflow-y: auto; overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 16px calc(16px + env(safe-area-inset-bottom));
 }
-.template-dialog-body .bva-row {
-  grid-template-columns: 1.4fr 1fr 1fr 0.2fr;
+/* Dedicated template grid: headings sticky at top of the popup
+   scroll area (NOT the Money table offset), columns aligned. */
+.tpl-hint { margin: 12px 0 8px; }
+.tpl-row {
+  display: grid; grid-template-columns: minmax(0,1.5fr) .9fr .9fr;
+  gap: 8px; align-items: center; padding: 7px 0;
+  border-top: 1px solid var(--sage-200); font-size: .92rem;
 }
+.tpl-head {
+  position: sticky; top: 0; z-index: 3; background: #fff;
+  font-weight: 800; color: var(--green-900); border-top: 0;
+  border-bottom: 2px solid var(--sage-200); padding: 10px 0 8px;
+}
+.tpl-name { min-width: 0; overflow-wrap: anywhere; }
+.tpl-cell { text-align: right; font-variant-numeric: tabular-nums;
+  white-space: nowrap; }
+.tpl-ref { color: var(--muted); font-size: .68rem; font-weight: 700;
+  text-transform: uppercase; }
 
 /* End Balance strip: mouse drag-to-scroll */
 .forecast-chips{cursor:grab;user-select:none;-webkit-user-select:none}

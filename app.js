@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v15";
+const APP_VERSION = "v16";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -4799,34 +4799,50 @@ async function applyTemplatesToForecast() {
     : "No forecast months yet — add one first.");
   render();
 }
+// Excel side-table order (Budget BW66:BW96), exact sheet labels.
+const TEMPLATE_ORDER = [
+  "Salary", "Basic", "Rent", "Phone", "Food/Living Expense",
+  "Barber", "Metro", "Taxi", "Other Entertaintment", "Netflix",
+  "Badminton", "Petrol", "Car Maintanace", "My Children",
+  "Selma (Requirement)", "Family Visit (Visa & Ticket)",
+  "Family Visit renewel", "Family Medicle", "To Baby", "To Selma",
+  "SLT", "Sathka/ Sakath", "Family Qtar Visit", "To Home"
+];
+// In the Excel table but with no forecast formula: shown for
+// reference, Apply never overwrites these plan rows.
+const TEMPLATE_REFERENCE_ONLY = ["Basic", "Badminton",
+  "Family Visit (Visa & Ticket)", "Family Qtar Visit", "To Home"];
 function templatesEditorHtml(ym) {
   const tpl = ensureTemplates();
-  const labels = [...new Set([...Object.values(TEMPLATE_ROWS),
-    "Family Medicle", "Family Visit renewel",
-    ...Object.keys(tpl.single || {}), ...Object.keys(tpl.family || {})])]
-    .filter((l) => !["Basic", "To Home", "Badminton",
-                     "Family Qatar Visit"].includes(l));
-  if (!labels.length) return "";
+  const extras = [...new Set([...Object.keys(tpl.single || {}),
+    ...Object.keys(tpl.family || {})])]
+    .filter((l) => !TEMPLATE_ORDER.includes(l));
+  const labels = [...TEMPLATE_ORDER, ...extras];
   const cell = (which, label) => {
     const v = tpl[which]?.[label];
-    return `<span class="bva-cell"><span class="bva-amt"
+    return `<span class="tpl-cell"><span class="bva-amt"
       data-template-edit="${which}|${esc(label)}" title="Tap to edit">${
-      v == null ? money(0) : money(v)}</span></span>`;
+      v == null ? "—" : money(v)}</span></span>`;
   };
-  return `<p class="hint" style="margin:0 0 8px">Edit amounts, then Apply —
-      only future forecast months change, each by its Single/Family
-      status. Past and current months never change. The
-      Food/Living template amount becomes that month's shared
-      Groceries + Dine Out pool budget.</p>
-    <div class="bva-row bva-head"><span class="bva-name">Item</span>
-      <span class="bva-cell">Single</span><span class="bva-cell">Family</span>
-      <span class="bva-cell"></span></div>
-    ${labels.map((label) => `<div class="bva-row">
-      <span class="bva-name">${esc(templateLabelToSub(label))}</span>
-      ${cell("single", label)}${cell("family", label)}
-      <span class="bva-cell"></span></div>`).join("")}
+  return `<p class="hint tpl-hint">Amounts exactly as your Excel
+      template table (Budget BW:BY). Edit, then Apply — only future
+      forecast months change, each by its Single/Family status.
+      Past and current months never change. “—” = blank in Excel
+      (applies as 0). Rows marked ref are in your Excel table but
+      have no forecast formula, so Apply does not overwrite them.
+      Food/Living becomes that month's shared Groceries + Dine Out
+      pool budget.</p>
+    <div class="tpl-row tpl-head"><span class="tpl-name">Item</span>
+      <span class="tpl-cell">Single</span>
+      <span class="tpl-cell">Family</span></div>
+    ${labels.map((label) => `<div class="tpl-row">
+      <span class="tpl-name">${esc(label)}${
+        TEMPLATE_REFERENCE_ONLY.includes(label)
+          ? ' <small class="tpl-ref">ref</small>' : ""}</span>
+      ${cell("single", label)}${cell("family", label)}</div>`).join("")}
     <button type="button" class="btn btn-primary btn-block"
-      data-apply-templates>🔮 Apply templates to forecast months</button>
+      data-apply-templates style="margin-top:12px">
+      🔮 Apply templates to forecast months</button>
     ${isFutureMonth(ym) ? `<div class="form-row" style="margin-top:8px">
       <button type="button" class="btn btn-small" data-template="single">
         Apply SINGLE to ${esc(planLabel(ym))}</button>

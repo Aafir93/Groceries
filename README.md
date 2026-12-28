@@ -485,3 +485,16 @@ Money remains owner-only.
   saving (+) or overrun (−) when checking the balance; it is placed
   in sheet row 146 (inside row 148) so next month's starting moves
   by that amount. ↺ auto returns to the sheet equation.
+
+## v16 — template popup matches Excel exactly
+- Template popup shows ALL 24 rows of the Excel side table
+  (Budget BW:BY) in Excel order with exact sheet labels and
+  amounts — including Basic and To Home, previously hidden.
+  Blank Excel cells show "—" (apply as 0), not 0.00.
+- Rows with no forecast formula (Basic, Badminton, Family Visit
+  Visa & Ticket, Family Qtar Visit, To Home) are marked "ref";
+  Apply behavior unchanged (forecast only, row-exact).
+- Popup headings fixed: Item | Single | Family sticky at the top
+  of the popup scroll area, aligned 3-column grid, no drift.
+  (The Money table's sticky-heading offset was leaking into the
+  popup and moving the headings.)
