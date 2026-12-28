@@ -305,9 +305,10 @@ never stored in the app code/repo. Budget vs Actual shows every
 category/item with separate budgets plus the overall budget; tap an
 amount to edit it in place. **Add forecast month** copies the
 previous month's budget forward, editable; future forecast months
-can be deleted. Imported past/current months use sheet actuals as
-authoritative (groceries/dine out are not auto-added on top);
-future months auto-count groceries + dine out as Food.
+can be deleted. Imported past months use sheet actuals as authoritative.
+Current/future months capture a Food baseline at import (sheet
+Food actual + app totals at that moment); only NEW groceries /
+dine out recorded in the app afterwards add on top (see v11).
 
 ## Sheet-exact Money, accounts & sharing (v8)
 
@@ -320,9 +321,8 @@ future months auto-count groceries + dine out as Food.
   end balance and later months' starting balances update live.
   Re-import the v2 budget file once after updating so subtotal
   deltas (early-sheet pasted constants) are captured.
-- **Food budget** = 🛒 Grocery budget + 🍽️ Dine Out budget (set in
-  those sections; owner only). It feeds Food/Living Expense budget
-  for current/future months, shown as a composition in Money.
+- **Food budget** (v11): ONE shared pool for Groceries + Dine Out
+  = Money Food/Living Expense budget (row 57). See v11 below.
 - **Accounts**: anyone can Create account (email or username) and
   gets their own fresh workspace (empty lists, own Money).
 - **Sharing**: owner taps 👥 → Create invite code; the other person
@@ -390,3 +390,33 @@ future months auto-count groceries + dine out as Food.
   unrecorded expense, positive = unrecorded income.
 - Private import v3: explicit blank (null) template values,
   Splitwise + Others account anchors. Never commit the import file.
+
+## Shared Food/Living pool (v11)
+- **One same budget for Groceries + Dine Out**: the pool is Money
+  Daily Living → Food/Living Expense budget (sheet row 57) for the
+  month. The identical pool card (budget, spent with 🛒/🍽️
+  breakdown, remaining) shows in both Groceries and Dine Out;
+  editing it in either section or in Money changes the same
+  amount. The old separate Grocery/Dine Out budgets are migrated:
+  their sum becomes the initial pool if the plan has no Food row.
+- **Expense recorded from the app**: finishing grocery shopping
+  and adding a dine-out entry automatically record into
+  Food/Living actual in Money, live — Daily Living subtotal, Total
+  Expenses, End Balance and variance/tally all update.
+- **No double counting**: at import (or first load after v11) each
+  current/future imported month captures a baseline — sheet Food
+  actual as base, plus the app groceries/dine-out totals at that
+  moment as offset. Food actual = sheet base + NEW groceries since
+  baseline + NEW dine out since baseline + manual Food entries.
+  Sheet figures are exact right after import; only spending
+  recorded afterwards adds. Past imported months never change.
+  App-created months use groceries + dine out + manual entries.
+- **Editors** see the same pool card (not Money): the owner mirrors
+  the current month's pool (budget, sheet base, baselines, manual)
+  to the family doc `foodPool`; editors combine it with the live
+  Groceries/Dine Out lists. **Publish the updated
+  `firestore.rules`** for the mirror; until then the app falls
+  back to mirroring the pool budget in the legacy groceryBudget
+  field (editors then see budget + app spending only).
+- Template Apply sets a forecast month's Food/Living budget from
+  the Single/Family template — that becomes that month's pool.

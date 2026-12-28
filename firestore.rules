@@ -8,7 +8,10 @@ rules_version = '2';
 // invite editors with a code (invites/{code}); editors can view and
 // edit Groceries + Dine Out, but 💰 Money (transactions, month
 // plans, budgets, templates) is OWNER-ONLY — enforced here, not
-// just hidden in the UI.
+// just hidden in the UI. The one exception is the foodPool mirror
+// on the family doc (current month Food/Living budget + baseline
+// amounts) so editors see the shared Groceries + Dine Out pool
+// card without any other Money data.
 //
 // Paste into Firebase Console > Firestore Database > Rules, Publish.
 
@@ -76,8 +79,9 @@ service cloud.firestore {
         // profiles. ownerUid can never be transferred by update.
         (isOwner(familyId)
           && changedOnly(['monthlyBudget', 'groceryBudget',
-                          'dineoutBudget', 'categories', 'members',
-                          'memberProfiles', 'lastJoinCode', 'ownerUid'])
+                          'dineoutBudget', 'foodPool', 'categories',
+                          'members', 'memberProfiles', 'lastJoinCode',
+                          'ownerUid'])
           && request.resource.data.get('ownerUid', request.auth.uid)
                == request.auth.uid
           && request.auth.uid in request.resource.data.members
@@ -90,6 +94,11 @@ service cloud.firestore {
           && (!request.resource.data.diff(resource.data)
                 .affectedKeys().hasAny(['dineoutBudget'])
               || validAmount(request.resource.data.dineoutBudget))
+          && (!request.resource.data.diff(resource.data)
+                .affectedKeys().hasAny(['foodPool'])
+              || request.resource.data.foodPool == null
+              || (request.resource.data.foodPool is map
+                  && request.resource.data.foodPool.size() <= 10))
           && (!request.resource.data.diff(resource.data)
                 .affectedKeys().hasAny(['categories'])
               || (request.resource.data.categories is list
