@@ -293,3 +293,18 @@ the switcher.
 | `icons/` | Home-screen icons (192px + 512px) |
 | `firestore.rules` | Paste into Firestore → Rules |
 | `README.md` | This guide |
+
+## Budget import (history / current / forecast)
+
+Money → **Import budget file** accepts a private
+`our-family-basket-budget-import` JSON file (months with per-item
+budget + actual lines). Importing writes one plan document per
+month (`__plan_YYYY-MM`) into the family's `money` collection;
+re-importing replaces the same months (no duplicates). Amounts are
+never stored in the app code/repo. Budget vs Actual shows every
+category/item with separate budgets plus the overall budget; tap an
+amount to edit it in place. **Add forecast month** copies the
+previous month's budget forward, editable; future forecast months
+can be deleted. Imported past/current months use sheet actuals as
+authoritative (groceries/dine out are not auto-added on top);
+future months auto-count groceries + dine out as Food.

@@ -375,3 +375,14 @@ body.dineout-section .view {
 .money-sub-name { flex: 1; min-width: 0; font-weight: 600; font-size: .92rem; }
 .money-sub-spent { font-weight: 700; color: var(--green-900); font-size: .92rem; }
 .money-auto-row { border: 1.5px dashed var(--sage-200); }
+
+/* Budget vs Actual vs Forecast */
+.bva-row{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;gap:6px;align-items:center;padding:6px 0;border-top:1px solid var(--sage-200);font-size:.92rem}
+.bva-head{font-weight:700;color:var(--muted);border-top:none}
+.bva-cell{text-align:right;font-variant-numeric:tabular-nums}
+.bva-amt{cursor:pointer;border-bottom:1px dashed var(--green-500);padding:2px 0}
+.bva-bars{margin:8px 0 4px;display:grid;gap:3px}
+.bva-bar{height:8px;border-radius:99px;background:var(--sage-200);min-width:2px}
+.bva-bar.actual{background:var(--green-500)}
+.bva-bar.actual.over{background:var(--danger)}
+#money-month-select{font-weight:700;color:var(--green-900);border:1px solid var(--sage-200);border-radius:10px;padding:6px;background:#fff;max-width:55vw}

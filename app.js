@@ -48,6 +48,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
+const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
 
 const state = {
   section: "groceries",    // "groceries" | "dineout" | "money" (top switcher)
@@ -59,6 +60,7 @@ const state = {
   dineout: [],
   money: [],               // Money entries (income/expense/loan/investment)
   budgets: {},             // separate monthly budgets: {groupKey|group/sub: amt}
+  monthPlans: {},          // imported/created month plans {monthKey: plan}
   moneyMonth: null,        // "YYYY-MM" shown in Money, null = current month
   moneyForm: { type: "expense", group: "daily-living",
                sub: "Food/Living Expense", direction: "paid" },
@@ -167,12 +169,13 @@ const demoStore = {
       if (raw) return JSON.parse(raw);
     } catch (e) { /* fall through */ }
     return { products: [], items: [], history: [], dineout: [], money: [],
-             budgets: {}, categories: null, budget: null, seedVersion: 0 };
+             budgets: {}, monthPlans: {}, categories: null, budget: null, seedVersion: 0 };
   },
   save() {
     localStorage.setItem(this.key, JSON.stringify({
       products: state.products, items: state.items, history: state.history,
       dineout: state.dineout, money: state.money, budgets: state.budgets,
+      monthPlans: state.monthPlans,
       categories: state.categories,
       budget: state.budget, seedVersion: state.seedVersion
     }));
@@ -221,6 +224,7 @@ function subscribeAll() {
     state.dineout = data.dineout || [];
     state.money = data.money || [];
     state.budgets = data.budgets || {};
+    state.monthPlans = data.monthPlans || {};
     state.categories = data.categories || null;
     state.budget = data.budget ?? null;
     state.seedVersion = Number(data.seedVersion) || 0;
@@ -297,7 +301,13 @@ function subscribeAll() {
     const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID);
     if (marker && marker.budgets && typeof marker.budgets === "object")
       state.budgets = marker.budgets;
-    state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID)
+    state.monthPlans = {};
+    for (const d of docs) {
+      if (d.id.startsWith(PLAN_DOC_PREFIX) && d.plan && d.plan.month)
+        state.monthPlans[d.plan.month] = d.plan;
+    }
+    state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID &&
+        !d.id.startsWith(PLAN_DOC_PREFIX))
       .sort((a, b) => (b.date || 0) - (a.date || 0));
     render();
   }, (err) => {
@@ -408,7 +418,7 @@ async function handleLogout() {
   stopSubscriptions();
   state.user = null;
   state.products = []; state.items = []; state.history = [];
-  state.dineout = []; state.money = []; state.budgets = {};
+  state.dineout = []; state.money = []; state.budgets = {}; state.monthPlans = {};
   state.moneyMonth = null; state.expandedMoneyId = null;
   state.categories = null;
   state.budget = null; state.familyDocLoaded = false;
@@ -948,7 +958,9 @@ function bindInlineEdits(root = document) {
 
 function inlineEditorHtml(value, type) {
   const inputType = type === "text" ? "text" : "number";
-  const step = type === "text" ? "" : ` step="any" min="0" inputmode="decimal"`;
+  const step = type === "text" ? "" : type === "signed"
+    ? ` step="any" inputmode="decimal"`
+    : ` step="any" min="0" inputmode="decimal"`;
   return `<span class="inline-editor">
     <input type="${inputType}"${step} value="${esc(value)}" aria-label="Edit value">
     <button type="button" class="inline-ok" aria-label="Save">✓</button>
@@ -1131,6 +1143,20 @@ function monthLabel(ym) {
     { month: "long", year: "numeric" });
 }
 function inCurrentMonth(dateMs) { return inMonth(dateMs, currentMonthKey()); }
+function planLabel(ym) {
+  const plan = state.monthPlans[ym];
+  if (plan && plan.label) return plan.label;
+  if (/^\d{4}-\d{2}$/.test(ym)) return monthLabel(ym);
+  return ym;
+}
+function availableMoneyMonths() {
+  const set = new Set([currentMonthKey(), ...Object.keys(state.monthPlans)]);
+  for (const e of state.money) if (e.date) set.add(monthKeyOf(e.date));
+  return [...set].sort((a, b) => {
+    const rank = (k) => k === "previous-1" ? 0 : k === "previous-2" ? 1 : 2;
+    return rank(a) - rank(b) || a.localeCompare(b);
+  });
+}
 
 // Groceries + dine out for a month. These auto-count ONCE as
 // Daily Living → Food/Living Expense in Money (never also as
@@ -1146,38 +1172,71 @@ function foodBreakdown(ym) {
 }
 function monthSpentBreakdown() { return foodBreakdown(currentMonthKey()); }
 
-// Full Money totals for one month.
+// Full Money totals for one month. If an imported/created month
+// plan exists, its line actuals are the base (sheet history is
+// authoritative) and manual Money entries add on top. Groceries +
+// dine out auto-count as Food only when there is no plan, for
+// future forecast months, or if the plan opts in (autoFood) —
+// imported past/current months already include food actuals in
+// the sheet, so auto-adding would double count.
 function moneySummary(ym) {
   const entries = state.money.filter((e) => inMonth(e.date, ym));
+  const plan = state.monthPlans[ym] || null;
+  const lines = plan && Array.isArray(plan.lines) ? plan.lines : [];
   const sum = (fn) => entries.filter(fn)
     .reduce((s, e) => s + (Number(e.amount) || 0), 0);
-  const income = sum((e) => e.type === "income");
-  const loanPaid = sum((e) => e.type === "loan" && e.direction !== "borrowed");
-  const loanBorrowed = sum((e) => e.type === "loan" && e.direction === "borrowed");
-  const investment = sum((e) => e.type === "investment");
+  const planSum = (type, field) => lines.filter((l) => l.type === type)
+    .reduce((s, l) => s + (Number(l[field]) || 0), 0);
+  const income = sum((e) => e.type === "income") + planSum("income", "actual");
+  const loanPaid = sum((e) => e.type === "loan" && e.direction !== "borrowed") +
+    lines.filter((l) => l.type === "loan")
+      .reduce((s, l) => s + Math.max(-(Number(l.actual) || 0), 0), 0);
+  const loanBorrowed = sum((e) => e.type === "loan" && e.direction === "borrowed") +
+    lines.filter((l) => l.type === "loan")
+      .reduce((s, l) => s + Math.max(Number(l.actual) || 0, 0), 0);
+  const investment = sum((e) => e.type === "investment") +
+    planSum("investment", "actual");
+  const transferNet = planSum("transfer", "actual");
   const manualExpenses = sum((e) => e.type === "expense");
   const food = foodBreakdown(ym);
-  const expenses = manualExpenses + food.total; // auto food included once
-  const overallSpent = expenses + loanPaid + investment; // all money out
+  const autoFoodCounted = !plan || ym > currentMonthKey() ||
+    !!plan.autoFood || !plan.importedAt;
+  const expenses = manualExpenses + planSum("expense", "actual") +
+    (autoFoodCounted ? food.total : 0);
+  const overallSpent = expenses + transferNet + loanPaid + investment;
   const balance = income + loanBorrowed - overallSpent;
-  // Spent per group and per item (for separate budgets).
-  const groupSpent = {}, subSpent = {};
-  const add = (group, sub, amt) => {
-    groupSpent[group] = (groupSpent[group] || 0) + amt;
+  const groupSpent = {}, subSpent = {}, groupBudget = {}, subBudget = {};
+  const addTo = (map, smap, group, sub, amt) => {
+    map[group] = (map[group] || 0) + amt;
     if (sub) {
       const k = budgetKey(group, sub);
-      subSpent[k] = (subSpent[k] || 0) + amt;
+      smap[k] = (smap[k] || 0) + amt;
     }
   };
+  for (const l of lines) {
+    const bud = Number(l.budget) || 0, act = Number(l.actual) || 0;
+    addTo(groupBudget, subBudget, l.group, l.sub, bud);
+    const spentAmt = l.type === "loan" ? Math.max(-act, 0) : act;
+    if (l.type !== "income")
+      addTo(groupSpent, subSpent, l.group, l.sub, spentAmt);
+  }
   for (const e of entries) {
     if (e.type === "income") continue;
     if (e.type === "loan" && e.direction === "borrowed") continue;
-    add(e.group, e.sub, Number(e.amount) || 0);
+    addTo(groupSpent, subSpent, e.group, e.sub, Number(e.amount) || 0);
   }
-  add("daily-living", "Food/Living Expense", food.total);
-  return { entries, income, expenses, manualExpenses, food, loanPaid,
-           loanBorrowed, investment, overallSpent, balance,
-           groupSpent, subSpent };
+  if (autoFoodCounted)
+    addTo(groupSpent, subSpent, "daily-living", "Food/Living Expense", food.total);
+  const planOverall = plan
+    ? (Number(plan.overallBudget ?? plan.sheetBudgetExpenses) || 0) : 0;
+  const overallBudget = planOverall || (state.budget || 0);
+  // Sheet overall budget covers expenses+transfer+adjustment (not
+  // loan/investment); without a plan it covers all money out.
+  const overallBudgetSpent = plan && planOverall ? expenses + transferNet : overallSpent;
+  return { entries, plan, income, expenses, manualExpenses, food,
+           autoFoodCounted, loanPaid, loanBorrowed, investment,
+           transferNet, overallSpent, balance, groupSpent, subSpent,
+           groupBudget, subBudget, overallBudget, overallBudgetSpent };
 }
 // Overall-budget spent this month = ALL money out (expenses incl.
 // groceries/dine out + loan paid + investment).
@@ -1228,12 +1287,13 @@ async function editBudget() {
 
 function budgetCardHtml() {
   const s = moneySummary(currentMonthKey());
-  const spent = s.overallSpent;
+  const spent = s.overallBudgetSpent;
+  const overallBudget = s.overallBudget;
   const other = spent - s.food.total;
   const breakdown = `🛒 Groceries ${money(s.food.groceries)} · ` +
                     `🍽️ Dine out ${money(s.food.dineout)}` +
                     (other > 0 ? ` · 💰 Other ${money(other)}` : "");
-  if (!state.budget) {
+  if (!overallBudget) {
     return `<div class="card budget-card">
       <div class="budget-head"><span>💰 Overall monthly budget</span>
         <button type="button" class="btn btn-small" data-edit-budget>
@@ -1242,8 +1302,8 @@ function budgetCardHtml() {
         <strong>${money(spent)}</strong> (${breakdown}). Set a budget
         to see how much is remaining.</p></div>`;
   }
-  const remaining = state.budget - spent;
-  const pct = Math.min(100, Math.round(spent / state.budget * 100));
+  const remaining = overallBudget - spent;
+  const pct = Math.min(100, Math.round(spent / overallBudget * 100));
   const over = remaining < 0;
   return `<div class="card budget-card">
     <div class="budget-head"><span>💰 Overall monthly budget</span>
@@ -1255,7 +1315,7 @@ function budgetCardHtml() {
     <div class="progress-wrap"><div class="progress-bar ${over ? "over" : ""}"
       style="width:${pct}%"></div></div>
     <p class="hint" style="margin:6px 0 0">Spent <strong>${money(spent)}</strong>
-      of ${money(state.budget)} this month (${pct}%).<br>${breakdown}</p></div>`;
+      of ${money(overallBudget)} this month (${pct}%).<br>${breakdown}</p></div>`;
 }
 
 function bindBudget() {
@@ -2619,6 +2679,157 @@ function budgetProgressHtml(spent, budget) {
     `</div>`;
 }
 
+// ---------- Month plans: Budget vs Actual vs Forecast ----------
+// One plan doc per month in the money collection
+// (__plan_YYYY-MM), imported from the user's private budget file
+// or created as a forecast month. Amounts are NEVER in app code.
+async function saveMonthPlan(ym) {
+  if (DEMO_MODE) { demoStore.save(); render(); return; }
+  await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + ym),
+    { plan: state.monthPlans[ym] });
+  render();
+}
+async function deleteMonthPlan(ym) {
+  delete state.monthPlans[ym];
+  if (DEMO_MODE) { demoStore.save(); render(); return; }
+  await fb.fsMod.deleteDoc(docRef("money", PLAN_DOC_PREFIX + ym));
+  render();
+}
+function planLine(ym, group, sub) {
+  const plan = state.monthPlans[ym];
+  if (!plan || !Array.isArray(plan.lines)) return null;
+  return plan.lines.find((l) => l.group === group && l.sub === sub) || null;
+}
+async function setPlanLineAmount(ym, group, sub, type, groupName, field, value) {
+  let plan = state.monthPlans[ym];
+  if (!plan) {
+    plan = { month: ym, label: planLabel(ym),
+             kind: ym > currentMonthKey() ? "forecast" : "current",
+             lines: [] };
+    state.monthPlans[ym] = plan;
+  }
+  if (!Array.isArray(plan.lines)) plan.lines = [];
+  let line = plan.lines.find((l) => l.group === group && l.sub === sub);
+  if (!line) {
+    line = { type, group, groupName, sub, budget: 0, actual: 0 };
+    plan.lines.push(line);
+  }
+  line[field] = Math.round((Number(value) || 0) * 100) / 100;
+  await saveMonthPlan(ym);
+}
+async function importBudgetData(data) {
+  if (!data || data.format !== "our-family-basket-budget-import" ||
+      !Array.isArray(data.months))
+    throw new Error("Not a budget import file");
+  let count = 0;
+  for (const m of data.months) {
+    if (!m.month || !Array.isArray(m.lines)) continue;
+    const plan = { ...m, overallBudget:
+      Number(m.overallBudget ?? m.sheetBudgetExpenses) || 0,
+      importedAt: Date.now() };
+    state.monthPlans[m.month] = plan;
+    count++;
+    if (!DEMO_MODE)
+      await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + m.month),
+        { plan });
+  }
+  if (DEMO_MODE) demoStore.save();
+  render();
+  return count;
+}
+async function addForecastMonth() {
+  const months = availableMoneyMonths()
+    .filter((k) => /^\d{4}-\d{2}$/.test(k));
+  const base = months[months.length - 1] || currentMonthKey();
+  const next = shiftMonth(base > currentMonthKey() ? base : currentMonthKey(), 1);
+  if (state.monthPlans[next]) { state.moneyMonth = next; render(); return; }
+  const src = state.monthPlans[base];
+  const lines = src && Array.isArray(src.lines)
+    ? src.lines.map((l) => ({ ...l, actual: 0 }))
+    : allMoneyGroups().flatMap((g) => g.subs.map((sub) => ({
+        type: g.type, group: g.key, groupName: g.name, sub,
+        budget: Number(state.budgets[budgetKey(g.key, sub)]) || 0,
+        actual: 0 }))).filter((l) => l.budget);
+  state.monthPlans[next] = { month: next, label: monthLabel(next),
+    kind: "forecast", lines,
+    overallBudget: src ? (Number(src.overallBudget) || 0) : (state.budget || 0),
+    createdAt: Date.now() };
+  await saveMonthPlan(next);
+  state.moneyMonth = next;
+  toast("Forecast month added: " + monthLabel(next) +
+        " (copied previous budget — tap amounts to edit)");
+  render();
+}
+// Budget vs Actual table for the selected month: every group/item,
+// budget (forecast) vs actual vs balance, tap an amount to edit it
+// in place. Bars compare budget (light) vs actual (solid).
+function budgetVsActualHtml(ym, s) {
+  const plan = s.plan;
+  const groups = [...allMoneyGroups(),
+    { key: "transfer", name: "Transfer", emoji: "🔁", type: "transfer", subs: [] }];
+  if (plan && Array.isArray(plan.lines)) {
+    for (const l of plan.lines) {
+      if (!groups.some((g) => g.key === l.group))
+        groups.push({ key: l.group, name: l.groupName || l.group,
+                      emoji: "💰", type: l.type, subs: [] });
+    }
+  }
+  const amt = (group, sub, type, groupName, field, value) =>
+    `<span class="bva-amt" data-plan-inline="${esc(ym)}|${esc(group)}|` +
+    `${esc(sub)}|${esc(type)}|${esc(groupName)}|${field}" ` +
+    `title="Tap to edit">${money(value)}</span>`;
+  return groups.map((g) => {
+    const subs = [...g.subs];
+    if (plan && Array.isArray(plan.lines))
+      for (const l of plan.lines)
+        if (l.group === g.key && !subs.includes(l.sub)) subs.push(l.sub);
+    if (!subs.length) return "";
+    const gBudget = plan ? (s.groupBudget[g.key] || 0)
+      : (Number(state.budgets[g.key]) || subs.reduce((t, sub) =>
+          t + (Number(state.budgets[budgetKey(g.key, sub)]) || 0), 0));
+    const gActual = g.type === "income"
+      ? subs.reduce((t, sub) => {
+          const l = planLine(ym, g.key, sub);
+          return t + (l ? (Number(l.actual) || 0) : 0); }, 0) +
+        (plan ? 0 : s.income)
+      : (s.groupSpent[g.key] || 0);
+    const maxBar = Math.max(Math.abs(gBudget), Math.abs(gActual), 1);
+    const rows = subs.map((sub) => {
+      const line = planLine(ym, g.key, sub);
+      const k = budgetKey(g.key, sub);
+      const bud = line ? (Number(line.budget) || 0)
+        : (Number(state.budgets[k]) || 0);
+      const act = line ? (Number(line.actual) || 0)
+        : (g.type === "loan" ? 0 : (s.subSpent[k] || 0));
+      if (!plan && !bud && !act) return "";
+      const bal = bud - act;
+      return `<div class="bva-row">
+        <span class="bva-name">${esc(sub)}${line && line.custom
+          ? ` <button type="button" class="icon-btn" data-del-plan-line="${esc(ym)}|${esc(g.key)}|${esc(sub)}" aria-label="Remove item">🗑️</button>` : ""}</span>
+        <span class="bva-cell">${amt(g.key, sub, g.type, g.name, "budget", bud)}</span>
+        <span class="bva-cell">${amt(g.key, sub, g.type, g.name, "actual", act)}</span>
+        <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${money(bal)}</span>
+      </div>`;
+    }).join("");
+    if (plan && !rows) return "";
+    return `<div class="card money-budget-card">
+      <div class="budget-head"><span>${g.emoji} ${esc(g.name)}${
+        g.area ? ` <small class="money-area">${esc(g.area)}</small>` : ""}</span>
+        <span class="meta">Budget ${money(gBudget)} · Actual ${money(gActual)} ·
+          Bal <strong class="${gBudget - gActual < 0 ? "money-over" : ""}">${
+            money(gBudget - gActual)}</strong></span></div>
+      <div class="bva-bars">
+        <div class="bva-bar budget" style="width:${Math.round(Math.abs(gBudget) / maxBar * 100)}%"></div>
+        <div class="bva-bar actual ${Math.abs(gActual) > Math.abs(gBudget) && gBudget ? "over" : ""}" style="width:${Math.round(Math.abs(gActual) / maxBar * 100)}%"></div>
+      </div>
+      <div class="bva-row bva-head"><span class="bva-name">Item</span>
+        <span class="bva-cell">Budget</span><span class="bva-cell">Actual</span>
+        <span class="bva-cell">Bal</span></div>
+      ${rows || `<p class="hint">No amounts yet — tap a budget to set it.</p>`}
+    </div>`;
+  }).join("");
+}
+
 function moneyView() {
   const ym = state.moneyMonth || currentMonthKey();
   const s = moneySummary(ym);
@@ -2633,7 +2844,7 @@ function moneyView() {
   const summaryCard = (label, value, cls = "") => `
     <div class="money-summary-card ${cls}">
       <span>${label}</span><strong>${money(value)}</strong></div>`;
-  const overallRemaining = state.budget ? state.budget - s.overallSpent : null;
+  const overallRemaining = s.overallBudget ? s.overallBudget - s.overallBudgetSpent : null;
 
   // Separate budgets: every group + every item.
   const budgetGroups = allMoneyGroups().filter((g) => g.type !== "income");
@@ -2710,7 +2921,7 @@ function moneyView() {
     </form>` : ""}`;
   };
 
-  const autoFoodHtml = s.food.total > 0 ? `<div class="row money-auto-row">
+  const autoFoodHtml = s.autoFoodCounted && s.food.total > 0 ? `<div class="row money-auto-row">
       <div class="emoji">🛒</div>
       <div class="main">
         <div class="name">Groceries + Dine Out <small class="money-area">auto</small></div>
@@ -2734,15 +2945,46 @@ function moneyView() {
       list.map(entryHtml).join("");
   }).join("");
 
+  const monthsList = availableMoneyMonths();
+  const kindLabel = s.plan
+    ? (s.plan.kind === "forecast" ? "🔮 Forecast"
+       : ym === currentMonthKey() ? "📍 Current month" : "🗂️ History")
+    : (ym > currentMonthKey() ? "🔮 Forecast" : "📍 Current month");
   return `<h2>💰 Money</h2>
     <div class="money-month-nav">
       <button type="button" class="btn btn-small" data-money-month="-1"
         aria-label="Previous month">‹</button>
-      <strong>${esc(monthLabel(ym))}</strong>
+      <select id="money-month-select" aria-label="Month">${monthsList.map((k) =>
+        `<option value="${esc(k)}" ${k === ym ? "selected" : ""}>${
+          esc(planLabel(k))}</option>`).join("")}</select>
       <button type="button" class="btn btn-small" data-money-month="1"
         aria-label="Next month">›</button>
       ${isCurrent ? "" : `<button type="button" class="btn btn-small btn-ghost"
         data-money-month="0">This month</button>`}
+    </div>
+    <p class="hint" style="text-align:center;margin:0 0 10px">${kindLabel}${
+      s.plan && s.plan.livingWith ? " · Living: " + esc(s.plan.livingWith) : ""}${
+      s.plan && s.plan.startingBalance != null
+        ? " · Starting balance " + money(s.plan.startingBalance) : ""}</p>
+    <div class="card form-grid">
+      <div class="section-label" style="margin:0">Budget file & forecast</div>
+      <p class="hint" style="margin:0">Import your private budget file
+        (history + current + forecast). Re-importing replaces those
+        months — no duplicates. Your amounts stay in your Firebase,
+        never in the app code.</p>
+      <div class="form-row">
+        <label class="btn btn-small" style="text-align:center">📥 Import budget file
+          <input id="budget-import-file" type="file" accept=".json,application/json" hidden></label>
+        <button type="button" class="btn btn-small" data-add-forecast>
+          🔮 Add forecast month</button>
+      </div>
+      ${s.plan && ym > currentMonthKey() ? `<button type="button"
+        class="btn btn-small btn-ghost" data-delete-forecast="${esc(ym)}">
+        🗑️ Delete this forecast month</button>` : ""}
+      ${s.plan && !s.autoFoodCounted ? `<p class="hint" style="margin:0">
+        ℹ️ This month's Food actual comes from your sheet, so groceries/
+        dine out are not auto-added on top (no double count). Future
+        forecast months auto-count them.</p>` : ""}
     </div>
     <div class="money-summary">
       ${summaryCard("💵 Income", s.income, "in")}
@@ -2753,19 +2995,23 @@ function moneyView() {
       ${summaryCard("⚖️ Balance", s.balance, s.balance >= 0 ? "in" : "over")}
     </div>
     <div class="card budget-card">
-      <div class="budget-head"><span>💰 Overall budget — ${esc(monthLabel(ym))}</span>
+      <div class="budget-head"><span>💰 Overall budget — ${esc(planLabel(ym))}</span>
         <button type="button" class="btn btn-small btn-ghost" data-edit-budget>
-          ${state.budget ? "Edit" : "Set budget"}</button></div>
-      ${state.budget ? `
+          ${s.overallBudget ? "Edit" : "Set budget"}</button></div>
+      ${s.overallBudget ? `
         <div class="budget-remaining ${overallRemaining < 0 ? "over" : ""}">
           ${overallRemaining < 0
             ? money(-overallRemaining) + " over budget"
             : money(overallRemaining) + " remaining"}</div>
-        ${budgetProgressHtml(s.overallSpent, state.budget)}
-        <p class="hint">Overall spent = expenses ${money(s.expenses)} +
-          loan paid ${money(s.loanPaid)} + investment ${money(s.investment)}.</p>`
-      : `<p class="hint">Spent <strong>${money(s.overallSpent)}</strong> in
-          ${esc(monthLabel(ym))}. Set an overall budget to see remaining.</p>`}
+        ${budgetProgressHtml(s.overallBudgetSpent, s.overallBudget)}
+        <p class="hint">${s.plan
+          ? "Sheet overall: expenses + transfer. Loan paid " + money(s.loanPaid) +
+            " and investment " + money(s.investment) + " are tracked separately."
+          : "Overall spent = expenses " + money(s.expenses) +
+            " + loan paid " + money(s.loanPaid) +
+            " + investment " + money(s.investment) + "."}</p>`
+      : `<p class="hint">Spent <strong>${money(s.overallBudgetSpent)}</strong> in
+          ${esc(planLabel(ym))}. Set an overall budget to see remaining.</p>`}
     </div>
 
     <form id="money-form" class="card form-grid">
@@ -2806,16 +3052,34 @@ function moneyView() {
         enter them again here.</p>
     </form>
 
-    <div class="section-label">Entries — ${esc(monthLabel(ym))}</div>
+    <div class="section-label">Entries — ${esc(planLabel(ym))}</div>
     ${typeSections || `<div class="card empty"><span class="big">💰</span>
-      No entries in ${esc(monthLabel(ym))} yet.<br>Add income, expenses,
+      No entries in ${esc(planLabel(ym))} yet.<br>Add income, expenses,
       loan payments or investment above.</div>`}
 
-    <div class="section-label">Separate budgets</div>
-    <p class="hint" style="margin-bottom:10px">Every category and every
-      item can have its own monthly budget, separate from the overall
-      budget above.</p>
-    ${budgetsHtml}`;
+    <div class="section-label">Budget vs Actual — ${esc(planLabel(ym))}</div>
+    <p class="hint" style="margin-bottom:10px">Separate budget for every
+      category and item, plus the overall budget above. Tap any Budget
+      or Actual amount to edit it in place. Loan amounts are signed:
+      positive = received, negative = paid.</p>
+    ${budgetVsActualHtml(ym, s)}
+    <form id="plan-custom-form" class="card form-grid">
+      <div class="section-label" style="margin:0">Add custom item to ${esc(planLabel(ym))}</div>
+      <div class="form-row">
+        <label class="field">Category
+          <select id="plan-custom-group">${allMoneyGroups().map((g) =>
+            `<option value="${esc(g.key)}" data-type="${g.type}" data-name="${esc(g.name)}">${g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>
+        <label class="field">Item name
+          <input id="plan-custom-name" autocomplete="off" required placeholder="e.g. School fees"></label>
+      </div>
+      <div class="form-row">
+        <label class="field">Budget
+          <input id="plan-custom-budget" type="number" step="any" inputmode="decimal" placeholder="0.00"></label>
+        <label class="field">Actual
+          <input id="plan-custom-actual" type="number" step="any" inputmode="decimal" placeholder="0.00"></label>
+      </div>
+      <button class="btn btn-primary btn-block" type="submit">Add item</button>
+    </form>`;
 }
 
 async function addMoneyEntry({ type, group, sub, direction, amount, date, note }) {
@@ -2834,11 +3098,108 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date, note }
 }
 
 function bindMoney() {
+  const ymNow = state.moneyMonth || currentMonthKey();
   $$("[data-money-month]").forEach((b) => b.onclick = () => {
     const delta = Number(b.dataset.moneyMonth);
-    const ym = state.moneyMonth || currentMonthKey();
-    state.moneyMonth = delta === 0 ? null : shiftMonth(ym, delta);
-    if (state.moneyMonth === currentMonthKey()) state.moneyMonth = null;
+    if (delta === 0) { state.moneyMonth = null; render(); return; }
+    const list = availableMoneyMonths();
+    const idx = list.indexOf(ymNow);
+    const target = list[idx + delta];
+    if (target) {
+      state.moneyMonth = target === currentMonthKey() ? null : target;
+    } else if (/^\d{4}-\d{2}$/.test(ymNow)) {
+      state.moneyMonth = shiftMonth(ymNow, delta);
+      if (state.moneyMonth === currentMonthKey()) state.moneyMonth = null;
+    }
+    render();
+  });
+  const monthSel = $("#money-month-select");
+  if (monthSel) monthSel.onchange = () => {
+    state.moneyMonth = monthSel.value === currentMonthKey()
+      ? null : monthSel.value;
+    render();
+  };
+  const importInput = $("#budget-import-file");
+  if (importInput) importInput.onchange = async () => {
+    const file = importInput.files && importInput.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!data || data.format !== "our-family-basket-budget-import" ||
+          !Array.isArray(data.months)) {
+        toast("That is not a budget import file"); return;
+      }
+      const first = data.months[0], last = data.months[data.months.length - 1];
+      const lines = data.months.reduce((t, m) => t + (m.lines || []).length, 0);
+      const ok = await confirmDialog(
+        `Import ${data.months.length} months (${first.label || first.month} → ` +
+        `${last.label || last.month}), ${lines} budget/actual lines? ` +
+        `Existing plan months with the same month will be replaced.`,
+        "Import");
+      if (!ok) return;
+      const n = await importBudgetData(data);
+      toast(`Imported ${n} months ✓ History, current & forecast are in.`);
+      render();
+    } catch (err) {
+      console.error(err);
+      toast("Import failed — check the file / Firestore rules.");
+    }
+  };
+  $$("[data-add-forecast]").forEach((b) => b.onclick = async () => {
+    try { await addForecastMonth(); }
+    catch (err) { console.error(err); toast("Could not add forecast month."); }
+  });
+  $$("[data-delete-forecast]").forEach((b) => b.onclick = async () => {
+    const ym = b.dataset.deleteForecast;
+    if (await confirmDialog(`Delete forecast month ${planLabel(ym)}?`, "Delete")) {
+      await deleteMonthPlan(ym);
+      state.moneyMonth = null;
+      toast("Forecast month deleted");
+      render();
+    }
+  });
+  $$("[data-plan-inline]").forEach((el) => {
+    el.classList.add("inline-editable");
+    el.title = "Tap to edit";
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const [ym, group, sub, type, groupName, field] =
+        el.dataset.planInline.split("|");
+      const line = planLine(ym, group, sub);
+      const current = line ? (Number(line[field]) || 0)
+        : field === "budget"
+          ? (Number(state.budgets[budgetKey(group, sub)]) || 0) : 0;
+      openInlineEditor(el, current, "signed", async (raw) => {
+        const value = raw === "" ? 0 : Number(raw);
+        if (!Number.isFinite(value)) { toast("Please enter a valid amount"); return; }
+        await setPlanLineAmount(ym, group, sub, type, groupName, field, value);
+        toast("Saved ✓");
+      });
+    };
+  });
+  $$("[data-del-plan-line]").forEach((b) => b.onclick = async () => {
+    const [ym, group, sub] = b.dataset.delPlanLine.split("|");
+    const plan = state.monthPlans[ym];
+    if (plan && await confirmDialog(`Remove “${sub}” from ${planLabel(ym)}?`, "Remove")) {
+      plan.lines = plan.lines.filter((l) => !(l.group === group && l.sub === sub));
+      await saveMonthPlan(ym);
+      toast("Item removed");
+    }
+  });
+  const customForm = $("#plan-custom-form");
+  if (customForm) customForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const sel = $("#plan-custom-group");
+    const opt = sel.options[sel.selectedIndex];
+    const name = $("#plan-custom-name").value.trim();
+    if (!name) { toast("Please enter the item name"); return; }
+    await setPlanLineAmount(ymNow, sel.value, name, opt.dataset.type,
+      opt.dataset.name, "budget", Number($("#plan-custom-budget").value) || 0);
+    await setPlanLineAmount(ymNow, sel.value, name, opt.dataset.type,
+      opt.dataset.name, "actual", Number($("#plan-custom-actual").value) || 0);
+    const line = planLine(ymNow, sel.value, name);
+    if (line) { line.custom = true; await saveMonthPlan(ymNow); }
+    toast("Item added ✓");
     render();
   });
   bindBudget(); // overall budget Edit button inside Money view
