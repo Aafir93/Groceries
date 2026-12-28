@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v19";
+const APP_VERSION = "v20";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -71,6 +71,8 @@ const state = {
   budgets: {},             // separate monthly budgets: {groupKey|group/sub: amt}
   monthPlans: {},          // imported/created month plans {monthKey: plan}
   moneyMonth: null,        // "YYYY-MM" shown in Money, null = current month
+  foodMonth: null,         // "YYYY-MM" shown in Groceries/Dine Out, null = current
+  expandedTripId: null,    // history trip with edit form open
   moneyForm: { type: "expense", group: "daily-living",
                sub: "Food/Living Expense", direction: "paid",
                fromAccount: "sab", toAccount: "sl-bank" },
@@ -693,7 +695,7 @@ function resetWorkspaceData() {
   stopSubscriptions();
   state.products = []; state.items = []; state.history = [];
   state.dineout = []; state.money = []; state.budgets = {};
-  state.monthPlans = {}; state.moneyMonth = null;
+  state.monthPlans = {}; state.moneyMonth = null; state.foodMonth = null;
   state.categories = null; state.budget = null;
   state.groceryBudget = null; state.dineoutBudget = null;
   state.foodPool = null;
@@ -1105,7 +1107,7 @@ async function handleLogout() {
   state.user = null;
   state.products = []; state.items = []; state.history = [];
   state.dineout = []; state.money = []; state.budgets = {}; state.monthPlans = {};
-  state.moneyMonth = null; state.expandedMoneyId = null;
+  state.moneyMonth = null; state.foodMonth = null; state.expandedMoneyId = null;
   state.categories = null;
   state.budget = null; state.groceryBudget = null;
   state.dineoutBudget = null; state.foodPool = null;
@@ -1889,6 +1891,70 @@ function foodBreakdown(ym) {
 }
 function monthSpentBreakdown() { return foodBreakdown(currentMonthKey()); }
 
+// ---------- Monthly Groceries + Dine Out ----------
+// One shared selected month for Groceries and Dine Out (null =
+// current, so a new calendar month starts fresh automatically
+// while the shopping list itself carries over). Spending buckets
+// by trip/entry date month, and each month connects to that
+// month's Money Food/Living row.
+const selectedFoodMonth = () => state.foodMonth || currentMonthKey();
+function availableFoodMonths() {
+  const set = new Set([currentMonthKey(), selectedFoodMonth()]);
+  for (const t of state.history) if (t.date) set.add(monthKeyOf(t.date));
+  for (const e of state.dineout) if (e.date) set.add(monthKeyOf(e.date));
+  for (const ym of Object.keys(state.monthPlans))
+    if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
+  const m = state.foodPool;
+  if (m?.months) for (const ym of Object.keys(m.months)) set.add(ym);
+  if (m?.month) set.add(m.month);
+  return [...set].sort().reverse();
+}
+// Editor mirror entry for one month. New shape:
+// foodPool {month, budget, ..., months: {ym: {budget, sheetBase,
+// groceriesBaseline, dineoutBaseline, manual}}} — nested map is
+// ONE top-level key, so the rules foodPool.size() <= 10 still
+// passes. Old single-month mirrors keep working.
+function foodPoolMirrorEntry(ym) {
+  const m = state.foodPool;
+  if (!m || typeof m !== "object") return null;
+  if (m.months && m.months[ym]) return m.months[ym];
+  if (m.month === ym) return m;
+  return null;
+}
+function foodMonthSelectorHtml() {
+  const ym = selectedFoodMonth(), cur = currentMonthKey();
+  const opts = availableFoodMonths().map((k) =>
+    `<option value="${k}" ${k === ym ? "selected" : ""}>${
+      esc(monthLabel(k))}${k === cur ? " (this month)" : ""}</option>`).join("");
+  return `<div class="food-month-bar">
+    <button type="button" class="btn btn-small btn-ghost"
+      data-food-month="-1" aria-label="Previous month">‹</button>
+    <select id="food-month-select" aria-label="Month">${opts}</select>
+    <button type="button" class="btn btn-small btn-ghost"
+      data-food-month="1" aria-label="Next month">›</button>
+    ${ym !== cur ? `<button type="button" class="btn btn-small"
+      data-food-month="0">This month</button>` : ""}
+  </div>`;
+}
+// Last-6-months grocery vs dine-out summary strip; tap a month
+// to view it.
+function monthlyFoodStripHtml() {
+  const cur = currentMonthKey(), sel = selectedFoodMonth();
+  const chips = [];
+  for (let i = 5; i >= 0; i--) {
+    const ym = shiftMonth(cur, -i);
+    const f = foodBreakdown(ym);
+    chips.push(`<button type="button"
+      class="month-chip ${ym === sel ? "selected" : ""}"
+      data-food-month-set="${ym}">
+      <span class="month-chip-name">${esc(monthLabel(ym).replace(/ (\d{4})$/, " ’$1").replace(/(\w{3})\w*/, "$1"))}</span>
+      <span>🛒 ${money(f.groceries)}</span>
+      <span>🍽️ ${money(f.dineout)}</span>
+      <strong>${money(f.total)}</strong></button>`);
+  }
+  return `<div class="month-strip" aria-label="Last 6 months">${chips.join("")}</div>`;
+}
+
 // ---------- ONE shared Food/Living budget pool ----------
 // Groceries and Dine Out share ONE budget pool: Money Daily
 // Living -> Food/Living Expense (sheet row 57). The plan row 57
@@ -2113,12 +2179,13 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
   // has no Food row yet do we fall back to the migrated legacy
   // split sum, then the family-doc pool mirror, then a separate
   // category budget.
-  if (!lineByRow[57] && isCurrentOrFutureMonth(ym)) {
-    const legacy = legacyFoodBudgetTotal();
+  if (!lineByRow[57]) {
+    const legacy = isCurrentOrFutureMonth(ym)
+      ? legacyFoodBudgetTotal() : null;
+    const mirrorEntry = foodPoolMirrorEntry(ym);
     if (legacy != null) comp[57].budget = legacy;
-    else if (state.foodPool?.month === ym &&
-             state.foodPool.budget != null)
-      comp[57].budget = Number(state.foodPool.budget) || 0;
+    else if (mirrorEntry && mirrorEntry.budget != null)
+      comp[57].budget = Number(mirrorEntry.budget) || 0;
   }
   // Food actual recorded from the app (see baseline notes above):
   // imported current/future = sheet base + new app spending;
@@ -2445,16 +2512,15 @@ async function saveBudget(value) {
 // Current-month pool status. Owner (and demo) compute it from the
 // Money plan; editors combine the family-doc mirror with the live
 // Groceries/Dine Out collections — same card, same numbers.
-function foodPoolStatus() {
-  const ym = currentMonthKey();
+function foodPoolStatus(ym = selectedFoodMonth()) {
   const food = foodBreakdown(ym);
   if (isOwner() && state.moneyLoaded) {
     const c = computePlanRows(ym, null);
     return { ...c.foodDetail, spent: c.foodDetail.actual,
              remaining: c.foodDetail.budget - c.foodDetail.actual };
   }
-  const m = state.foodPool;
-  if (m && m.month === ym) {
+  const m = foodPoolMirrorEntry(ym);
+  if (m) {
     const groceriesNew = round2(food.groceries -
       (Number(m.groceriesBaseline) || 0));
     const dineoutNew = round2(food.dineout -
@@ -2471,12 +2537,13 @@ function foodPoolStatus() {
   // No mirror for this month yet (owner has not opened the app
   // this month, or no budget set): show app spending; a legacy
   // split sum, if present, is the initial pool.
-  const budget = legacyFoodBudgetTotal() || 0;
+  const budget = (ym === currentMonthKey()
+    ? legacyFoodBudgetTotal() : null) || 0;
   return { month: ym, budget, sheetBase: 0, manual: 0,
            groceries: food.groceries, dineout: food.dineout,
            groceriesNew: food.groceries, dineoutNew: food.dineout,
            spent: food.total, remaining: budget - food.total,
-           hasBaseline: false, staleMirror: !!(m && m.month !== ym) };
+           hasBaseline: false, staleMirror: !!(state.foodPool && !m) };
 }
 let foodMirrorWriting = false;
 const foodBaselineAttempted = new Set();
@@ -2510,19 +2577,27 @@ function syncFoodPoolMirror() {
   if ((!isOwner() && !DEMO_MODE) || foodMirrorWriting) return;
   if (!state.moneyLoaded || !state.historyLoaded ||
       !state.dineoutLoaded) return;
-  const ym = currentMonthKey();
-  const d = computePlanRows(ym, null).foodDetail;
-  const mirror = { month: ym, budget: d.budget,
-    sheetBase: d.sheetBase,
-    groceriesBaseline: d.groceriesBaseline,
-    dineoutBaseline: d.dineoutBaseline, manual: d.manual };
-  const cur = state.foodPool;
-  if (cur && cur.month === mirror.month &&
-      Number(cur.budget) === mirror.budget &&
-      Number(cur.sheetBase) === mirror.sheetBase &&
-      Number(cur.groceriesBaseline) === mirror.groceriesBaseline &&
-      Number(cur.dineoutBaseline) === mirror.dineoutBaseline &&
-      Number(cur.manual) === mirror.manual) return;
+  // Mirror EVERY month with data so editors can view past months'
+  // pool too, not only the current month.
+  const months = {};
+  for (const ym of availableFoodMonths()) {
+    const d = computePlanRows(ym, null).foodDetail;
+    const past = ym < currentMonthKey();
+    months[ym] = { budget: d.budget, sheetBase: d.sheetBase,
+      // Past imported months: sheet actual is authoritative, so
+      // baseline = app totals (delta 0) and spent = sheet+manual.
+      groceriesBaseline: past ? d.groceries : d.groceriesBaseline,
+      dineoutBaseline: past ? d.dineout : d.dineoutBaseline,
+      manual: d.manual };
+  }
+  const cur = months[currentMonthKey()];
+  const mirror = { month: currentMonthKey(), budget: cur.budget,
+    sheetBase: cur.sheetBase,
+    groceriesBaseline: cur.groceriesBaseline,
+    dineoutBaseline: cur.dineoutBaseline, manual: cur.manual,
+    months };
+  if (JSON.stringify(state.foodPool) === JSON.stringify(mirror))
+    return;
   state.foodPool = mirror;
   // Legacy fields double as a fallback mirror for older app
   // versions / un-published rules: groceryBudget = pool budget.
@@ -2539,10 +2614,10 @@ function syncFoodPoolMirror() {
     .finally(() => { foodMirrorWriting = false; });
 }
 async function editFoodPoolBudget() {
-  const ym = currentMonthKey();
-  const status = foodPoolStatus();
+  const ym = selectedFoodMonth();
+  const status = foodPoolStatus(ym);
   const entered = await amountDialog({
-    title: "🍽️ Food/Living budget",
+    title: "🍽️ Food/Living budget — " + monthLabel(ym),
     message: "One shared budget pool for Groceries + Dine Out " +
       "together. This is the Daily Living → Food/Living Expense " +
       "budget in Money — editing it here or in Money changes the " +
@@ -2558,13 +2633,16 @@ async function editFoodPoolBudget() {
   }
   const value = !entered || n === 0 ? 0 : round2(n);
   try {
-    if (state.monthPlans[ym]) {
+    if (state.monthPlans[ym] || ym !== currentMonthKey()) {
       await setPlanRowAmount(ym, 57, "budget", value);
     } else {
       // No plan this month yet: the mirror IS the pool until a
       // plan/import creates row 57.
       state.foodPool = { month: ym, budget: value, sheetBase: 0,
-        groceriesBaseline: 0, dineoutBaseline: 0, manual: 0 };
+        groceriesBaseline: 0, dineoutBaseline: 0, manual: 0,
+        months: { ...(state.foodPool?.months || {}),
+          [ym]: { budget: value, sheetBase: 0,
+            groceriesBaseline: 0, dineoutBaseline: 0, manual: 0 } } };
       state.groceryBudget = value || null;
       state.dineoutBudget = null;
       if (DEMO_MODE) demoStore.save();
@@ -2587,10 +2665,15 @@ async function editFoodPoolBudget() {
   }
 }
 function foodPoolCardHtml() {
-  const st = foodPoolStatus();
+  const ym = selectedFoodMonth();
+  const st = foodPoolStatus(ym);
   const editBtn = isOwner()
     ? `<button type="button" class="btn btn-small ${st.budget ? "btn-ghost" : ""}"
          data-edit-food-pool>${st.budget ? "Edit" : "Set budget"}</button>`
+    : "";
+  const moneyBtn = isOwner()
+    ? `<button type="button" class="btn btn-small btn-ghost"
+         data-pool-money="${ym}">💰 Money ${esc(monthLabel(ym))} ›</button>`
     : "";
   const breakdown = `🛒 Groceries ${money(st.groceries)} · ` +
     `🍽️ Dine out ${money(st.dineout)}` +
@@ -2601,23 +2684,25 @@ function foodPoolCardHtml() {
         `🍽️ ${money(st.dineoutNew)}`
       : "");
   const note = `<p class="hint" style="margin:6px 0 0">One shared pool
-    for Groceries + Dine Out = Money Food/Living Expense. Shopping
-    and dine-out recorded here update Money automatically.</p>`;
-  if (!st.budget) return `<div class="card budget-card">
-    <div class="budget-head"><span>🍽️ Food/Living budget</span>${editBtn}</div>
-    <p class="hint" style="margin:4px 0 0">Spent this month:
+    for Groceries + Dine Out = Money Food/Living Expense for
+    ${esc(monthLabel(ym))}. Shopping and dine-out recorded in a
+    month update that month in Money automatically.</p>
+    ${moneyBtn ? `<div style="margin-top:8px">${moneyBtn}</div>` : ""}`;
+  const head = `<div class="budget-head"><span>🍽️ Food/Living budget —
+    ${esc(monthLabel(ym))}</span>${editBtn}</div>`;
+  if (!st.budget) return `<div class="card budget-card">${head}
+    <p class="hint" style="margin:4px 0 0">Spent in ${esc(monthLabel(ym))}:
       <strong>${money(st.spent)}</strong><br>${breakdown}</p>${note}</div>`;
   const remaining = st.remaining;
   const pct = Math.min(100, Math.round(st.spent / st.budget * 100));
-  return `<div class="card budget-card">
-    <div class="budget-head"><span>🍽️ Food/Living budget</span>${editBtn}</div>
+  return `<div class="card budget-card">${head}
     <div class="budget-remaining ${remaining < 0 ? "over" : ""}">
-      ${remaining < 0 ? money(-remaining) + " over budget"
+      ${remaining < 0 ? mnySigned(remaining) + " remaining (over budget)"
                        : money(remaining) + " remaining"}</div>
     <div class="progress-wrap"><div class="progress-bar ${remaining < 0 ? "over" : ""}"
       style="width:${pct}%"></div></div>
     <p class="hint" style="margin:6px 0 0">Spent <strong>${money(st.spent)}</strong>
-      of ${money(st.budget)} this month (${pct}%).<br>${breakdown}</p>${note}</div>`;
+      of ${money(st.budget)} in ${esc(monthLabel(ym))} (${pct}%).<br>${breakdown}</p>${note}</div>`;
 }
 async function editBudget() {
   const entered = await amountDialog({
@@ -2675,6 +2760,12 @@ function bindBudget() {
   $$("[data-edit-budget]").forEach((b) => b.onclick = editBudget);
   $$("[data-edit-food-pool]").forEach((b) => b.onclick =
     editFoodPoolBudget);
+  $$("[data-pool-money]").forEach((b) => b.onclick = () => {
+    const ym = b.dataset.poolMoney;
+    state.moneyMonth = ym === currentMonthKey() ? null : ym;
+    state.section = "money";
+    render();
+  });
 }
 
 // ============================================================
@@ -2708,7 +2799,8 @@ function render() {
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
   // own End Balance hero; no duplicate budget card there.
-  const slotHtml = state.section === "money" ? "" : foodPoolCardHtml();
+  const slotHtml = state.section === "money" ? "" :
+    foodMonthSelectorHtml() + foodPoolCardHtml();
 
   // Compose the WHOLE view first, set innerHTML ONCE, then bind.
   // The old order bound handlers and THEN prepended the live
@@ -2951,12 +3043,16 @@ function newProductFormHtml() {
 
 function sectionHeroHtml(kind) {
   const open = state.items.filter((i) => !i.checked).length;
-  const f = foodBreakdown(currentMonthKey());
+  const ym = selectedFoodMonth();
+  const f = foodBreakdown(ym);
   const title = kind === "dineout" ? "🍽️ Dine Out" : "🛒 Groceries";
-  const main = kind === "dineout" ? money(f.dineout) : `${open} item${open === 1 ? "" : "s"} to buy`;
+  const main = kind === "dineout" ? money(f.dineout)
+    : ym === currentMonthKey()
+      ? `${open} item${open === 1 ? "" : "s"} to buy`
+      : money(f.groceries);
   const sub = kind === "dineout"
-    ? "spent eating out this month"
-    : `${money(f.groceries)} groceries bought this month`;
+    ? `spent eating out in ${monthLabel(ym)}`
+    : `${money(f.groceries)} groceries bought in ${monthLabel(ym)}`;
   return `<div class="card hero-card section-hero">
     <div class="hero-label">${title}</div>
     <div class="hero-amount">${main}</div>
@@ -3522,6 +3618,7 @@ async function finishShopping() {
       toast("Shopping saved to History 🎉 recorded in Money Food/Living");
     }
     state.tab = "history";
+    state.foodMonth = null; // trip is in the current month
     render();
   } catch (err) {
     console.error(err);
@@ -3879,19 +3976,29 @@ async function importSeed() {
 
 // ---------- History tab ----------
 function historyView() {
-  if (!state.history.length) {
-    return `<h2>History</h2>` + `
+  const ym = selectedFoodMonth();
+  const trips = state.history.filter((t) => inMonth(t.date, ym));
+  const monthTotal = trips.reduce((sum, t) =>
+    sum + (Number(t.total) || 0), 0);
+  const head = `<h2>History — ${esc(monthLabel(ym))}</h2>` +
+    monthlyFoodStripHtml() +
+    `<div class="total-bar"><span>🛒 Groceries ${esc(monthLabel(ym))} ` +
+    `(${trips.length} trip${trips.length === 1 ? "" : "s"})</span>` +
+    `<span class="amount">${money(monthTotal)}</span></div>`;
+  if (!trips.length) {
+    return head + `
       <div class="card empty"><span class="big">🧾</span>
-        No shopping trips yet.<br>
-        Finish a trip in the Shop tab and it will appear here.</div>`;
+        No shopping trips in ${esc(monthLabel(ym))}.<br>
+        Use ‹ › above to view another month, or finish a trip in
+        the Shop tab.</div>`;
   }
-  return `<h2>History</h2>` + `
-    ${state.history.map((trip) => {
+  return head + trips.map((trip) => {
       const d = new Date(trip.date);
       const label = d.toLocaleDateString(undefined,
         { weekday: "short", day: "numeric", month: "short", year: "numeric" }) +
         " · " + d.toLocaleTimeString(undefined,
           { hour: "numeric", minute: "2-digit" });
+      const expanded = state.expandedTripId === trip.id;
       return `<div class="card">
         <div class="trip-head">
           <span class="date">${esc(label)}</span>
@@ -3905,20 +4012,79 @@ function historyView() {
             (Number(i.price) > 0 ? ` — ${money(itemTotal(i))}` : "")
           ).join("<br>")}
         </div>
-        <div style="display:flex;gap:8px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button type="button" class="btn btn-small" data-buy-again="${esc(trip.id)}">
             🔁 Buy again</button>
+          <button type="button" class="btn btn-small btn-ghost" data-edit-trip="${esc(trip.id)}">
+            ✏️ Edit date/total</button>
           <button type="button" class="btn btn-small btn-ghost" data-del-trip="${esc(trip.id)}">
             Delete trip</button>
         </div>
+        ${expanded ? `
+        <form class="details-form" data-trip-details="${esc(trip.id)}"
+              style="margin-top:10px">
+          <div class="form-row">
+            <label class="field">Date
+              <input name="date" type="date"
+                value="${esc(dateInputValue(trip.date))}"></label>
+            <label class="field">Total paid
+              <input name="total" type="number" min="0" step="any"
+                inputmode="decimal" value="${esc(trip.total ?? "")}"></label>
+          </div>
+          <p class="hint">Moving the date moves this trip's total to
+            that month in Money Food/Living.</p>
+          <div class="confirm-actions">
+            <button type="button" class="btn btn-ghost" data-trip-cancel>Cancel</button>
+            <button type="submit" class="btn btn-primary">Save</button>
+          </div>
+        </form>` : ""}
       </div>`;
-    }).join("")}`;
+    }).join("");
 }
 
 function bindHistory() {
   // (buy again: document delegation)
+  $$("[data-edit-trip]").forEach((b) => b.onclick = () => {
+    state.expandedTripId = state.expandedTripId === b.dataset.editTrip
+      ? null : b.dataset.editTrip;
+    render();
+  });
+  $$("[data-trip-details]").forEach((form) => {
+    form.querySelector("[data-trip-cancel]").onclick = () => {
+      state.expandedTripId = null; render();
+    };
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const trip = state.history.find(
+        (t) => t.id === form.dataset.tripDetails);
+      if (!trip) return;
+      const dateVal = form.querySelector('[name="date"]').value;
+      const total = Number(form.querySelector('[name="total"]').value);
+      if (!Number.isFinite(total) || total < 0) {
+        toast("Please enter a valid total"); return;
+      }
+      const date = dateVal
+        ? new Date(dateVal + "T12:00:00").getTime() : trip.date;
+      if (!await confirmDialog(
+        `Save trip as ${money(total)} in ${monthLabel(monthKeyOf(date))}? ` +
+        "Money Food/Living updates for that month.", "Save")) return;
+      try {
+        await updateDocById("history", trip.id,
+          { date, total: Math.round(total * 100) / 100 });
+        state.expandedTripId = null;
+        state.foodMonth = monthKeyOf(date) === currentMonthKey()
+          ? null : monthKeyOf(date);
+        toast("Trip saved ✓ Money month updated");
+        render();
+      } catch (err) { console.error(err); toast("Could not save."); }
+    });
+  });
   $$("[data-del-trip]").forEach((b) => b.onclick = async () => {
-    if (await confirmDialog("Delete this trip from History?", "Delete")) {
+    const trip = state.history.find((t) => t.id === b.dataset.delTrip);
+    if (await confirmDialog(
+      `Delete this trip (${money(trip?.total || 0)}) from ` +
+      `${monthLabel(monthKeyOf(trip?.date || Date.now()))} History? ` +
+      "That month's Money Food/Living will reduce.", "Delete")) {
       await deleteDocById("history", b.dataset.delTrip);
       toast("Trip deleted");
     }
@@ -3930,14 +4096,16 @@ function bindHistory() {
 // Eating out is recorded with what/where + amount, and counts into
 // the same monthly budget as groceries.
 function dineoutView() {
-  const { dineout: monthTotal } = monthSpentBreakdown();
+  const ym = selectedFoodMonth();
+  const { dineout: monthTotal } = foodBreakdown(ym);
   const today = new Date();
-  const todayStr = today.getFullYear() + "-" +
-    String(today.getMonth() + 1).padStart(2, "0") + "-" +
-    String(today.getDate()).padStart(2, "0");
+  const todayStr = dateInputValue(today.getTime());
+  // Default new entries into the viewed month (backdating a past
+  // month is one tap); current month defaults to today.
+  const defaultDate = ym === currentMonthKey()
+    ? todayStr : ym + "-15";
   const sorted = [...state.dineout].sort((a, b) => (b.date || 0) - (a.date || 0));
-  const thisMonth = sorted.filter((e) => inCurrentMonth(e.date));
-  const earlier = sorted.filter((e) => !inCurrentMonth(e.date));
+  const thisMonth = sorted.filter((e) => inMonth(e.date, ym));
 
   const entryHtml = (e) => {
     const d = new Date(e.date);
@@ -3988,7 +4156,7 @@ function dineoutView() {
           <input id="dineout-amount" type="number" min="0" step="any"
                  inputmode="decimal" required placeholder="0.00"></label>
         <label class="field">Date
-          <input id="dineout-date" type="date" value="${todayStr}"></label>
+          <input id="dineout-date" type="date" value="${defaultDate}"></label>
       </div>
       <label class="field">Note (optional)
         <input id="dineout-note" placeholder="e.g. with family"></label>
@@ -3999,15 +4167,15 @@ function dineoutView() {
         records automatically as Daily Living → Food/Living
         Expense in 💰 Money.</p>
     </form>
-    <div class="total-bar"><span>Dine out this month</span>
+    ${monthlyFoodStripHtml()}
+    <div class="total-bar"><span>🍽️ Dine out ${esc(monthLabel(ym))}</span>
       <span class="amount">${money(monthTotal)}</span></div>
-    ${!sorted.length ? `<div class="card empty" style="margin-top:14px">
-      <span class="big">🍽️</span>No dine-out entries yet.<br>
-      Went out to eat? Record it above.</div>` : ""}
-    ${thisMonth.length ? `<div class="group-title">This month</div>` +
-      thisMonth.map(entryHtml).join("") : ""}
-    ${earlier.length ? `<div class="group-title">Earlier</div>` +
-      earlier.map(entryHtml).join("") : ""}`;
+    ${!thisMonth.length ? `<div class="card empty" style="margin-top:14px">
+      <span class="big">🍽️</span>No dine-out entries in
+      ${esc(monthLabel(ym))}.<br>
+      Record one above, or use ‹ › to view another month.</div>` : ""}
+    ${thisMonth.length ? `<div class="group-title">${esc(monthLabel(ym))}</div>` +
+      thisMonth.map(entryHtml).join("") : ""}`;
 }
 
 function dateInputValue(dateMs) {
@@ -4043,12 +4211,13 @@ function bindDineout() {
     const dateVal = $("#dineout-date").value;
     const date = dateVal
       ? new Date(dateVal + "T12:00:00").getTime() : Date.now();
-    const poolBefore = foodPoolStatus();
+    const poolBefore = foodPoolStatus(monthKeyOf(date));
     try {
       await addDineout({ name, amount, date,
                          note: $("#dineout-note").value });
-      const inPoolMonth = monthKeyOf(date) === currentMonthKey();
-      toast(poolBefore.budget && inPoolMonth
+      state.foodMonth = monthKeyOf(date) === currentMonthKey()
+        ? null : monthKeyOf(date);
+      toast(poolBefore.budget
         ? `Dine out recorded 🍽️ Food pool: ${
             poolBefore.remaining - amount >= 0
               ? money(poolBefore.remaining - amount) + " remaining"
@@ -4082,7 +4251,11 @@ function bindDineout() {
                         : Date.now()
         });
         state.expandedDineoutId = null;
-        toast("Saved ✓");
+        state.foodMonth = monthKeyOf(dateVal
+          ? new Date(dateVal + "T12:00:00").getTime() : Date.now())
+          === currentMonthKey() ? null
+          : monthKeyOf(new Date(dateVal + "T12:00:00").getTime());
+        toast("Saved ✓ Money month updated");
         render();
       } catch (err) { console.error(err); toast("Could not save."); }
     });
@@ -4221,7 +4394,7 @@ async function setPlanRowAmount(ym, row, field, value) {
   await saveMonthPlan(ym);
   // Editing the Food budget (the pool) in Money updates the pool
   // card in Groceries/Dine Out (and editors) via the mirror.
-  if (row === 57 && ym === currentMonthKey()) syncFoodPoolMirror();
+  if (row === 57) syncFoodPoolMirror();
 }
 async function importBudgetData(data) {
   if (!data || data.format !== "our-family-basket-budget-import" ||
@@ -5954,6 +6127,22 @@ function bindGlobalTaps() {
       }
       return;
     }
+    const foodMonthBtn = e.target.closest("[data-food-month]");
+    if (foodMonthBtn) {
+      const delta = Number(foodMonthBtn.dataset.foodMonth);
+      const target = delta === 0 ? currentMonthKey()
+        : shiftMonth(selectedFoodMonth(), delta);
+      state.foodMonth = target === currentMonthKey() ? null : target;
+      render();
+      return;
+    }
+    const foodMonthSet = e.target.closest("[data-food-month-set]");
+    if (foodMonthSet) {
+      const target = foodMonthSet.dataset.foodMonthSet;
+      state.foodMonth = target === currentMonthKey() ? null : target;
+      render();
+      return;
+    }
     const again = e.target.closest("[data-buy-again]");
     if (again) {
       const trip = state.history.find(
@@ -5968,6 +6157,13 @@ function bindGlobalTaps() {
       }
       toast("Trip items added back to your list");
       state.tab = "list";
+      render();
+    }
+  });
+  document.addEventListener("change", (e) => {
+    if (e.target.id === "food-month-select") {
+      const target = e.target.value;
+      state.foodMonth = target === currentMonthKey() ? null : target;
       render();
     }
   });

@@ -542,3 +542,23 @@ Money remains owner-only.
   snapshot while accounts are unconfirmed; switching workspace
   clears the previous workspace's accounts/templates; a Money
   listener error retries automatically.
+
+## v20 — Monthly Groceries + Dine Out
+- Groceries and Dine Out share a month selector (‹ ›, dropdown,
+  "This month"), defaulting to the current month. Past months are
+  viewable month-wise: grocery trips/items and totals, dine-out
+  entries, and the Food/Living pool card for that month (budget,
+  🛒/🍽️ breakdown, remaining; negatives red).
+- A new calendar month starts fresh automatically (spending
+  buckets by trip/entry date; the shopping list carries over).
+  Each month connects to that month's Money Food/Living row —
+  finish-shopping and dine-out feed only their own month, and
+  backdated edits move totals between months. Owners can tap
+  "💰 Money <month>" on the pool card to jump to that Money month.
+- History is grouped by the selected month with a month total,
+  plus a last-6-months strip (🛒 vs 🍽️ per month, tap to view).
+  Trips can be edited (date/total, with confirm) or deleted;
+  dine-out entries likewise — that month's Money updates.
+- Editors see past months too: the owner mirrors every month's
+  pool in foodPool.months (one nested map key, so the existing
+  Firestore rules size check still passes — no rules change).
