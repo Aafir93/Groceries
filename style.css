@@ -543,3 +543,6 @@ body{background:linear-gradient(180deg,#eef6f0,#f7faf7 220px)}
 .forecast-chips .forecast-chip{cursor:grab}
 .forecast-chips.dragging{cursor:grabbing;scroll-snap-type:none}
 .forecast-chips.dragging .forecast-chip{cursor:grabbing}
+
+.app-version{opacity:.65;font-size:.78rem;font-weight:700}
+.live-badge .app-version{margin-left:6px}

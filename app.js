@@ -53,6 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
+const APP_VERSION = "v15";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -267,6 +268,22 @@ const docRef = (name, id) =>
   fb.fsMod.doc(fb.db, "families", activeFamilyId(), name, id);
 const familyDocRef = () => fb.fsMod.doc(fb.db, "families", activeFamilyId());
 const isOwner = () => state.role === "owner";
+// Snapshot churn guard: metadata-only snapshots (pending-write
+// stamps) used to re-render constantly, replacing the DOM between
+// finger-down and click — taps were lost ("all freeze"). Identical
+// data now never re-renders, and real changes coalesce briefly.
+const snapSigs = {};
+function snapChanged(name, docs) {
+  const sig = JSON.stringify(docs);
+  if (snapSigs[name] === sig) return false;
+  snapSigs[name] = sig;
+  return true;
+}
+let renderTimer = null;
+function scheduleRender() {
+  if (renderTimer) return;
+  renderTimer = setTimeout(() => { renderTimer = null; render(); }, 60);
+}
 
 function subscribeAll() {
   if (DEMO_MODE) {
@@ -319,13 +336,15 @@ function subscribeAll() {
       { includeMetadataChanges: true }, (snap) => {
       if (stale()) return;
       stampSync(name, snap);
-      state[key] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (!snapChanged(name, docs) && state[key].length) return;
+      state[key] = docs;
       if (sortFn) state[key].sort(sortFn);
       if (name === "history") state.historyLoaded = true;
       if (name === "dineout") state.dineoutLoaded = true;
       segregateGroceries();
       maybeFoodBaselineAndMirror();
-      render();
+      scheduleRender();
     }, (err) => {
       console.error(name, err);
       toast("Could not load " + name + " — check family membership & rules.");
@@ -339,7 +358,19 @@ function subscribeAll() {
     { includeMetadataChanges: true }, (snap) => {
     if (stale()) return;
     stampSync("family", snap);
-    const data = snap.exists() ? snap.data() : {};
+    // Role-flip guard: a cached/empty family snapshot (doc not in
+    // cache yet, or members not yet visible) must NEVER demote the
+    // resolved owner to "Shared workspace Editor" — that flip also
+    // churned listeners/renders and ate taps. Keep the role that
+    // resolveFamily/adoptFamily established until a snapshot that
+    // actually contains this user arrives.
+    if (!snap.exists() ||
+        !(snap.data().members || []).includes(state.user?.uid)) {
+      if (!state.role) scheduleRender(); // "loading workspace" badge
+      return;
+    }
+    const data = snap.data();
+    const familyChanged = snapChanged("family", data);
     state.ownerUid = data.ownerUid || null;
     state.members = Array.isArray(data.members) ? data.members : [];
     state.memberProfiles = data.memberProfiles || {};
@@ -389,7 +420,7 @@ function subscribeAll() {
     segregateGroceries();
     maybeMergeSeed();
     maybeFoodBaselineAndMirror();
-    render();
+    if (familyChanged) scheduleRender();
   }, (err) => console.error("family doc", err)));
   // Products carry a hidden seed-version marker doc (not a real
   // product) so catalogue auto-merge runs once per seed version
@@ -399,6 +430,7 @@ function subscribeAll() {
     if (stale()) return;
     stampSync("products", snap);
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (!snapChanged("products", docs) && state.productsLoaded) return;
     const marker = docs.find((d) => d.id === SEED_MARKER_ID);
     state.seedVersion = marker ? (Number(marker.seedVersion) || 0) : 0;
     state.products = docs.filter((d) => d.id !== SEED_MARKER_ID)
@@ -406,7 +438,7 @@ function subscribeAll() {
     state.productsLoaded = true;
     segregateGroceries();
     maybeMergeSeed();
-    render();
+    scheduleRender();
   }, (err) => {
     console.error("products", err);
     toast("Could not load products — check family membership & rules.");
@@ -442,6 +474,7 @@ function ensureMoneySubscription() {
       pending: !!snap.metadata?.hasPendingWrites };
     if (!snap.metadata?.fromCache) state.lastSyncAt = Date.now();
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    if (!snapChanged("money", docs) && state.moneyLoaded) return;
     const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID);
     if (marker && marker.budgets && typeof marker.budgets === "object")
       state.budgets = marker.budgets;
@@ -466,7 +499,7 @@ function ensureMoneySubscription() {
     state.moneyLoaded = true;
     maybeFoodBaselineAndMirror();
     maybeSplitwiseRollover();
-    render();
+    scheduleRender();
   }, (err) => {
     console.error("money", err);
     moneyUnsub = null;
@@ -475,6 +508,7 @@ function ensureMoneySubscription() {
 }
 
 function stopSubscriptions() {
+  for (const k of Object.keys(snapSigs)) delete snapSigs[k];
   unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   unsubscribers = [];
   if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
@@ -532,7 +566,9 @@ function sharedWorkspaceBannerHtml() {
 }
 // Live-sharing indicator: workspace + role + last server snapshot.
 function liveBadgeHtml() {
-  if (DEMO_MODE) return `<div class="live-badge">🧪 Demo mode — this phone only</div>`;
+  if (!state.role) return `<div class="live-badge" role="status">
+    <span class="live-dot"></span> Loading workspace… · ${APP_VERSION}</div>`;
+  if (DEMO_MODE) return `<div class="live-badge">🧪 Demo mode — this phone only · ${APP_VERSION}</div>`;
   const t = state.lastSyncAt
     ? new Date(state.lastSyncAt).toLocaleTimeString(undefined,
         { hour: "numeric", minute: "2-digit", second: "2-digit" })
@@ -550,7 +586,8 @@ function liveBadgeHtml() {
           ? " · 👑 Owner: " + esc(ownerName) : "")}${
     t ? ` · updated ${esc(t)}` : ""}
     <button type="button" class="btn btn-small btn-ghost"
-      data-refresh-sync title="Reconnect live updates">↻ Refresh</button></div>`;
+      data-refresh-sync title="Reconnect live updates">↻ Refresh</button>
+    <span class="app-version">${APP_VERSION}</span></div>`;
 }
 
 // Generic create/update/remove that works in both modes.
@@ -1963,6 +2000,41 @@ function splitwiseBalance() {
   const a = accountList().find((x) => x.id === "splitwise");
   return a && a.hasAnchor ? accountBalance(a) : null;
 }
+// Manual Budget Adjustment (Aafir updates it when he checks his
+// balance: saving + / overrun -). The entered carry is placed in
+// sheet row 146 (the plug inside row 148 Budget Adjustment, in
+// Budget Total Expenses) so Budget End = Actual End - carry and
+// next month's Budget starting moves by exactly that amount.
+// No override = auto sheet equation, unchanged.
+function applyAdjustmentOverride(c, ym) {
+  const ov = c.plan?.adjustmentOverride;
+  if (!ov || ov.carry == null || !Number.isFinite(Number(ov.carry)))
+    return false;
+  const comp = c.comp;
+  const carry = Math.round(Number(ov.carry) * 100) / 100;
+  const expNoAdj = (comp[95]?.budget || 0) + (comp[124]?.budget || 0) +
+    (comp[97]?.budget || 0) + (comp[131]?.budget || 0) +
+    (comp[141]?.budget || 0);
+  const targetBudgetEnd = (comp[5]?.actual || 0) - carry;
+  const needed148 = (comp[2]?.budget || 0) + (comp[3]?.budget || 0) -
+    expNoAdj - targetBudgetEnd;
+  // Row 148 = row146 + row147 (+ emergency 145 in current month,
+  // itself a function of 146) — iterate to the fixed point.
+  let r146 = needed148 - (comp[147]?.budget || 0);
+  for (let i = 0; i < 5; i++) {
+    comp[146] = { budget: r146, actual: comp[146]?.actual || 0 };
+    const emerg = ym === currentMonthKey() ? emergencyBalance(comp) : 0;
+    r146 = needed148 - (comp[147]?.budget || 0) - emerg;
+  }
+  comp[146] = { budget: r146, actual: comp[146]?.actual || 0 };
+  comp[148] = { budget: needed148, actual: 0 };
+  comp[4].budget = expNoAdj + needed148;
+  comp[5].budget = targetBudgetEnd;
+  comp[6] = { budget: 0,
+    actual: !isFutureMonth(ym) ? comp[5].budget : 0 };
+  comp[7] = { budget: 0, actual: comp[5].actual - comp[6].actual };
+  return true;
+}
 // Compute one month's sheet rows. prevEnd = {budget, actual} of the
 // previous month (for the Starting chain) or null.
 function computePlanRows(ym, prevEnd, ctx = {}) {
@@ -2180,6 +2252,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
     comp[6].actual = comp[5].budget;
     comp[7].actual = comp[5].actual - comp[6].actual;
   }
+  applyAdjustmentOverride({ comp, plan }, ym);
   comp[145] = { budget: emergencyBalance(comp),
                 actual: comp[145]?.actual || 0 };
   comp[149] = { budget: (ym === currentMonthKey()
@@ -2231,6 +2304,7 @@ function computeAllMonths() {
       c.comp[6] = { budget: 0,
         actual: !isFutureMonth(ym) ? c.comp[5].budget : 0 };
       c.comp[7] = { budget: 0, actual: c.comp[5].actual - c.comp[6].actual };
+      applyAdjustmentOverride(c, ym);
     }
     priorBudgetCum31 += c.comp[31]?.budget || 0;
     out[ym] = c;
@@ -2286,6 +2360,7 @@ function moneySummary(ym) {
     // adjusts next month's starting balance (sheet chain row2 =
     // previous row5 on each sheet; row148/149 are the plugs).
     adjustment: {
+      manual: plan?.adjustmentOverride?.carry != null,
       sheet148: comp[148]?.budget || 0,
       sheet149: comp[149]?.budget || 0,
       variance: comp[7]?.actual || 0,
@@ -2871,23 +2946,52 @@ async function addPreset(product, delta = 1) {
   const existing = onListItem(product);
   if (existing) {
     const qty = Math.round(((Number(existing.quantity) || 0) + delta) * 100) / 100;
+    // Optimistic: show it NOW, persist after. A slow/hung write
+    // must never look like a dead tap.
     if (qty <= 0) {
-      await deleteDocById("items", existing.id);
-      toast(product.name + " removed from list");
+      state.items = state.items.filter((i) => i.id !== existing.id);
+      toast(product.name + " removed from list"); render();
+      try { await deleteDocById("items", existing.id); }
+      catch (err) { console.error(err); toast("Could not remove — check connection."); render(); }
     } else {
-      await updateDocById("items", existing.id, { quantity: qty });
-      toast(product.name + " × " + qty + " on list");
+      existing.quantity = qty;
+      toast(product.name + " × " + qty + " on list"); render();
+      try { await updateDocById("items", existing.id, { quantity: qty }); }
+      catch (err) { console.error(err); toast("Could not save — check connection."); }
     }
     return;
   }
   if (delta < 0) return;
-  await addItem({
-    productId: product.id, name: product.name,
-    emoji: product.emoji || "🛒", category: product.category || "other",
-    quantity: 1, unit: product.unit || "pcs", shop: product.shop || "",
-    price: product.price ?? "", note: ""
-  });
-  toast(product.name + " added to list");
+  if (DEMO_MODE) {
+    await addItem({
+      productId: product.id, name: product.name,
+      emoji: product.emoji || "🛒", category: product.category || "other",
+      quantity: 1, unit: product.unit || "pcs", shop: product.shop || "",
+      price: product.price ?? "", note: ""
+    });
+    toast(product.name + " added to list");
+    return;
+  }
+  const temp = { id: "tmp-" + uid(), productId: product.id,
+    name: product.name, emoji: product.emoji || "🛒",
+    category: product.category || "other", quantity: 1,
+    unit: product.unit || "pcs", shop: product.shop || "",
+    price: product.price ?? "", note: "", checked: false,
+    createdAt: Date.now(),
+    createdBy: state.user ? state.user.username : "" };
+  state.items.push(temp);
+  toast(product.name + " added to list"); render();
+  try {
+    const { id: _tempId, ...tempData } = temp;
+    const saved = await createDoc("items", tempData);
+    const row = state.items.find((i) => i.id === temp.id);
+    if (row) row.id = saved.id;
+  } catch (err) {
+    console.error(err);
+    state.items = state.items.filter((i) => i.id !== temp.id);
+    toast("Could not add — check connection, then tap again.");
+    render();
+  }
 }
 
 function bindAddResults() {
@@ -2899,20 +3003,8 @@ function bindAddResults() {
       bindInlineEdits(box);
     }
   };
-  $$("[data-add-preset]").forEach((b) => b.onclick = async () => {
-    const prod = state.products.find((x) => x.id === b.dataset.addPreset);
-    if (!prod) return;
-    try { await addPreset(prod, 1); refresh(); }
-    catch (err) { console.error(err); toast("Could not add — try again."); }
-  });
-  $$("[data-preset-inc]").forEach((b) => b.onclick = async () => {
-    const prod = state.products.find((x) => x.id === b.dataset.presetInc);
-    if (prod) { await addPreset(prod, 1); refresh(); }
-  });
-  $$("[data-preset-dec]").forEach((b) => b.onclick = async () => {
-    const prod = state.products.find((x) => x.id === b.dataset.presetDec);
-    if (prod) { await addPreset(prod, -1); refresh(); }
-  });
+  // Preset taps are handled by document delegation (bindGlobalTaps)
+  // so they survive every re-render; nothing to bind here.
   $$("[data-add-new]").forEach((b) => b.onclick = () => {
     state.newProductName = b.dataset.addNew;
     state.showNewProduct = true;
@@ -3202,14 +3294,7 @@ function bindList() {
     }
     await updateDocById("items", id, { quantity: qty });
   };
-  $$("[data-inc]").forEach((b) => b.onclick = () => step(b.dataset.inc, 1));
-  $$("[data-dec]").forEach((b) => b.onclick = () => step(b.dataset.dec, -1));
-  // ✏️ opens the extra fields in place under the row — no new screen.
-  $$("[data-edit]").forEach((b) => b.onclick = () => {
-    state.expandedItemId =
-      state.expandedItemId === b.dataset.edit ? null : b.dataset.edit;
-    render();
-  });
+  void step; // inc/dec/edit/remove: document delegation (bindGlobalTaps)
   $$("[data-item-details]").forEach((form) => {
     form.querySelector("[data-details-cancel]").onclick = () => {
       state.expandedItemId = null; render();
@@ -3229,14 +3314,7 @@ function bindList() {
       } catch (err) { console.error(err); toast("Could not save."); }
     });
   });
-  $$("[data-remove]").forEach((b) => b.onclick = async () => {
-    const item = state.items.find((i) => i.id === b.dataset.remove);
-    if (item && await confirmDialog(
-      `Remove ${item.name} from the list?`, "Remove")) {
-      await deleteDocById("items", item.id);
-      toast(item.name + " removed");
-    }
-  });
+  // (remove: document delegation)
 }
 
 // ---------- Shop tab ----------
@@ -3306,20 +3384,21 @@ function shopView() {
 }
 
 function bindShop() {
-  const toggle = async (id) => {
-    const item = state.items.find((i) => i.id === id);
-    if (item) await updateDocById("items", id, { checked: !item.checked });
-  };
-  $$("[data-toggle]").forEach((row) => {
-    row.addEventListener("click", () => toggle(row.dataset.toggle));
-    row.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault(); toggle(row.dataset.toggle);
-      }
-    });
-  });
-  const finish = $("#finish-shopping");
-  if (finish) finish.addEventListener("click", finishShopping);
+  // Check-off + Finish: document delegation (bindGlobalTaps), so a
+  // live re-render can never leave the Shop rows dead.
+}
+async function toggleShopItem(id) {
+  const item = state.items.find((i) => i.id === id);
+  if (!item) return;
+  item.checked = !item.checked; // optimistic, persist after
+  render();
+  try { await updateDocById("items", id, { checked: item.checked }); }
+  catch (err) {
+    console.error(err);
+    item.checked = !item.checked;
+    toast("Could not save — check connection.");
+    render();
+  }
 }
 
 async function finishShopping() {
@@ -3794,20 +3873,7 @@ function historyView() {
 }
 
 function bindHistory() {
-  $$("[data-buy-again]").forEach((b) => b.onclick = async () => {
-    const trip = state.history.find((t) => t.id === b.dataset.buyAgain);
-    if (!trip) return;
-    for (const i of dedupeItems(trip.items || [])) {
-      await addItem({
-        productId: i.productId || "", name: i.name, emoji: i.emoji,
-        category: i.category, quantity: i.quantity, unit: i.unit,
-        shop: i.shop || "", price: i.price ?? "", note: i.note || ""
-      });
-    }
-    toast("Trip items added back to your list");
-    state.tab = "list";
-    render();
-  });
+  // (buy again: document delegation)
   $$("[data-del-trip]").forEach((b) => b.onclick = async () => {
     if (await confirmDialog("Delete this trip from History?", "Delete")) {
       await deleteDocById("history", b.dataset.delTrip);
@@ -4220,9 +4286,16 @@ function budgetAdjustmentHtml(ym, s) {
           ? "under budget — balance carries to next month"
           : "over budget — reduces next month starting"}</small></span>
       <span class="bva-cell">${money(a.sheet148 || 0)}</span>
-      <span class="bva-cell ${carry < 0 ? "money-over" : ""}">${
-        carry > 0 ? "+" : ""}${money(carry)}</span>
-      <span class="bva-cell"></span></div>
+      <span class="bva-cell ${carry < 0 ? "money-over" : ""}">
+        <span class="bva-amt" data-edit-adjustment="${esc(ym)}"
+          title="Tap to update when you check your balance">${
+          carry > 0 ? "+" : ""}${money(carry)}</span>
+        <small class="money-area">${a.manual
+          ? "✏️ your update · tap to change"
+          : "auto · tap to update"}</small></span>
+      <span class="bva-cell">${a.manual
+        ? `<button type="button" class="btn btn-small btn-ghost"
+             data-reset-adjustment="${esc(ym)}">↺ auto</button>` : ""}</span></div>
     <div class="bva-row">
       <span class="bva-name">↪ Adjustment to ${esc(nextLabel)} starting balance
         <small class="money-area">Budget starting ${money(a.nextStartingBudget || 0)}
@@ -5197,7 +5270,43 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
   return createDoc("money", entry);
 }
 
+async function setAdjustmentOverride(ym, carry) {
+  let plan = state.monthPlans[ym];
+  if (!plan) {
+    plan = { month: ym, label: planLabel(ym),
+             kind: ym > currentMonthKey() ? "forecast" : "current",
+             lines: [], autoFood: true };
+    state.monthPlans[ym] = plan;
+  }
+  if (carry == null) delete plan.adjustmentOverride;
+  else plan.adjustmentOverride = {
+    carry: Math.round(Number(carry) * 100) / 100, setAt: Date.now() };
+  plan.edited = true;
+  await saveMonthPlan(ym);
+  toast(carry == null ? "Budget Adjustment back to auto ✓"
+    : "Budget Adjustment updated ✓ carries to next month starting");
+}
 function bindMoney() {
+  $$("[data-edit-adjustment]").forEach((el) => {
+    el.classList.add("inline-editable");
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const ym = el.dataset.editAdjustment;
+      const cur = moneySummary(ym).adjustment.carry;
+      openInlineEditor(el, cur, "signed", async (raw) => {
+        const value = raw === "" ? null : Number(raw);
+        if (value !== null && !Number.isFinite(value)) {
+          toast("Please enter a valid amount (+ saving, − overrun)");
+          return;
+        }
+        await setAdjustmentOverride(ym, value);
+      });
+    };
+  });
+  $$("[data-reset-adjustment]").forEach((b) => b.onclick = async () => {
+    try { await setAdjustmentOverride(b.dataset.resetAdjustment, null); }
+    catch (err) { console.error(err); toast("Could not reset."); }
+  });
   const ymNow = state.moneyMonth || currentMonthKey();
   const chipsEl = $("#forecast-chips");
   if (chipsEl) {
@@ -5554,8 +5663,110 @@ function bindMoney() {
 // ============================================================
 //  Boot
 // ============================================================
+// CRITICAL TAPS VIA DOCUMENT DELEGATION — bound once, never
+// re-bound. Direct per-render bindings died whenever a snapshot
+// re-render replaced the DOM (or an innerHTML prepend re-parsed
+// it): Add/Shop/List looked frozen for owner and editor. Delegated
+// handlers survive every render, signature skip and SW version mix.
+let globalTapsBound = false;
+function bindGlobalTaps() {
+  if (globalTapsBound) return;
+  globalTapsBound = true;
+  document.addEventListener("click", async (e) => {
+    if (!state.user) return;
+    if (e.target.closest(".inline-editor")) return;
+    const preset = e.target.closest(
+      "[data-add-preset],[data-preset-inc],[data-preset-dec]");
+    if (preset && !e.target.closest("[data-inline]")) {
+      const id = preset.dataset.addPreset || preset.dataset.presetInc ||
+        preset.dataset.presetDec;
+      const prod = state.products.find((x) => x.id === id);
+      if (prod) {
+        try { await addPreset(prod, preset.dataset.presetDec ? -1 : 1); }
+        catch (err) { console.error(err); toast("Could not add — try again."); }
+      }
+      return;
+    }
+    const toggle = e.target.closest("[data-toggle]");
+    if (toggle && !e.target.closest("[data-inline]")) {
+      toggleShopItem(toggle.dataset.toggle);
+      return;
+    }
+    if (e.target.closest("#finish-shopping")) { finishShopping(); return; }
+    const inc = e.target.closest("[data-inc]");
+    const dec = e.target.closest("[data-dec]");
+    if (inc || dec) {
+      const id = (inc || dec).dataset.inc || (inc || dec).dataset.dec;
+      const item = state.items.find((i) => i.id === id);
+      if (item) {
+        const qty = Math.round(((Number(item.quantity) || 0) +
+          (inc ? 1 : -1)) * 100) / 100;
+        if (qty <= 0) {
+          if (await confirmDialog(
+              `Remove ${item.name} from the list?`, "Remove")) {
+            state.items = state.items.filter((i) => i.id !== id);
+            render();
+            try { await deleteDocById("items", id); }
+            catch (err) { console.error(err); toast("Could not remove."); }
+          }
+        } else {
+          item.quantity = qty; render();
+          try { await updateDocById("items", id, { quantity: qty }); }
+          catch (err) { console.error(err); toast("Could not save."); }
+        }
+      }
+      return;
+    }
+    const edit = e.target.closest("[data-edit]");
+    if (edit) {
+      state.expandedItemId =
+        state.expandedItemId === edit.dataset.edit
+          ? null : edit.dataset.edit;
+      render();
+      return;
+    }
+    const remove = e.target.closest("[data-remove]");
+    if (remove) {
+      const item = state.items.find((i) => i.id === remove.dataset.remove);
+      if (item && await confirmDialog(
+          `Remove ${item.name} from the list?`, "Remove")) {
+        state.items = state.items.filter((i) => i.id !== item.id);
+        toast(item.name + " removed"); render();
+        try { await deleteDocById("items", item.id); }
+        catch (err) { console.error(err); toast("Could not remove."); }
+      }
+      return;
+    }
+    const again = e.target.closest("[data-buy-again]");
+    if (again) {
+      const trip = state.history.find(
+        (t) => t.id === again.dataset.buyAgain);
+      if (!trip) return;
+      for (const i of dedupeItems(trip.items || [])) {
+        await addItem({
+          productId: i.productId || "", name: i.name, emoji: i.emoji,
+          category: i.category, quantity: i.quantity, unit: i.unit,
+          shop: i.shop || "", price: i.price ?? "", note: i.note || ""
+        });
+      }
+      toast("Trip items added back to your list");
+      state.tab = "list";
+      render();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    const row = e.target.closest?.("[data-toggle]");
+    if (row && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      toggleShopItem(row.dataset.toggle);
+    }
+  });
+}
+
 async function boot() {
   renderNet();
+  bindGlobalTaps();
+  $$(".app-version").forEach((el) => el.textContent = APP_VERSION);
   $("#login-form").addEventListener("submit", handleLogin);
   $("#demo-button").addEventListener("click", () => {
     localStorage.setItem("familyGroceriesDemoUser", "demo");
@@ -5604,15 +5815,28 @@ async function boot() {
     window.scrollTo({ top: 0 });
   }));
 
+  if ("serviceWorker" in navigator) {
+    // New SW took control (skipWaiting + clients.claim): reload
+    // once so the page runs the new code, not a stale mix.
+    let swReloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (swReloaded || !navigator.serviceWorker.controller) return;
+      if (sessionStorage.getItem("fgSwReloaded") === APP_VERSION) return;
+      swReloaded = true;
+      sessionStorage.setItem("fgSwReloaded", APP_VERSION);
+      location.reload();
+    });
+  }
   if ("serviceWorker" in navigator &&
       (location.protocol === "https:" || location.hostname === "localhost")) {
     navigator.serviceWorker.register("sw.js").then((reg) => {
+      reg.update().catch(() => {}); // never sit on stale code
       reg.addEventListener("updatefound", () => {
         const nw = reg.installing;
         if (nw) nw.addEventListener("statechange", () => {
           if (nw.state === "installed" &&
               navigator.serviceWorker.controller)
-            toast("✨ App updated — close & reopen to get the new version");
+            toast("✨ App updated to " + APP_VERSION + " — reloading…");
         });
       });
     }).catch((e) =>

@@ -466,3 +466,22 @@ Money remains owner-only.
   desktop (grab cursor), touch swipe unchanged, arrows and
   ☰ All list kept, scroll-snap settles after release, and a
   drag does not trigger the chip's jump-to-month click.
+
+## v15 — tap freeze fix, role-flip guard, editable Budget Adjustment
+- Critical taps (Add preset, steppers, Shop check-off, Finish, List
+  edit/remove, Buy again) use document event delegation bound once,
+  so live re-renders can never leave them dead. Adds/check-offs are
+  optimistic (show instantly, persist after, revert on error).
+- Metadata-only Firestore snapshots no longer re-render; identical
+  data is de-duped and real changes coalesce — no DOM churn under
+  the finger.
+- A cached/empty family snapshot can no longer flip the owner to
+  "Shared workspace Editor"; badge shows "Loading workspace…"
+  until a snapshot containing the user arrives.
+- Version stamp (v15) in header, login and Live badge. Assets are
+  versioned (?v=15), SW fetches no-store, checks for updates on
+  load and reloads once when a new SW takes control — no stale mix.
+- Budget Adjustment amount is tap-to-edit in Money summary: enter
+  saving (+) or overrun (−) when checking the balance; it is placed
+  in sheet row 146 (inside row 148) so next month's starting moves
+  by that amount. ↺ auto returns to the sheet equation.

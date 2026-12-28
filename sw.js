@@ -5,14 +5,14 @@
 //
 // Bump CACHE_VERSION whenever you change app files, so phones
 // pick up the new version.
-const CACHE_VERSION = "family-groceries-v14";
+const CACHE_VERSION = "family-groceries-v15";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./style.css",
-  "./app.js",
-  "./config.js",
-  "./seed.js",
+  "./style.css?v=15",
+  "./app.js?v=15",
+  "./config.js?v=15",
+  "./seed.js?v=15",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
@@ -51,7 +51,7 @@ self.addEventListener("fetch", (event) => {
   // kept shared editors on an old app version, which looked like
   // "live editing is not updating". Fresh code when online always.
   event.respondWith(
-    fetch(event.request).then((resp) => {
+    fetch(event.request, { cache: "no-store" }).then((resp) => {
       const copy = resp.clone();
       caches.open(CACHE_VERSION).then((c) => c.put(event.request, copy));
       return resp;
