@@ -514,3 +514,26 @@ body{background:linear-gradient(180deg,#eef6f0,#f7faf7 220px)}
 .bva-adjustment{background:rgba(46,125,50,.08);font-weight:600}
 .hero-adjustment{margin-top:8px;font-size:.92rem}
 .live-badge .btn{margin-left:6px;padding:2px 8px}
+
+/* ---------- Single/Family template popup ---------- */
+.template-dialog {
+  border: 0; border-radius: 20px; padding: 0;
+  width: min(94vw, 560px); max-height: min(88dvh, 760px);
+  box-shadow: 0 24px 60px rgba(0,0,0,.35); overflow: hidden;
+}
+.template-dialog::backdrop { background: rgba(10, 46, 35, .55); }
+.template-dialog[open] { display: flex; flex-direction: column; }
+.template-dialog-head {
+  position: sticky; top: 0; z-index: 2; flex: none;
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 10px; padding: 14px 16px; background: #fff;
+  border-bottom: 1.5px solid var(--sage-200);
+  color: var(--green-900); font-size: 1.02rem;
+}
+.template-dialog-body {
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
+  padding: 14px 16px calc(16px + env(safe-area-inset-bottom));
+}
+.template-dialog-body .bva-row {
+  grid-template-columns: 1.4fr 1fr 1fr 0.2fr;
+}

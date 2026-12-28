@@ -116,7 +116,10 @@ const state = {
   workspaceError: null,    // set when workspace setup truly fails
   subscribedFamilyId: null,
   lastSyncAt: 0,
-  showForecastList: false  // End Balance: strip vs full list
+  showForecastList: false, // End Balance: strip vs full list
+  showTemplatePopup: false, // Single/Family template popup open
+  templateMonth: null,     // month the template popup targets
+  splitwiseRolloverMonth: null // last month Splitwise rollover ran
 };
 let inlineEditing = false; // an in-place editor is open; hold re-renders
 let renderPending = false;
@@ -212,6 +215,7 @@ const demoStore = {
     return { products: [], items: [], history: [], dineout: [], money: [],
              budgets: {}, monthPlans: {}, categories: null, budget: null,
              accounts: null, slBaseRate: 80, foodPool: null,
+             splitwiseRolloverMonth: null,
              groceryBudget: null, dineoutBudget: null, seedVersion: 0 };
   },
   save() {
@@ -220,6 +224,7 @@ const demoStore = {
       dineout: state.dineout, money: state.money, budgets: state.budgets,
       monthPlans: state.monthPlans, moneyTemplates: state.moneyTemplates,
       accounts: state.accounts, slBaseRate: state.slBaseRate,
+      splitwiseRolloverMonth: state.splitwiseRolloverMonth,
       categories: state.categories,
       budget: state.budget, groceryBudget: state.groceryBudget,
       dineoutBudget: state.dineoutBudget, foodPool: state.foodPool,
@@ -274,6 +279,7 @@ function subscribeAll() {
     state.monthPlans = data.monthPlans || {};
     state.moneyTemplates = data.moneyTemplates || null;
     state.accounts = data.accounts || null;
+    state.splitwiseRolloverMonth = data.splitwiseRolloverMonth || null;
     state.slBaseRate = Number(data.slBaseRate) || 80;
     state.categories = data.categories || null;
     state.budget = data.budget ?? null;
@@ -291,6 +297,7 @@ function subscribeAll() {
     segregateGroceries(); // auto-sort Produce/Other items by name
     maybeMergeSeed();     // add new daily essentials once
     maybeFoodBaselineAndMirror();
+    maybeSplitwiseRollover();
     render();
     return;
   }
@@ -438,12 +445,15 @@ function ensureMoneySubscription() {
       state.accounts = acct.accounts;
       if (Number(acct.slBaseRate) > 0) state.slBaseRate = Number(acct.slBaseRate);
     }
+    if (acct && acct.splitwiseRolloverMonth)
+      state.splitwiseRolloverMonth = acct.splitwiseRolloverMonth;
     state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID &&
         d.id !== "__templates__" && d.id !== "__accounts__" &&
         !d.id.startsWith(PLAN_DOC_PREFIX))
       .sort((a, b) => (b.date || 0) - (a.date || 0));
     state.moneyLoaded = true;
     maybeFoodBaselineAndMirror();
+    maybeSplitwiseRollover();
     render();
   }, (err) => {
     console.error("money", err);
@@ -1707,7 +1717,8 @@ function planLabel(ym) {
   return ym;
 }
 function availableMoneyMonths() {
-  const set = new Set([currentMonthKey(), ...Object.keys(state.monthPlans)]);
+  const set = new Set([currentMonthKey(),
+    shiftMonth(currentMonthKey(), 1), ...Object.keys(state.monthPlans)]);
   for (const e of state.money) if (e.date) set.add(monthKeyOf(e.date));
   return [...set].sort((a, b) => {
     const rank = (k) => k === "previous-1" ? 0 : k === "previous-2" ? 1 : 2;
@@ -2540,6 +2551,7 @@ function render() {
     bindSharePanel();
   }
   bindInlineEdits(view);
+  renderTemplatePopup();
 }
 
 function optionsHtml(values, selected, labelFn = cap) {
@@ -4321,7 +4333,8 @@ async function saveAccounts() {
   if (DEMO_MODE) { demoStore.save(); render(); return; }
   try {
     await fb.fsMod.setDoc(docRef("money", "__accounts__"),
-      { accounts: state.accounts, slBaseRate: state.slBaseRate });
+      { accounts: state.accounts, slBaseRate: state.slBaseRate,
+        splitwiseRolloverMonth: state.splitwiseRolloverMonth });
   } catch (err) {
     console.error(err);
     toast("Accounts kept on this phone — check Firestore rules.");
@@ -4344,6 +4357,60 @@ async function setAccountBalance(id, value) {
   toast(id === "splitwise"
     ? "Splitwise saved ✓ Loan updated this month + next month budget"
     : "Balance saved ✓");
+}
+// Splitwise month rollover (sheet row 31): when the calendar
+// moves to a new month, the Splitwise amount MOVES with it —
+// the month that just ended is cleared to 0 (Actual + Budget),
+// the new current month gets Actual = -balance and Budget =
+// Actual - SUM(prior Budget) (= +amount once prior is cleared),
+// and next month Budget settles it back (-amount). The current/
+// next amounts are derived live in computeAllMonths(); this
+// rollover persists the zeroing of the ended month(s) once, on
+// load, owner-only, idempotent via a marker month stored with
+// the accounts. Historical months before the marker are never
+// touched. First run only stamps the marker (no zeroing).
+let splitwiseRolloverRunning = false;
+async function maybeSplitwiseRollover() {
+  if (splitwiseRolloverRunning || !state.moneyLoaded) return;
+  if (!DEMO_MODE && !isOwner()) return;
+  const cur = currentMonthKey();
+  const marker = state.splitwiseRolloverMonth;
+  if (!marker) {
+    state.splitwiseRolloverMonth = cur;
+    if (DEMO_MODE) demoStore.save(); else saveAccounts();
+    return;
+  }
+  if (marker >= cur) return;
+  splitwiseRolloverRunning = true;
+  try {
+    const cleared = [];
+    let m = marker;
+    for (let guard = 0; guard < 24 && m < cur; guard++) {
+      const plan = state.monthPlans[m];
+      const line = plan?.lines?.find((l) => l.row === 31);
+      if (line && (Number(line.budget) || Number(line.actual))) {
+        ensurePlanDeltas(plan);
+        line.budget = 0;
+        line.actual = 0;
+        plan.edited = true;
+        cleared.push(m);
+        if (!DEMO_MODE)
+          await fb.fsMod.setDoc(
+            docRef("money", PLAN_DOC_PREFIX + m), { plan });
+      }
+      m = shiftMonth(m, 1);
+    }
+    state.splitwiseRolloverMonth = cur;
+    if (DEMO_MODE) demoStore.save(); else await saveAccounts();
+    if (cleared.length)
+      toast(`🧾 Splitwise moved to ${planLabel(cur)} — ` +
+            `${cleared.map(planLabel).join(", ")} cleared to 0`);
+    render();
+  } catch (err) {
+    console.error("splitwise rollover", err);
+  } finally {
+    splitwiseRolloverRunning = false;
+  }
 }
 function accountsHtml() {
   const accts = accountList();
@@ -4554,9 +4621,7 @@ function templatesEditorHtml(ym) {
       data-template-edit="${which}|${esc(label)}" title="Tap to edit">${
       v == null ? money(0) : money(v)}</span></span>`;
   };
-  return `<div class="section-label" style="margin:14px 0 6px">
-      👤 Single / 👨‍👩‍👧 Family forecast templates</div>
-    <p class="hint" style="margin:0 0 8px">Edit amounts, then Apply —
+  return `<p class="hint" style="margin:0 0 8px">Edit amounts, then Apply —
       only future forecast months change, each by its Single/Family
       status. Past and current months never change. The
       Food/Living template amount becomes that month's shared
@@ -4577,7 +4642,8 @@ function templatesEditorHtml(ym) {
         Apply FAMILY to ${esc(planLabel(ym))}</button></div>` : ""}`;
 }
 function moneyExtrasHtml(ym, s) {
-  // Collapsed into ⚙️ More: chart, loan balances, export, templates.
+  // Collapsed into ⚙️ More: chart, loan balances, export.
+  // Templates open as a POPUP (button below), never always-visible.
   return `${endBalanceChartHtml()}${loanCumulativeHtml(ym)}
     <div class="form-row" style="margin-top:10px">
       <button type="button" class="btn btn-small" data-export-json>
@@ -4585,7 +4651,92 @@ function moneyExtrasHtml(ym, s) {
       <button type="button" class="btn btn-small" data-export-csv>
         ⬇️ This month (CSV)</button>
     </div>
-    ${templatesEditorHtml(ym)}`;
+    <button type="button" class="btn btn-primary btn-block"
+      data-open-templates style="margin-top:10px">
+      🧩 Single / Family Template</button>`;
+}
+// Template editor popup: hidden until the 🧩 button is clicked.
+function renderTemplatePopup() {
+  const dlg = $("#template-dialog");
+  const body = $("#template-dialog-body");
+  if (!dlg || !body) return;
+  if (!state.showTemplatePopup) {
+    if (dlg.open) dlg.close();
+    return;
+  }
+  const ym = state.templateMonth || state.moneyMonth ||
+    currentMonthKey();
+  body.innerHTML = templatesEditorHtml(ym);
+  bindTemplateControls(body, ym);
+  if (!dlg.open) {
+    if (typeof dlg.showModal === "function") dlg.showModal();
+    else dlg.setAttribute("open", "");
+  }
+}
+function openTemplatePopup(ym) {
+  state.templateMonth = ym || state.moneyMonth || currentMonthKey();
+  state.showTemplatePopup = true;
+  renderTemplatePopup();
+}
+function closeTemplatePopup() {
+  state.showTemplatePopup = false;
+  renderTemplatePopup();
+}
+function bindTemplateControls(root, ymNow) {
+  $$("[data-template-edit]", root).forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const [which, label] = el.dataset.templateEdit.split("|");
+      const tpl = ensureTemplates();
+      const current = tpl[which]?.[label] ?? "";
+      openInlineEditor(el, current, "signed", async (raw) => {
+        const value = raw === "" ? null : Number(raw);
+        if (value !== null && !Number.isFinite(value)) {
+          toast("Please enter a valid amount"); return;
+        }
+        tpl[which] = tpl[which] || {};
+        if (value === null) delete tpl[which][label];
+        else tpl[which][label] = Math.round(value * 100) / 100;
+        state.moneyTemplates = tpl;
+        await saveTemplates();
+        toast("Template saved ✓ Apply to update forecast");
+      });
+    };
+  });
+  $$("[data-apply-templates]", root).forEach((b) => b.onclick = async () => {
+    if (await confirmDialog(
+      "Apply Single/Family templates to ALL future forecast months? " +
+      "Past and current months will not change.", "Apply to forecast")) {
+      try { await applyTemplatesToForecast(); }
+      catch (e) { console.error(e); toast("Could not apply templates."); }
+    }
+  });
+  $$("[data-template]", root).forEach((b) => b.onclick = async () => {
+    if (await confirmDialog(
+      `Apply ${b.dataset.template.toUpperCase()} template to ` +
+      `${planLabel(ymNow)} budget?`, "Apply")) {
+      try { await applyTemplate(ymNow, b.dataset.template); }
+      catch (e) { console.error(e); toast("Could not apply template."); }
+    }
+  });
+}
+function bindTemplatePopupChrome() {
+  const dlg = $("#template-dialog");
+  if (!dlg || dlg.dataset.bound) return;
+  dlg.dataset.bound = "1";
+  $("#template-dialog-close")?.addEventListener("click",
+    closeTemplatePopup);
+  // Esc (native cancel) and tap-outside both close.
+  dlg.addEventListener("cancel", () => {
+    state.showTemplatePopup = false;
+  });
+  dlg.addEventListener("click", (e) => {
+    if (e.target !== dlg) return;
+    const r = dlg.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right ||
+        e.clientY < r.top || e.clientY > r.bottom)
+      closeTemplatePopup();
+  });
 }
 function endBalanceHeroHtml(ym, s) {
   const future = isFutureMonth(ym);
@@ -4782,6 +4933,8 @@ function moneyView() {
         <span class="money-kind">${kindLabel}</span>
         ${isCurrent ? "" : `<button type="button" class="btn btn-small btn-ghost"
           data-money-month="0">Today</button>`}
+        <button type="button" class="btn btn-small btn-ghost"
+          data-open-templates title="Single / Family Template">🧩 Template</button>
         <button type="button" class="btn btn-small ${state.showMoneyMore ? "" : "btn-ghost"}"
           data-money-more aria-expanded="${state.showMoneyMore}">⚙️ More</button>
       </div>
@@ -4950,6 +5103,9 @@ function bindMoney() {
   $$("[data-money-more]").forEach((b) => b.onclick = () => {
     state.showMoneyMore = !state.showMoneyMore; render();
   });
+  $$("[data-open-templates]").forEach((b) => b.onclick = () =>
+    openTemplatePopup(ymNow));
+  bindTemplatePopupChrome();
   $$("[data-toggle-add-entry]").forEach((b) => b.onclick = () => {
     state.showAddEntry = !state.showAddEntry; render();
   });
@@ -4979,34 +5135,6 @@ function bindMoney() {
       `that template to its budget?`, "Apply")) {
       try { await applyTemplate(ymNow, which); }
       catch (e) { console.error(e); toast("Could not apply template."); }
-    }
-  });
-  $$("[data-template-edit]").forEach((el) => {
-    el.onclick = (e) => {
-      e.stopPropagation();
-      const [which, label] = el.dataset.templateEdit.split("|");
-      const tpl = ensureTemplates();
-      const current = tpl[which]?.[label] ?? "";
-      openInlineEditor(el, current, "signed", async (raw) => {
-        const value = raw === "" ? null : Number(raw);
-        if (value !== null && !Number.isFinite(value)) {
-          toast("Please enter a valid amount"); return;
-        }
-        tpl[which] = tpl[which] || {};
-        if (value === null) delete tpl[which][label];
-        else tpl[which][label] = Math.round(value * 100) / 100;
-        state.moneyTemplates = tpl;
-        await saveTemplates();
-        toast("Template saved ✓ Apply to update forecast");
-      });
-    };
-  });
-  $$("[data-apply-templates]").forEach((b) => b.onclick = async () => {
-    if (await confirmDialog(
-      "Apply Single/Family templates to ALL future forecast months? " +
-      "Past and current months will not change.", "Apply to forecast")) {
-      try { await applyTemplatesToForecast(); }
-      catch (e) { console.error(e); toast("Could not apply templates."); }
     }
   });
   $$("[data-money-month]").forEach((b) => b.onclick = () => {
@@ -5111,14 +5239,6 @@ function bindMoney() {
     render();
     const again = $("#money-search");
     if (again) { again.focus(); again.setSelectionRange(pos, pos); }
-  });
-  $$("[data-template]").forEach((b) => b.onclick = async () => {
-    if (await confirmDialog(
-      `Apply ${b.dataset.template.toUpperCase()} template to ` +
-      `${planLabel(ymNow)} budget?`, "Apply")) {
-      try { await applyTemplate(ymNow, b.dataset.template); }
-      catch (e) { console.error(e); toast("Could not apply template."); }
-    }
   });
   const expJson = $("[data-export-json]");
   if (expJson) expJson.onclick = () => {

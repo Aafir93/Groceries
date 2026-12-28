@@ -361,7 +361,7 @@ dine out recorded in the app afterwards add on top (see v11).
   rows (to SL / charges / From Qatar) for that month — only record
   transfers that are not already in an imported sheet month.
   KSA→KSA transfers move balances only, no expense.
-- **Single/Family templates editable**: ⚙️ More → edit Single and
+- **Single/Family templates editable**: 🧩 Template button → popup, edit Single and
   Family amounts side by side, then **Apply templates to forecast
   months** — only future months change, each by its Single/Family
   status; past/current never change. The toggle on a forecast
@@ -430,3 +430,17 @@ shows which workspace you are in and lets you switch between your
 own and shared workspaces. The Live badge has a ↻ Refresh button to
 reconnect listeners. Editors can import the daily essentials;
 Money remains owner-only.
+
+## Template popup + Splitwise rollover (v13)
+
+- **Single/Family templates are a popup**: tap **🧩 Template**
+  (Money month bar or ⚙️ More) to open the side-by-side editor;
+  ✕, tap outside, or Esc closes it. It is never shown in the
+  page flow. Editing/Apply behaviour is unchanged (forecast only).
+- **Splitwise rolls over automatically**: when the month changes,
+  the ended month's Short Term (Splitwise) Actual + Budget are
+  cleared to 0, the new current month gets Actual = −balance and
+  Budget = Actual − prior Budget cumulative, and next month's
+  Budget settles it back — exactly the sheet row-31 equations.
+  Runs once on load (owner only, marker stored with accounts);
+  older history is untouched.
