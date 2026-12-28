@@ -526,3 +526,19 @@ Money remains owner-only.
   (expense entries red, income green).
 - Positive and zero amounts stay normal; positive Variance tally
   stays green. Red is by the actual sign of the displayed number.
+
+## v19 — Bank accounts loading fix
+- Bank accounts card shows "Loading balances…" with Total in hand
+  and Variance as "—" until the accounts document is confirmed
+  (present in a snapshot, or a server snapshot proves it does not
+  exist yet). No more "Set balance" placeholders or a false
+  Variance of −(End Balance tally) while balances load.
+- Root cause: a first cache snapshot could carry month plans
+  without the accounts doc; the Splitwise rollover marker stamp
+  then saved accounts:null over the real balances. Accounts are
+  now never written before they have loaded, and the rollover
+  waits for them.
+- Money snapshot de-dupe is keyed by workspace and never drops a
+  snapshot while accounts are unconfirmed; switching workspace
+  clears the previous workspace's accounts/templates; a Money
+  listener error retries automatically.

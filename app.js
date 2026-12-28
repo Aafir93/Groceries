@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v18";
+const APP_VERSION = "v19";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -91,6 +91,7 @@ const state = {
   historyLoaded: false,
   dineoutLoaded: false,
   moneyLoaded: false,
+  accountsLoaded: false, // __accounts__ snapshot confirmed (see below)
   familyId: null,          // workspace this user is currently in
   role: null,              // "owner" | "editor" (editor: no Money)
   ownerUid: null,
@@ -318,7 +319,7 @@ function subscribeAll() {
     state.dineoutBudget = data.dineoutBudget ?? null;
     state.foodPool = data.foodPool || null;
     state.historyLoaded = true; state.dineoutLoaded = true;
-    state.moneyLoaded = true;
+    state.moneyLoaded = true; state.accountsLoaded = true;
     state.familyId = "demo"; state.role = "owner";
     state.ownerUid = "demo"; state.members = ["demo"];
     state.memberProfiles = { demo: { username: state.user?.username || "demo" } };
@@ -477,6 +478,14 @@ function ensureMoneySubscription() {
   if (moneyUnsub && moneyFamilyId === state.familyId) return;
   if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
   const fid = state.familyId;
+  if (moneyFamilyId !== fid) {
+    // New workspace: previous workspace's Money/accounts must never
+    // show (or be saved) here, and loaded flags restart so the
+    // Bank card shows Loading… until this workspace confirms.
+    state.moneyLoaded = false; state.accountsLoaded = false;
+    state.accounts = null; state.moneyTemplates = null;
+    state.splitwiseRolloverMonth = null;
+  }
   moneyFamilyId = fid;
   const { onSnapshot } = fb.fsMod;
   moneyUnsub = onSnapshot(colRef("money", fid),
@@ -487,7 +496,12 @@ function ensureMoneySubscription() {
       pending: !!snap.metadata?.hasPendingWrites };
     if (!snap.metadata?.fromCache) state.lastSyncAt = Date.now();
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    if (!snapChanged("money", docs) && state.moneyLoaded) return;
+    // Dedupe is keyed by workspace, and never drops a snapshot
+    // while accounts are still unconfirmed: a first cache snapshot
+    // can carry plans without __accounts__, and the follow-up that
+    // carries accounts must always be applied.
+    if (!snapChanged("money:" + fid, docs) &&
+        state.moneyLoaded && state.accountsLoaded) return;
     const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID);
     if (marker && marker.budgets && typeof marker.budgets === "object")
       state.budgets = marker.budgets;
@@ -506,6 +520,11 @@ function ensureMoneySubscription() {
     }
     if (acct && acct.splitwiseRolloverMonth)
       state.splitwiseRolloverMonth = acct.splitwiseRolloverMonth;
+    // Accounts are confirmed when the doc is present (cache or
+    // server), or when a SERVER snapshot proves it does not exist
+    // yet. A cache snapshot without it proves nothing — the card
+    // stays Loading… instead of "Set balance" + a false variance.
+    if (acct || !snap.metadata?.fromCache) state.accountsLoaded = true;
     state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID &&
         d.id !== "__templates__" && d.id !== "__accounts__" &&
         !d.id.startsWith(PLAN_DOC_PREFIX))
@@ -516,7 +535,12 @@ function ensureMoneySubscription() {
     scheduleRender();
   }, (err) => {
     console.error("money", err);
-    moneyUnsub = null;
+    moneyUnsub = null; moneyFamilyId = null;
+    state.accountsLoaded = false;
+    scheduleRender();
+    // Role may have just been confirmed / rules just published:
+    // retry once shortly instead of staying unloaded all session.
+    setTimeout(() => ensureMoneySubscription(), 3000);
     toast("Could not load Money — publish the updated Firestore rules.");
   });
 }
@@ -674,7 +698,9 @@ function resetWorkspaceData() {
   state.groceryBudget = null; state.dineoutBudget = null;
   state.foodPool = null;
   state.historyLoaded = false; state.dineoutLoaded = false;
-  state.moneyLoaded = false;
+  state.moneyLoaded = false; state.accountsLoaded = false;
+  state.accounts = null; state.moneyTemplates = null;
+  state.slBaseRate = 80; state.splitwiseRolloverMonth = null;
   state.familyDocLoaded = false; state.productsLoaded = false;
   state.seedVersion = 0; seedMergeAttempted = false;
   state.inviteCode = "";
@@ -1084,7 +1110,10 @@ async function handleLogout() {
   state.budget = null; state.groceryBudget = null;
   state.dineoutBudget = null; state.foodPool = null;
   state.historyLoaded = false; state.dineoutLoaded = false;
-  state.moneyLoaded = false; state.familyId = null;
+  state.moneyLoaded = false; state.accountsLoaded = false;
+  state.accounts = null; state.moneyTemplates = null;
+  state.splitwiseRolloverMonth = null;
+  state.familyId = null;
   state.role = null; state.ownerUid = null; state.members = [];
   state.memberProfiles = {}; state.showShare = false;
   state.memberships = []; state.workspaceError = null;
@@ -4234,11 +4263,13 @@ async function importBudgetData(data) {
   }
   if (Array.isArray(data.parameters?.accounts)) {
     state.accounts = data.parameters.accounts;
+    state.accountsLoaded = true;
     if (Number(data.parameters.slRate) > 0)
       state.slBaseRate = Number(data.parameters.slRate);
     if (!DEMO_MODE) {
       try { await fb.fsMod.setDoc(docRef("money", "__accounts__"),
-        { accounts: state.accounts, slBaseRate: state.slBaseRate }); }
+        { accounts: state.accounts, slBaseRate: state.slBaseRate,
+          splitwiseRolloverMonth: state.splitwiseRolloverMonth }); }
       catch (e) {}
     }
   }
@@ -4490,6 +4521,7 @@ const DEFAULT_ACCOUNTS = [
 // (BQ7 = -BQ140, LKR/base rate). Splitwise (BQ4) is a loan
 // balance, NOT in-hand cash — it feeds Loan row 31 instead.
 function inHandTotal() {
+  if (!state.accountsLoaded) return null;
   const base = Number(state.slBaseRate) || 80;
   let total = 0;
   for (const a of accountList()) {
@@ -4505,6 +4537,7 @@ function inHandTotal() {
 // left the accounts without a recorded expense; positive =
 // money arrived without a recorded income.
 function tallyVariance() {
+  if (!state.accountsLoaded) return null;
   const all = computeAllMonths();
   const cur = currentMonthKey();
   let ends = 0;
@@ -4539,6 +4572,12 @@ function accountBalance(acct) {
 }
 async function saveAccounts() {
   if (DEMO_MODE) { demoStore.save(); render(); return; }
+  // NEVER write __accounts__ before it has loaded: an early cache
+  // snapshot (plans, no accounts doc yet) used to trigger the
+  // Splitwise marker stamp, which overwrote the real balances
+  // with accounts:null — card showed "Set balance" everywhere and
+  // Variance = -End Balance tally. Wait for confirmation instead.
+  if (!state.accountsLoaded || !Array.isArray(state.accounts)) return;
   try {
     await fb.fsMod.setDoc(docRef("money", "__accounts__"),
       { accounts: state.accounts, slBaseRate: state.slBaseRate,
@@ -4579,7 +4618,8 @@ async function setAccountBalance(id, value) {
 // touched. First run only stamps the marker (no zeroing).
 let splitwiseRolloverRunning = false;
 async function maybeSplitwiseRollover() {
-  if (splitwiseRolloverRunning || !state.moneyLoaded) return;
+  if (splitwiseRolloverRunning || !state.moneyLoaded ||
+      !state.accountsLoaded) return;
   if (!DEMO_MODE && !isOwner()) return;
   const cur = currentMonthKey();
   const marker = state.splitwiseRolloverMonth;
@@ -4621,6 +4661,19 @@ async function maybeSplitwiseRollover() {
   }
 }
 function accountsHtml() {
+  if (!state.accountsLoaded) {
+    return `<div class="card accounts-card">
+    <div class="budget-head"><span>🏦 Bank accounts</span></div>
+    <div class="account-row"><span class="account-name">Loading balances…</span>
+      <span class="account-bal">—</span></div>
+    <div class="account-row account-total inhand-total">
+      <span class="account-name">💵 Total in hand (all accounts)</span>
+      <span class="account-bal">—</span></div>
+    <div class="account-row tally-row">
+      <span class="account-name">⚖️ Variance (in hand − End Balance tally)</span>
+      <span class="account-bal">—</span></div>
+  </div>`;
+  }
   const accts = accountList();
   const ksa = accts.filter((a) => a.currency === "SAR" && a.id !== "splitwise");
   const sl = accts.filter((a) => a.currency !== "SAR");
