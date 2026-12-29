@@ -5,21 +5,21 @@
 //
 // Bump CACHE_VERSION whenever you change app files, so phones
 // pick up the new version.
-const CACHE_VERSION = "family-groceries-v92";
+const CACHE_VERSION = "family-groceries-v93";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./style.css?v=92",
-  "./app.js?v=92",
-  "./config.js?v=92",
-  "./seed.js?v=92",
+  "./style.css?v=93",
+  "./app.js?v=93",
+  "./config.js?v=93",
+  "./seed.js?v=93",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
 ];
 
 self.addEventListener("install", (event) => {
-  // v92: fetch the shell with cache:"reload" so a stale HTTP
+  // v93: fetch the shell with cache:"reload" so a stale HTTP
   // cache can never seed the new cache with old code, then
   // activate immediately (no waiting for all tabs to close).
   event.waitUntil(
@@ -35,14 +35,14 @@ self.addEventListener("install", (event) => {
   );
 });
 
-// v92: page asks a waiting worker to activate now; the page
+// v93: page asks a waiting worker to activate now; the page
 // then clears stale caches and reloads once.
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING")
     self.skipWaiting();
 });
 
-// v92: clear ALL stale app caches on activate, then claim.
+// v93: clear ALL stale app caches on activate, then claim.
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys()

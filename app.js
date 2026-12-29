@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v92";
+const APP_VERSION = "v93";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -2020,10 +2020,18 @@ async function resolveFamily(user, options = {}) {
   // that can land the owner in the empty personal workspace.
   // An explicit shared-workspace switch still wins, and a
   // brand-new sign-up still gets their own empty budget.
-  const justSignedUp = (() => { try { return !!sessionStorage
+  // v93: known owner is never a brand-new sign-up; a stale
+  // just-signed-up flag must not strand them in uid workspace.
+  if (isKnownOwnerIdentity(user)) {
+    try { sessionStorage.removeItem(
+      "fgJustSignedUp:" + user.uid); } catch (e) {}
+  }
+  const justSignedUp = !isKnownOwnerIdentity(user) &&
+    (() => { try { return !!sessionStorage
     .getItem("fgJustSignedUp:" + user.uid); }
     catch (e) { return false; } })();
-  const directOwnerFid = (!explicit || explicit === user.uid) &&
+  const directOwnerFid = (!explicit || explicit === user.uid ||
+      explicit === DEFAULT_FAMILY_ID) &&
       !justSignedUp ? knownOwnerWorkspace(user) : null;
   if (directOwnerFid) {
     const profile = { username: user.username,
@@ -9203,14 +9211,125 @@ function slTransferLedgerHtml(ym) {
       <span class="account-bal">${mny(L.all.lkr, " LKR")} · balance ${L.finalSlLkr == null ? "—" : mny(L.finalSlLkr, " LKR") + " ≈ " + mny(slSarEquivalent(L.finalSlLkr), " SAR at manual rate " + slRate())}</span></div>
   </div>`;
 }
+
+// v93: phone still showed "Set balance" while server balances
+// in our-family were correct. Small owner diagnostic + a
+// Restore balances button. Restore writes the KNOWN anchors
+// (read from our-family __accounts__ / this phone's our-family
+// backup; Excel file fallback) back to our-family ONLY, after
+// confirm, then forces our-family. Private amounts are never
+// hardcoded in this public code.
+function accountsDiagnosticHtml() {
+  if (!isOwner() && !isKnownOwnerIdentity(state.user)) return "";
+  const acctState = state.accountsLoadError
+    ? "error:" + state.accountsLoadError
+    : !state.accountsLoaded ? "loading"
+    : accountsReady() ? "loaded" : "missing";
+  return `<p class="hint" style="margin:4px 0 8px"><small>` +
+    `${esc(APP_VERSION)} · workspace ${esc(state.familyId || "—")} · ` +
+    `${esc(state.role || "—")} · ${esc(state.user?.username || "—")} · ` +
+    `accounts ${esc(acctState)}</small></p>`;
+}
+function restoreBalancesButtonHtml() {
+  if (DEMO_MODE || !isKnownOwnerIdentity(state.user)) return "";
+  return `<button type="button" class="btn btn-small"
+    data-restore-balances>Restore balances</button>`;
+}
+async function forceOurFamilyWorkspace() {
+  if (!state.user || DEMO_MODE) return false;
+  try {
+    sessionStorage.removeItem("fgJustSignedUp:" + state.user.uid);
+    sessionStorage.removeItem(
+      "fgDirectOwnerFailed:" + state.user.uid);
+  } catch (e) {}
+  setExplicitWorkspace(state.user.uid, DEFAULT_FAMILY_ID);
+  if (state.familyId === DEFAULT_FAMILY_ID && isOwner())
+    return true;
+  stopSubscriptions();
+  resetWorkspaceData();
+  state.section = "bank";
+  await resolveFamily(state.user);
+  subscribeAll(); render();
+  return state.familyId === DEFAULT_FAMILY_ID;
+}
+async function restoreKnownBalances() {
+  if (DEMO_MODE || !fb || !state.user ||
+      !isKnownOwnerIdentity(state.user)) {
+    toast("Restore balances is owner-only"); return;
+  }
+  if (!await confirmDialog(
+      "Restore known bank balances to your owner workspace " +
+      "(our-family) only? Month plans and templates will not " +
+      "change.", "Restore balances")) return;
+  await ensureAuthReady(state.user);
+  const ref = fb.fsMod.doc(fb.db, "families",
+    DEFAULT_FAMILY_ID, "money", "__accounts__");
+  let server = null, readError = null;
+  try {
+    const snap = await withTimeout(fb.fsMod.getDoc(ref),
+      9000, "restore balances read");
+    if (snap.exists()) server = snap.data();
+  } catch (e) {
+    readError = (e && e.code) || "read-failed";
+    console.warn("restore balances read", e);
+  }
+  const backup = readAccountsBackupFor(DEFAULT_FAMILY_ID);
+  const source = hasAccountAnchors(server?.accounts)
+    ? server : backup;
+  if (!source || !hasAccountAnchors(source.accounts)) {
+    toast(readError
+      ? "Could not read balances (" + readError +
+        ") — tap Excel and choose budget-import.json"
+      : "Balances not found — tap Excel and choose " +
+        "budget-import.json");
+    await forceOurFamilyWorkspace();
+    return;
+  }
+  const merged = mergeAccountsWithBackup(source.accounts,
+    backup?.accounts).accounts;
+  const payload = { accounts: merged,
+    slBaseRate: Number(source.slBaseRate) > 0
+      ? Number(source.slBaseRate) : 80 };
+  const marker = source.splitwiseRolloverMonth ||
+    backup?.splitwiseRolloverMonth;
+  if (marker) payload.splitwiseRolloverMonth = marker;
+  try {
+    await withTimeout(fb.fsMod.setDoc(ref, payload,
+      { merge: true }), 9000, "restore balances write");
+  } catch (e) {
+    console.error("restore balances write", e);
+    toast("Restore failed (" +
+      ((e && e.code) || "write-failed") + ")");
+    return;
+  }
+  // Paint + backup under our-family, then force that workspace.
+  try {
+    localStorage.setItem(accountsBackupKey(DEFAULT_FAMILY_ID),
+      JSON.stringify({ ...payload, savedAt: Date.now() }));
+  } catch (e) {}
+  accountsServerMissingFor = null;
+  state.accountsLoadError = null;
+  await forceOurFamilyWorkspace();
+  if (state.familyId === DEFAULT_FAMILY_ID) {
+    state.accounts = merged;
+    state.slBaseRate = payload.slBaseRate;
+    if (marker) state.splitwiseRolloverMonth = marker;
+    state.accountsLoaded = true;
+    backupAccounts();
+  }
+  render();
+  toast("Balances restored ✓");
+}
 function accountsHtml() {
   if (state.accountsLoadError &&
       !hasAccountAnchors(state.accounts)) {
     return `<div class="card accounts-card">
     <div class="budget-head"><span>Accounts</span></div>
+    ${accountsDiagnosticHtml()}
     <div class="account-row"><span class="account-name">⚠️ Couldn't load balances${isOwner() && state.accountsLoadError ? ` <small class="money-area">${esc(state.accountsLoadError)}</small>` : ""}</span>
       <span class="account-bal"><button type="button"
-        class="btn btn-small btn-ghost" data-accounts-retry>↻ Retry</button></span></div>
+        class="btn btn-small btn-ghost" data-accounts-retry>↻ Retry</button>
+        ${restoreBalancesButtonHtml()}</span></div>
     <div class="account-row account-total inhand-total">
       <span class="account-name">💵 In hand</span>
       <span class="account-bal">—</span></div>
@@ -9221,7 +9340,8 @@ function accountsHtml() {
   }
   if (!state.accountsLoaded) {
     return `<div class="card accounts-card">
-    <div class="budget-head"><span>Accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
+    <div class="budget-head"><span>Accounts</span><span>${restoreBalancesButtonHtml()} <label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></span></div>
+    ${accountsDiagnosticHtml()}
     <div class="account-row"><span class="account-name">Loading…</span>
       <span class="account-bal"><button type="button"
         class="btn btn-small btn-ghost" data-accounts-retry>↻ Retry</button></span></div>
@@ -9256,7 +9376,8 @@ function accountsHtml() {
         title="Delete account">🗑️</button></div>`;
     };
     return `<div class="card accounts-card">
-    <div class="budget-head"><span>Accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
+    <div class="budget-head"><span>Accounts</span><span>${restoreBalancesButtonHtml()} <label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></span></div>
+    ${accountsDiagnosticHtml()}
     <p class="hint" style="margin:4px 0 8px">⚠️ Balances missing: ${
       esc(missing.map((a) => a.name).join(", ") || "—")}
       <button type="button" class="btn btn-small btn-ghost"
@@ -9300,6 +9421,7 @@ function accountsHtml() {
       <span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label>
       <button type="button" class="btn btn-small" data-new-transfer>
         🔁 Transfer</button></span></div>
+    ${accountsDiagnosticHtml()}
     ${ksa.map(row).join("")}
     <div class="account-row account-total">
       <span class="account-name">Total in KSA</span>
@@ -9555,21 +9677,49 @@ function extractAccountsFromImport(data) {
   return { accounts, slRate };
 }
 async function importAccountsOnly(data) {
-  if (undoTxnDepth === 0 && !applyingUndo)
+  // v93: known owner — Excel anchors write to our-family ONLY,
+  // never the empty personal workspace the phone may sit in.
+  const knownOwner = !DEMO_MODE &&
+    isKnownOwnerIdentity(state.user);
+  if (!knownOwner && undoTxnDepth === 0 && !applyingUndo)
     return withMoneyUndo("Bank accounts reset from Excel file",
       { accounts: true },
       () => withSaveIndicator(() => importAccountsOnly(data)));
   const { accounts, slRate } = extractAccountsFromImport(data);
-  state.accounts = accounts;
-  state.accountsLoaded = true;
-  if (slRate > 0) state.slBaseRate = slRate;
-  backupAccounts();
-  if (DEMO_MODE) demoStore.save();
-  else {
-    const payload = { accounts: state.accounts,
-      slBaseRate: state.slBaseRate };
-    if (state.splitwiseRolloverMonth)
-      payload.splitwiseRolloverMonth = state.splitwiseRolloverMonth;
+  const payload = { accounts,
+    slBaseRate: slRate > 0 ? slRate : state.slBaseRate };
+  if (state.splitwiseRolloverMonth)
+    payload.splitwiseRolloverMonth =
+      state.splitwiseRolloverMonth;
+  if (DEMO_MODE) {
+    state.accounts = accounts; state.accountsLoaded = true;
+    if (slRate > 0) state.slBaseRate = slRate;
+    demoStore.save();
+  } else if (knownOwner) {
+    await ensureAuthReady(state.user);
+    await withTimeout(fb.fsMod.setDoc(
+      fb.fsMod.doc(fb.db, "families", DEFAULT_FAMILY_ID,
+        "money", "__accounts__"), payload, { merge: true }),
+      9000, "accounts restore write");
+    try {
+      localStorage.setItem(
+        accountsBackupKey(DEFAULT_FAMILY_ID),
+        JSON.stringify({ ...payload, savedAt: Date.now() }));
+    } catch (e) {}
+    accountsServerMissingFor = null;
+    state.accountsLoadError = null;
+    await forceOurFamilyWorkspace();
+    if (state.familyId === DEFAULT_FAMILY_ID) {
+      state.accounts = accounts;
+      state.accountsLoaded = true;
+      state.slBaseRate = payload.slBaseRate;
+      backupAccounts();
+    }
+  } else {
+    state.accounts = accounts;
+    state.accountsLoaded = true;
+    if (slRate > 0) state.slBaseRate = slRate;
+    backupAccounts();
     await fb.fsMod.setDoc(docRef("money", "__accounts__"),
       payload, { merge: true });
   }
@@ -13930,6 +14080,10 @@ async function boot() {
   document.addEventListener("click", async (e) => {
     if (e.target.closest("[data-dismiss-workspace-notice]")) {
       state.workspaceNotice = null; render(); return;
+    }
+    if (e.target.closest("[data-restore-balances]")) {
+      await restoreKnownBalances();
+      return;
     }
     if (e.target.closest("[data-accounts-retry]")) {
       // v91: Retry re-checks auth, reloads balances via the
