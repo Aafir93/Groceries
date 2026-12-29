@@ -911,3 +911,6 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 ## v53
 - Money Loan is one short line (🤝 Loan · balance SAR ›); tap goes direct to Loan tab same month (fixed undefined-month handler).
 - Loan tab minimal text: Balance/Forecast totals, per person name + balance + Next + schedule (month · amount), short Add form and Records; explanatory paragraphs removed.
+
+## v54
+- Inside Groceries & Dine Out, the top part is frozen/sticky under the app header while scrolling BOTH inner tabs: Groceries | Dine Out inner tabs + month selector + budget card + freeze pane stay visible together, compact (smaller tabs/month/budget/freeze rows). Grocery category tabs stick below the frozen top, not behind it.

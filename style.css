@@ -1545,3 +1545,49 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .loan-next{font-size:.84rem;font-weight:700;color:var(--muted);margin:2px 0 4px;font-variant-numeric:tabular-nums}
 .loan-sched-head,.loan-sched-row{grid-template-columns:1fr auto}
 @media(max-width:520px){.loan-sched-head,.loan-sched-row{grid-template-columns:1fr auto}}
+
+/* v54: Groceries & Dine Out top part FROZEN/sticky under the
+   app header while scrolling both inner tabs: inner
+   Groceries | Dine Out tabs + month selector + budget card +
+   freeze pane. #budget-slot is a direct child of #app-screen
+   so sticky travels the full page. Compact rows so the
+   frozen block stays narrow. */
+.budget-slot.food-sticky-slot{
+  position:sticky;top:var(--topbar-h);z-index:28;
+  padding:5px 12px 6px;
+  background:rgba(238,246,241,.94);
+  backdrop-filter:blur(14px) saturate(1.3);
+  -webkit-backdrop-filter:blur(14px) saturate(1.3);
+  border-bottom:1px solid rgba(20,83,45,.12);
+  box-shadow:0 10px 24px rgba(10,46,35,.10);
+}
+.food-sticky-slot .food-inner-switch{padding:0 0 5px;gap:5px}
+.food-sticky-slot .food-inner-switch button{
+  padding:6px 4px;font-size:.88rem;min-height:32px}
+.food-sticky-slot .food-month-bar{margin:0 0 5px;gap:6px}
+.food-sticky-slot .month-arrow{width:30px;height:30px;font-size:1.05rem}
+.food-sticky-slot .month-pill{padding:5px 11px;font-size:.86rem;min-height:30px}
+.food-sticky-slot .month-today{padding:5px 10px;font-size:.76rem;min-height:30px}
+.food-sticky-slot .food-top-budget{
+  padding:5px 9px;margin-bottom:5px;border-radius:12px}
+.food-sticky-slot .food-top-budget-title{font-size:.82rem}
+.food-sticky-slot .food-top-budget-row{font-size:.86rem}
+.food-sticky-slot .food-top-budget-row .btn-small{
+  padding:3px 9px;font-size:.76rem;min-height:24px}
+.food-sticky-slot .food-top-progress{height:4px;margin:4px 0 3px}
+.food-sticky-slot .food-top-budget-nums{font-size:.74rem}
+.food-sticky-slot .freeze-pane{
+  padding:4px 9px;margin:0;font-size:.74rem;border-radius:10px;
+  gap:3px 8px;line-height:1.3}
+.food-sticky-slot .card{box-shadow:none}
+/* Month picker popover must open ABOVE the frozen top. */
+.food-sticky-slot .month-popover{z-index:90;top:calc(var(--topbar-h) + var(--food-sticky-h,0px) + 6px)}
+/* Grocery category tabs stick below the frozen top (real
+   height published by app.js as --food-sticky-h). */
+.cat-tabs{top:calc(var(--topbar-h) + var(--food-sticky-h,0px))}
+.money-freeze .cat-tabs{top:auto}
+@media(prefers-color-scheme:dark){
+  .budget-slot.food-sticky-slot{
+    background:rgba(11,23,18,.94);
+    border-bottom-color:rgba(255,255,255,.10)}
+}

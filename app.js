@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v53";
+const APP_VERSION = "v54";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -4222,6 +4222,14 @@ function render(opts) {
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
   // own End Balance hero; no duplicate budget card there.
+  // v54: inside Groceries & Dine Out the WHOLE top part is
+  // frozen/sticky under the app header while scrolling BOTH
+  // inner tabs: Groceries | Dine Out inner tabs + month
+  // selector + budget card + freeze pane. The sticky element
+  // is #budget-slot itself (a direct child of #app-screen, so
+  // it can travel the full page height — a wrapper inside the
+  // slot would stop at the slot's own height). Compact CSS
+  // in style.css (.budget-slot.food-sticky-slot).
   const slotHtml = (state.section === "money" ||
       state.section === "petrol" || state.section === "bank" ||
       state.section === "loan") ? "" :
@@ -4312,7 +4320,16 @@ function render(opts) {
     active.selectionEnd != null ? active.selectionEnd : null;
 
   const slot = $("#budget-slot");
-  if (slot) { slot.innerHTML = slotHtml; bindBudget(); }
+  if (slot) {
+    slot.innerHTML = slotHtml;
+    slot.classList.toggle("food-sticky-slot", !!slotHtml);
+    bindBudget();
+    // Publish the frozen top's real height so the grocery
+    // category tabs stick BELOW it, not hidden behind it.
+    if (slotHtml)
+      document.documentElement.style.setProperty(
+        "--food-sticky-h", slot.offsetHeight + "px");
+  }
   const view = $("#view");
   view.innerHTML = viewHtml;
   if (binder) binder();
@@ -10737,7 +10754,13 @@ function bindDragScroll() {
   };
   document.addEventListener("pointerup", endDrag);
   document.addEventListener("pointercancel", endDrag);
-  window.addEventListener("resize", markDragScrollable);
+  window.addEventListener("resize", () => {
+    markDragScrollable();
+    const slot = $("#budget-slot");
+    if (slot && slot.classList.contains("food-sticky-slot"))
+      document.documentElement.style.setProperty(
+        "--food-sticky-h", slot.offsetHeight + "px");
+  });
   // Capture phase: runs before delegated click handlers, so a
   // drag-release never also selects the tab/chip under the mouse.
   // Suppression is not limited to clicks inside the bar: releasing
