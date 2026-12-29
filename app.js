@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v71";
+const APP_VERSION = "v72";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -9546,15 +9546,12 @@ function expenseWindowHtml(ym) {
       <span>End Balance ${mny(monthEnd)}</span></div>
     <div class="loan-cf-row loan-cf-head"><span>Person · Month</span>
       <span>Budget</span><span>Actual</span><span>End Bal</span><span></span></div>
-    ${loanRows || `<p class="hint" style="margin:6px 0">No loan this month — add below.</p>`}
+    ${loanRows}
     <div class="loan-cf-row loan-cf-total"><span>Loan total · ${esc(planLabel(ym))}</span>
       <span>${mny(s.comp[49]?.budget || 0)}</span>
       <span>${mny(s.comp[49]?.actual || 0)}</span>
       <span class="${monthEnd < 0 ? "neg" : ""}">${mny(monthEnd)}</span><span></span></div>
-    <p class="hint" style="margin:6px 0">Balance ${mny(loanT.cumulative)} SAR ·
-      forecast repay ${mny(loanT.forecastRepay)} · forecast borrow ${mny(loanT.forecastBorrow)}.
-      Edit Budget/Actual instantly — End Balance updates, ↩ Undo / Ctrl+Z recalls. Splitwise: current + next month settle only.</p>
-    ${loanDetails.length ? `<div class="section-label" style="margin:8px 0 2px">🧾 Loan records — tap to edit every field</div>
+    ${loanDetails.length ? `<div class="section-label" style="margin:8px 0 2px">🧾 Records</div>
       ${loanDetails.slice().reverse().map(loanRecordRowHtml).join("")}` : ""}
     ${frozen ? "" : loanInstantAddHtml(ym)}
     </div>`;
@@ -9571,15 +9568,13 @@ function expenseWindowHtml(ym) {
     ${frozen ? `<p class="expense-frozen">🔒 ${esc(planLabel(ym))} is
       frozen — budget + actual are read-only. Tap 🔓 Unfreeze in
       Money to edit.</p>`
-      : `<p class="hint" style="margin:8px 0">Tap any Budget / Actual
-        amount and type — it auto-saves instantly, Total Expenses
-        and End Balance update, ↩ Undo / Ctrl+Z recalls it.
-        Click outside or Esc to close.</p>`}
+      : ""}
     <div class="expense-row expense-head"><span>Expense item</span>
       <span class="expense-cell">Budget</span>
       <span class="expense-cell">Actual</span>
       <span class="expense-cell">Bal</span></div>
     ${loanSection}
+    <div class="expense-section"><div class="expense-section-head"><span>⚖️ End Balance — full list</span></div>${endBalanceFullListHtml(allMonths, ym, "data-expense-month")}</div>
     ${sections || `<p class="hint">No recorded expenses this month yet — add one below.</p>`}
     ${frozen ? "" : `<div class="expense-add">
       <div class="section-label">＋ Add expense item</div>
@@ -10077,6 +10072,23 @@ function loanMonthEndBalance(all, ym) {
   const c = all?.[ym]?.comp[5] || { budget: 0, actual: 0 };
   return isFutureMonth(ym) ? c.budget : c.actual;
 }
+// v72: End Balance FULL list — every month, narrow rows,
+// scrollable; tap a month to select it (window / Loan tab).
+function endBalanceFullListHtml(all, selected, attr) {
+  const rows = availableMoneyMonths().map((k) => {
+    const c = all?.[k]?.comp[5] || { budget: 0, actual: 0 };
+    const endV = loanMonthEndBalance(all, k);
+    return `<button type="button" class="end-full-row ${k === selected ? "selected" : ""}"
+      ${attr}="${esc(k)}">
+      <span>${k === currentMonthKey() ? "📍 " : ""}${esc(planLabel(k))}</span>
+      <span class="${c.budget < 0 ? "neg" : ""}">${mny(c.budget)}</span>
+      <span class="${c.actual < 0 ? "neg" : ""}">${isFutureMonth(k) ? "—" : mny(c.actual)}</span>
+      <strong class="${endV < 0 ? "neg" : ""}">${mny(endV)}</strong></button>`;
+  }).join("");
+  return `<div class="end-full-list" aria-label="End Balance full list">
+    <div class="end-full-row end-full-head"><span>Month</span><span>Budget</span><span>Actual</span><span>End Balance</span></div>
+    <div class="end-full-scroll">${rows}</div></div>`;
+}
 // One-line Loan summary for Money (detail in Loan tab).
 // v63: TWO Bank Transfer lines in Money → Expenses.
 //  1) Bank Transfer (Manual): manual expense entries typed in
@@ -10288,7 +10300,6 @@ function loanDetailEditHtml(e) {
       <label class="loan-post-check"><input type="checkbox"
         data-loan-field="post" ${e.posted ? "checked" : ""} ${frozen ? "disabled" : ""}>
         Post to Money</label>
-      <span class="hint">✨ Auto-saves on change · ↩ Undo recalls</span>
       ${frozen ? "" : `<button type="button" class="btn btn-small btn-ghost"
         data-del-loan-detail="${esc(e.id)}">🗑️ Delete</button>`}
     </div>
@@ -10561,7 +10572,7 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
   const future = isFutureMonth(ym);
   const budget = budgetOnly || future;
   return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form" data-loan-instant-ym="${esc(ym)}"${budgetOnly ? ` data-loan-budget-only="1"` : ""}>
-      <div class="section-label" style="margin:8px 0 2px">＋ Add loan — ${esc(planLabel(ym))}${budgetOnly ? " · Budget only" : ""}</div>
+      <div class="section-label loan-add-label">＋ Add loan — ${esc(planLabel(ym))}${budgetOnly ? " · Budget only" : ""}</div>
       <div class="loan-instant-row">
         <label class="field">Person
           <input name="person" list="loan-persons-${esc(suffix)}" autocomplete="off"
@@ -10573,11 +10584,6 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
             inputmode="decimal" placeholder="+500 / −500" required></label>
         <button class="btn btn-primary" type="submit">＋ Add</button>
       </div>
-      <p class="hint" style="margin:4px 0 0">Person + amount only — + borrow, − repay.
-        ${budgetOnly ? `Recorded in Loan <strong>Budget only</strong> under ${esc(planLabel(ym))} (selected month) — Actual does not change. Edit it in the Budget column above.`
-          : future ? `Recorded as Loan <strong>Budget</strong> for ${esc(planLabel(ym))} — shown in the Budget column, editable there, and included in forecast End Balance.`
-                 : `Recorded as Loan Actual for ${esc(planLabel(ym))}.`}
-        Same in Loan tab + End Balance window. ↩ Undo / Ctrl+Z recalls.</p>
     </form>`;
 }
 // v70: instant add binder shared by End window + Loan tab.
@@ -10789,7 +10795,7 @@ function loanView() {
       ${stat("Loan Actual · " + planLabel(ym),
         all[ym]?.comp[49]?.actual || 0)}
     </div>
-    <p class="hint" style="margin:6px 0 0">Cash flow: persons below by Month · Budget · Actual · End Balance — same as End Balance window. Splitwise current + next settle only.</p></div>`);
+</div>`);
   let personIdx = 0;
   for (const p of active) {
     const nx = nextOf(p);
@@ -10809,13 +10815,16 @@ function loanView() {
         <div class="loan-card-head"><span>No loan.</span>${loanDragHandle("people")}</div></div>`);
   sections.set("add", `<div data-loan-card="add">
     <div class="loan-card-head loan-add-head"><span></span>${loanDragHandle("add loan")}</div>
-    <div class="card">${isMonthFrozen(ym) ? `<p class="hint">🔒 ${esc(planLabel(ym))} frozen — unfreeze in Money to add.</p>` : loanInstantAddHtml(ym, "tab")}</div>
+    <div class="card">${isMonthFrozen(ym) ? `<p class="hint">🔒 Frozen</p>` : loanInstantAddHtml(ym, "tab")}</div>
     ${loanAddFormHtml(ym, sel)}</div>`);
   sections.set("records", `<div class="card loan-records-card" data-loan-card="records">
-    <div class="loan-card-head"><span>🧾 Records (${details.length}) — tap to edit</span>${loanDragHandle("records")}</div>
+    <div class="loan-card-head"><span>🧾 Records (${details.length})</span>${loanDragHandle("records")}</div>
     ${details.length ? details.slice().reverse().map(loanRecordRowHtml).join("")
-      : `<p class="hint" style="margin:6px 0">No loan records yet.</p>`}
+      : ""}
     </div>`);
+  sections.set("end-list", `<div class="card loan-end-card" data-loan-card="end-list">
+    <div class="loan-card-head"><span>⚖️ End Balance — full list</span>${loanDragHandle("end balance list")}</div>
+    ${endBalanceFullListHtml(all, ym, "data-loan-end-month")}</div>`);
   const ordered = loanOrderedIds([...sections.keys()])
     .map((id) => sections.get(id)).join("");
   return `<div class="money-sheet loan-sheet">
@@ -10827,7 +10836,6 @@ function loanView() {
       <label class="field loan-person-field">Person
         <select id="loan-person-filter">${personOptions}</select></label>
     </div>
-    <p class="hint" style="margin:2px 0 8px">Drag ⠿ to reorder cards · every amount edits inline: schedule Budget/Actual, record amount on its row, ＋ Add on each person card; tap a record for every field. 🗑️ deletes any record / schedule item / person (confirm first) — auto-saves, Money posting reversed, ↩ Undo recalls.</p>
     <div class="loan-cards">${ordered}</div>
   </div>`;
 }
@@ -11103,6 +11111,8 @@ function bindLoan() {
     state.loanMonth = shiftMonth(cur, Number(b.dataset.loanMonth));
     render();
   });
+  $$("[data-loan-end-month]").forEach((b) => b.onclick = () => {
+    state.loanMonth = b.dataset.loanEndMonth; render(); });
   const filter = $("#loan-person-filter");
   if (filter) filter.onchange = () => {
     state.loanPerson = filter.value; render(); };

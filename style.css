@@ -1707,3 +1707,36 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .account-del-btn{min-width:44px;min-height:44px;flex:none}
 .account-row{align-items:center}
 @media(max-width:520px){.loan-quick-input{width:88px}}
+
+/* v72: Loan narrow compact lines, no descriptions;
+   End Balance full list (all months, scrollable). */
+.loan-sheet .card{padding:8px 10px;margin-bottom:8px}
+.loan-sheet h2{margin:2px 0 6px;font-size:1.05rem}
+.loan-cf-row{padding:2px 0;font-size:.8rem;gap:4px}
+.loan-sched-head,.loan-sched-row{padding:2px;gap:4px;font-size:.8rem}
+.loan-sched-amt,.loan-cf-row .expense-amt,.loan-quick-input{min-height:32px;padding:3px 6px;border-radius:8px}
+.loan-delete-btn{min-width:32px;min-height:32px;width:32px;height:32px;font-size:.9rem;border-radius:9px}
+.loan-detail-row{padding-top:3px;padding-bottom:3px}
+.loan-detail-row .name{font-size:.85rem;line-height:1.2}
+.loan-detail-row .meta{font-size:.72rem;line-height:1.2}
+.loan-next{font-size:.75rem;margin:1px 0}
+.loan-add-label{margin:4px 0 1px;font-size:.78rem}
+.loan-instant-form{margin-top:2px}
+.loan-instant-row{gap:5px}
+.loan-instant-row .field{font-size:.72rem;gap:1px}
+.loan-instant-row .field input{min-height:34px;padding:4px 8px}
+.loan-instant-row .btn{min-height:34px;padding:4px 12px}
+.loan-person-card .loan-instant-form{padding-top:2px;margin-top:4px}
+.loan-sheet .summary-stats{gap:5px}
+.loan-sheet .summary-stat{padding:5px 7px}
+.loan-sheet .summary-stat strong{font-size:.92rem}
+.loan-card-head,.loan-sheet .budget-head{margin-bottom:2px;font-size:.9rem}
+.end-full-list{font-variant-numeric:tabular-nums}
+.end-full-scroll{max-height:196px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scrollbar-width:thin}
+.end-full-row{display:grid;grid-template-columns:minmax(0,1.25fr) .9fr .9fr .95fr;gap:5px;align-items:center;width:100%;padding:3px 4px;border:0;border-top:1px solid var(--sage-200);background:none;color:inherit;font:inherit;font-size:.8rem;text-align:left;cursor:pointer}
+.end-full-row span:not(:first-child),.end-full-row strong{text-align:right;white-space:nowrap}
+.end-full-head{font-size:.7rem;font-weight:900;color:var(--muted);border-top:0;cursor:default}
+.end-full-head span:not(:first-child){text-align:right}
+.end-full-row.selected{background:rgba(23,114,69,.13);border-radius:7px;font-weight:800}
+button.end-full-row:active{transform:none}
+@media(max-width:520px){.end-full-row{grid-template-columns:minmax(0,1.15fr) .85fr .85fr .9fr;font-size:.75rem;gap:3px}.loan-cf-row .loan-delete-btn,.loan-sched-row .loan-delete-btn{width:32px;height:32px}}

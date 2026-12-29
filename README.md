@@ -1046,3 +1046,10 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 ## v64
 - Refresh keeps the same tab: active top tab (Groceries & Dine Out / Petrol / Money / Loan / Bank), inner tabs (Groceries|Dine Out, Add|Shop|History, Money category) and the month shown in each section persist in localStorage (per user) and restore after a browser refresh. Owner tabs restore only for the owner — an editor on the same browser lands in Groceries & Dine Out only.
 - Sri Lanka Transfer Ledger records show as plain recorded items with NO edit bar/inputs visible; tap a record to open its inline edit (From/To/amount/rate/charges/delete), tap again or click outside/Esc to close. Imported Excel rows and frozen months stay read-only.
+
+## v72
+- Loan: additional descriptions/helper text removed; narrow
+  compact lines (rows, inputs, cards, records).
+- End Balance full list: every month (Month · Budget · Actual ·
+  End Balance), scrollable, tap to select — in the End Balance
+  window and as a draggable card in the Loan tab.
