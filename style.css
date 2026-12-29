@@ -799,32 +799,34 @@ dialog::backdrop{background:rgba(6,32,24,.55);backdrop-filter:blur(4px)}
   *,*::before,*::after{animation:none!important;transition:none!important}
 }
 /* Dark mode friendly */
-@media (prefers-color-scheme:dark){
-  :root{
+/* v86 dark theme (Settings: Dark/White/System) */
+
+  html[data-theme="dark"]{
     --ink:#e8f3ec;--muted:#a7bcb0;--card:#14261e;--bg:#0b1712;
     --sage-100:#1b3328;--sage-200:#2a4a3a;--danger:#ff8a80;
     --glass:rgba(20,38,30,.82);--glass-border:rgba(255,255,255,.10);
     --shadow:0 1px 2px rgba(0,0,0,.4),0 12px 32px rgba(0,0,0,.45);
   }
-  body{background:
+  html[data-theme="dark"] body{background:
     radial-gradient(560px 320px at 110% -60px,rgba(46,196,182,.14),transparent 60%),
     radial-gradient(520px 300px at -80px 120px,rgba(255,183,3,.10),transparent 60%),
     linear-gradient(180deg,#0d1f17,#0b1712 340px)}
-  .view h2,.group-title,.field,.row .name,.budget-head{color:#eafff2}
-  input,select,textarea{background:rgba(255,255,255,.07);color:var(--ink);border-color:var(--sage-200)}
-  .cat-tab{background:rgba(255,255,255,.07);color:#dff3e7}
-  .suggest-row{background:rgba(255,255,255,.06)}
-  .suggest-name{color:#eafff2}
-  .tab-bar{background:rgba(13,28,21,.88)}
-  .bva-head{background:#14261e}
-  .bva-row:nth-child(even){background:rgba(255,255,255,.04)}
-  .money-sticky{background:rgba(11,23,18,.9)}
-  .live-badge{background:rgba(255,255,255,.08);color:#dff3e7}
-  dialog{background:#14261e;color:var(--ink)}
-  .login-card{background:rgba(20,38,30,.94);color:var(--ink)}
-  .neg{color:#ff8a80!important}
-  .hero-card .neg{color:#ffb4ab!important}
-}
+  html[data-theme="dark"] .view h2,html[data-theme="dark"] .group-title,html[data-theme="dark"] .field,html[data-theme="dark"] .row .name,html[data-theme="dark"] .budget-head{color:#eafff2}
+  html[data-theme="dark"] input,html[data-theme="dark"] select,html[data-theme="dark"] textarea{background:rgba(255,255,255,.07);color:var(--ink);border-color:var(--sage-200)}
+  html[data-theme="dark"] .cat-tab{background:rgba(255,255,255,.07);color:#dff3e7}
+  html[data-theme="dark"] .suggest-row{background:rgba(255,255,255,.06)}
+  html[data-theme="dark"] .suggest-name{color:#eafff2}
+  html[data-theme="dark"] .tab-bar{background:rgba(13,28,21,.88)}
+  html[data-theme="dark"] .bva-head{background:#14261e}
+  html[data-theme="dark"] .bva-row:nth-child(even){background:rgba(255,255,255,.04)}
+  html[data-theme="dark"] .money-sticky{background:rgba(11,23,18,.9)}
+  html[data-theme="dark"] .live-badge{background:rgba(255,255,255,.08);color:#dff3e7}
+  html[data-theme="dark"] dialog{background:#14261e;color:var(--ink)}
+  html[data-theme="dark"] .login-card{background:rgba(20,38,30,.94);color:var(--ink)}
+  html[data-theme="dark"] .neg{color:#ff8a80!important}
+  html[data-theme="dark"] .hero-card .neg{color:#ffb4ab!important}
+
+
 
 /* ============================================================
    v24 — compact top, frozen Money tabs+search, colorful month
@@ -1021,19 +1023,21 @@ input,select,textarea{min-height:46px;padding:10px 13px}
   display:grid;place-items:center;font-size:.75rem;
 }
 /* Dark mode */
-@media (prefers-color-scheme:dark){
-  .money-freeze{background:rgba(11,23,18,.92)}
-  .money-searchbar{background:rgba(255,255,255,.08);border-color:var(--sage-200)}
-  .money-searchbar input{color:var(--ink)}
-  .money-search-results{background:#14261e}
-  .search-results-head{color:#eafff2}
-  .search-result-row{background:rgba(255,255,255,.05)}
-  .month-arrow{background:rgba(255,255,255,.10);color:#dff3e7}
-  .month-popover{background:rgba(20,38,30,.97);border-color:rgba(255,255,255,.12)}
-  .month-option{background:rgba(255,255,255,.06);color:var(--ink);
+/* v86 dark theme (Settings: Dark/White/System) */
+
+  html[data-theme="dark"] .money-freeze{background:rgba(11,23,18,.92)}
+  html[data-theme="dark"] .money-searchbar{background:rgba(255,255,255,.08);border-color:var(--sage-200)}
+  html[data-theme="dark"] .money-searchbar input{color:var(--ink)}
+  html[data-theme="dark"] .money-search-results{background:#14261e}
+  html[data-theme="dark"] .search-results-head{color:#eafff2}
+  html[data-theme="dark"] .search-result-row{background:rgba(255,255,255,.05)}
+  html[data-theme="dark"] .month-arrow{background:rgba(255,255,255,.10);color:#dff3e7}
+  html[data-theme="dark"] .month-popover{background:rgba(20,38,30,.97);border-color:rgba(255,255,255,.12)}
+  html[data-theme="dark"] .month-option{background:rgba(255,255,255,.06);color:var(--ink);
     border-color:var(--sage-200)}
-  .live-refresh{background:rgba(255,255,255,.12);color:#dff3e7}
-}
+  html[data-theme="dark"] .live-refresh{background:rgba(255,255,255,.12);color:#dff3e7}
+
+
 
 /* ============================================================
    v25 — SHORT month picker (Year separate + Jan–Dec grid) and
@@ -1149,16 +1153,18 @@ input,select,textarea{min-height:46px;padding:10px 13px}
   background:linear-gradient(120deg,#33526b,#4a7fa5);
   color:#fff;border-style:solid;border-color:transparent;
 }
-@media (prefers-color-scheme:dark){
-  .money-freeze{background:transparent}
-  .month-year-arrow{background:rgba(255,255,255,.10);color:#dff3e7}
-  .month-year-pill,.month-short{
+/* v86 dark theme (Settings: Dark/White/System) */
+
+  html[data-theme="dark"] .money-freeze{background:transparent}
+  html[data-theme="dark"] .month-year-arrow{background:rgba(255,255,255,.10);color:#dff3e7}
+  html[data-theme="dark"] .month-year-pill,html[data-theme="dark"] .month-short{
     background:rgba(255,255,255,.06);color:var(--ink);
     border-color:var(--sage-200);
   }
-  .month-year-pill.selected,.month-short.selected{color:#fff}
-  .month-special{color:var(--muted)}
-}
+  html[data-theme="dark"] .month-year-pill.selected,html[data-theme="dark"] .month-short.selected{color:#fff}
+  html[data-theme="dark"] .month-special{color:var(--muted)}
+
+
 
 /* v25: mouse drag-to-scroll on every tab bar */
 .drag-scrollable{cursor:grab;user-select:none;-webkit-user-select:none;
@@ -1269,12 +1275,14 @@ input,select,textarea{min-height:46px;padding:10px 13px}
   .endbar-cell strong{font-size:.8rem}
   .endbar-main span,.endbar-cell span{font-size:.56rem}
 }
-@media (prefers-color-scheme:dark){
-  .quick-mode{background:rgba(255,255,255,.10)}
-  .quick-mode button{color:#dff3e7}
-  .quick-log{background:rgba(255,255,255,.06)}
-  .money-freeze .money-search-results{background:#14261e}
-}
+/* v86 dark theme (Settings: Dark/White/System) */
+
+  html[data-theme="dark"] .quick-mode{background:rgba(255,255,255,.10)}
+  html[data-theme="dark"] .quick-mode button{color:#dff3e7}
+  html[data-theme="dark"] .quick-log{background:rgba(255,255,255,.06)}
+  html[data-theme="dark"] .money-freeze .money-search-results{background:#14261e}
+
+
 
 /* v29 — direct-click update panel + full summary in frozen header */
 .bva-clickable{cursor:pointer}
@@ -1313,10 +1321,12 @@ input,select,textarea{min-height:46px;padding:10px 13px}
   .sum-cell strong{font-size:.74rem}
   .sum-wide{grid-column:span 2}
 }
-@media (prefers-color-scheme:dark){
-  .direct-quick-panel{background:rgba(255,255,255,.06)}
-  .quick-open-hint{color:#8ff0b3}
-}
+/* v86 dark theme (Settings: Dark/White/System) */
+
+  html[data-theme="dark"] .direct-quick-panel{background:rgba(255,255,255,.06)}
+  html[data-theme="dark"] .quick-open-hint{color:#8ff0b3}
+
+
 /* table head no longer sticky: frozen summary/search/tabs are the header */
 .bva-head{position:static}
 
@@ -1359,7 +1369,9 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .quick-amount,.quick-rate-input{font-size:1.15rem;font-weight:700;text-align:right}
 .freeze-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;margin:8px 0}
 .freeze-status{padding:6px 10px;font-size:.82rem;color:var(--muted)}
-@media(prefers-color-scheme:dark){input,select,textarea{background:#3a2f14!important;color:#fff;border-color:#f0b429!important}input:focus{background:#123b3a!important}.bva-amt,.inline-editable{background:#3a2f14}}
+/* v86 dark theme (Settings: Dark/White/System) */
+html[data-theme="dark"] input,html[data-theme="dark"] select,html[data-theme="dark"] textarea{background:#3a2f14!important;color:#fff;border-color:#f0b429!important}html[data-theme="dark"] input:focus{background:#123b3a!important}html[data-theme="dark"] .bva-amt,html[data-theme="dark"] .inline-editable{background:#3a2f14}
+
 .tpl-sl{display:inline-flex;flex-direction:column;align-items:flex-end;line-height:1.15}
 .tpl-sar{font-size:.72rem;color:var(--muted);font-weight:700}
 
@@ -1416,7 +1428,9 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .expense-total{display:grid;grid-template-columns:minmax(0,1.5fr) .95fr .95fr .8fr;gap:6px;position:sticky;bottom:0;background:#0f5132;color:#fff;font-weight:900;border-radius:12px;padding:12px 10px;margin:14px 0 4px;font-variant-numeric:tabular-nums}
 .expense-total span:not(:first-child){text-align:right}
 @media(max-width:520px){.expense-summary{grid-template-columns:1fr}.expense-row,.expense-total{grid-template-columns:minmax(0,1.25fr) .95fr .95fr .75fr;font-size:.84rem}.expense-amt{padding:6px 5px}}
-@media(prefers-color-scheme:dark){.expense-head{background:#14261e}.expense-summary>div{background:rgba(255,255,255,.06)}}
+/* v86 dark theme (Settings: Dark/White/System) */
+html[data-theme="dark"] .expense-head{background:#14261e}html[data-theme="dark"] .expense-summary>div{background:rgba(255,255,255,.06)}
+
 
 /* v46: narrow End Balance grid — 12 months visible on a phone
    (6 across x 2 rows; 4 x 3 on very small phones), amounts
@@ -1527,7 +1541,9 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .expense-fc-chip strong{font-size:.8rem;white-space:nowrap}
 .expense-fc-chip.selected{border-color:var(--green-700,#177245);background:rgba(23,114,69,.12)}
 @media(max-width:520px){.expense-summary{grid-template-columns:1fr 1fr 1fr}.expense-summary strong{font-size:.86rem}.loan-sched-head,.loan-sched-row{grid-template-columns:1.1fr .9fr .9fr .9fr;font-size:.78rem}.section-switcher button{font-size:.72rem}}
-@media(prefers-color-scheme:dark){.expense-top{background:#14261e}.expense-fc-chip{background:rgba(255,255,255,.06)}}
+/* v86 dark theme (Settings: Dark/White/System) */
+html[data-theme="dark"] .expense-top{background:#14261e}html[data-theme="dark"] .expense-fc-chip{background:rgba(255,255,255,.06)}
+
 
 /* v51: Confirm & Freeze right corner */
 .money-freeze-bar{position:relative}
@@ -1586,11 +1602,13 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
    height published by app.js as --food-sticky-h). */
 .cat-tabs{top:calc(var(--topbar-h) + var(--food-sticky-h,0px))}
 .money-freeze .cat-tabs{top:auto}
-@media(prefers-color-scheme:dark){
-  .budget-slot.food-sticky-slot{
+/* v86 dark theme (Settings: Dark/White/System) */
+
+  html[data-theme="dark"] .budget-slot.food-sticky-slot{
     background:rgba(11,23,18,.94);
     border-bottom-color:rgba(255,255,255,.10)}
-}
+
+
 
 
 /* v55: Grocery Add — no big summary, compact need-to-buy */
@@ -1622,7 +1640,9 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .money-tally-compact small{color:var(--muted);font-size:.72rem}
 .money-tally-compact.tally-neg{background:#fdecea}
 .money-tally-compact.tally-pos{background:#e8f7ee}
-@media(prefers-color-scheme:dark){.money-tally-compact.tally-neg{background:#3a1d1d}.money-tally-compact.tally-pos{background:#17301f}}
+/* v86 dark theme (Settings: Dark/White/System) */
+html[data-theme="dark"] .money-tally-compact.tally-neg{background:#3a1d1d}html[data-theme="dark"] .money-tally-compact.tally-pos{background:#17301f}
+
 
 /* v61 manual Bank Transfer entry in Money */
 .bank-transfer-line{display:flex;align-items:center;gap:6px}
@@ -1651,7 +1671,9 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .ledger-manual{background:#fff3d6;color:#7a5200}
 .ledger-linked{background:#e2f0ff;color:#14508c}
 .ledger-imported{background:#ececec;color:#555}
-@media(prefers-color-scheme:dark){.ledger-manual{background:#3d2f10;color:#ffd98a}.ledger-linked{background:#17324d;color:#a9d2ff}.ledger-imported{background:#333;color:#ccc}}
+/* v86 dark theme (Settings: Dark/White/System) */
+html[data-theme="dark"] .ledger-manual{background:#3d2f10;color:#ffd98a}html[data-theme="dark"] .ledger-linked{background:#17324d;color:#a9d2ff}html[data-theme="dark"] .ledger-imported{background:#333;color:#ccc}
+
 
 /* v66: visible delete on every Loan item/record/person schedule */
 .loan-delete-btn{flex:0 0 auto;width:40px;height:40px;border:1px solid var(--border,#e5e7eb);border-radius:12px;background:var(--surface,#fff);font-size:1.05rem;cursor:pointer}
@@ -1830,14 +1852,16 @@ button.end-full-row:active{transform:none}
 .cat-tab.selected{background:linear-gradient(135deg,var(--green-700),var(--green-500));color:#ffffff}
 .row .name,.row-tap,.need-buy-chip,.chip{color:var(--ink)}
 .suggest-name{color:var(--ink)}
-@media (prefers-color-scheme:dark){
-  .food-inner-switch button{background:rgba(255,255,255,.08);color:#dff3e7;border-color:rgba(255,255,255,.16)}
-  .food-inner-switch button.active{background:var(--green-700,#177245);color:#ffffff}
-  .cat-tabs:not(.money-cat-tabs){background:rgba(11,23,18,.94)}
-  .cat-tab{background:rgba(255,255,255,.08);color:#dff3e7}
-  .cat-tab.selected{background:linear-gradient(135deg,var(--green-700),var(--green-500));color:#ffffff}
-  .shop-delete{background:rgba(255,255,255,.08)}
-}
+/* v86 dark theme (Settings: Dark/White/System) */
+
+  html[data-theme="dark"] .food-inner-switch button{background:rgba(255,255,255,.08);color:#dff3e7;border-color:rgba(255,255,255,.16)}
+  html[data-theme="dark"] .food-inner-switch button.active{background:var(--green-700,#177245);color:#ffffff}
+  html[data-theme="dark"] .cat-tabs:not(.money-cat-tabs){background:rgba(11,23,18,.94)}
+  html[data-theme="dark"] .cat-tab{background:rgba(255,255,255,.08);color:#dff3e7}
+  html[data-theme="dark"] .cat-tab.selected{background:linear-gradient(135deg,var(--green-700),var(--green-500));color:#ffffff}
+  html[data-theme="dark"] .shop-delete{background:rgba(255,255,255,.08)}
+
+
 
 /* v82: ALL tab font colours, selected + unselected, light + dark.
    v81 fixed only the grocery inner switch/category tabs. The same
@@ -1913,54 +1937,45 @@ button.end-full-row:active{transform:none}
 .end-full-row,.food-mini-row,.petrol-chart-row,.loan-cf-month{color:#0a2e23}
 .end-full-head{color:#42564c}
 .summary-toggle{background:rgba(0,0,0,.22);color:#ffffff}
-@media (prefers-color-scheme:dark){
-  .tab-bar{background:#0d1c15}
-  .tab-bar button{color:#b9cec1}
-  .tab-bar button.active{color:#8ff0b3}
-  .food-inner-switch button,.cat-tab,.chip,.need-buy-chip,
-  .living-toggle button,.quick-mode button{
+/* v86 dark theme (Settings: Dark/White/System) */
+
+  html[data-theme="dark"] .tab-bar{background:#0d1c15}
+  html[data-theme="dark"] .tab-bar button{color:#b9cec1}
+  html[data-theme="dark"] .tab-bar button.active{color:#8ff0b3}
+  html[data-theme="dark"] .food-inner-switch button,html[data-theme="dark"] .cat-tab,html[data-theme="dark"] .chip,html[data-theme="dark"] .need-buy-chip,html[data-theme="dark"] .living-toggle button,html[data-theme="dark"] .quick-mode button{
     background:#1b3328;color:#eafff2;border-color:rgba(255,255,255,.16)}
-  .food-inner-switch button.active,.cat-tab.selected,.chip.selected,
-  .living-toggle button.active,.quick-mode button.active{
+  html[data-theme="dark"] .food-inner-switch button.active,html[data-theme="dark"] .cat-tab.selected,html[data-theme="dark"] .chip.selected,html[data-theme="dark"] .living-toggle button.active,html[data-theme="dark"] .quick-mode button.active{
     background:linear-gradient(135deg,#0f5132,#147a4d);color:#ffffff}
-  .cat-tabs{background:#0b1712}
-  .cat-count{background:#2a4a3a;color:#eafff2}
-  .cat-tab.selected .cat-count{background:rgba(0,0,0,.22);color:#ffffff}
-  .quick-mode{background:#1b3328}
-  .month-arrow,.month-year-arrow{background:#1b3328;color:#eafff2}
-  .month-popover{background:#14261e;color:#eafff2}
-  .month-option,.month-year-pill,.month-short,.month-special{
+  html[data-theme="dark"] .cat-tabs{background:#0b1712}
+  html[data-theme="dark"] .cat-count{background:#2a4a3a;color:#eafff2}
+  html[data-theme="dark"] .cat-tab.selected .cat-count{background:rgba(0,0,0,.22);color:#ffffff}
+  html[data-theme="dark"] .quick-mode{background:#1b3328}
+  html[data-theme="dark"] .month-arrow,html[data-theme="dark"] .month-year-arrow{background:#1b3328;color:#eafff2}
+  html[data-theme="dark"] .month-popover{background:#14261e;color:#eafff2}
+  html[data-theme="dark"] .month-option,html[data-theme="dark"] .month-year-pill,html[data-theme="dark"] .month-short,html[data-theme="dark"] .month-special{
     background:#1b3328;color:#eafff2;border-color:rgba(255,255,255,.16)}
-  .month-option-tag,.month-legend-short .dot-key{color:#b9cec1}
-  .month-year-pill.selected{
+  html[data-theme="dark"] .month-option-tag,html[data-theme="dark"] .month-legend-short .dot-key{color:#b9cec1}
+  html[data-theme="dark"] .month-year-pill.selected{
     background:linear-gradient(120deg,#0f5132,#147a4d);color:#ffffff}
-  .month-option.selected,.month-short.selected,.month-special.selected{color:#ffffff}
-  .month-option.selected .month-option-tag{color:#ffffff}
-  .month-option.selected.past,.month-short.selected.past,
-  .month-special.selected{background:linear-gradient(120deg,#33526b,#3d6e96)}
-  .month-option.selected.current,.month-short.selected.current{
+  html[data-theme="dark"] .month-option.selected,html[data-theme="dark"] .month-short.selected,html[data-theme="dark"] .month-special.selected{color:#ffffff}
+  html[data-theme="dark"] .month-option.selected .month-option-tag{color:#ffffff}
+  html[data-theme="dark"] .month-option.selected.past,html[data-theme="dark"] .month-short.selected.past,html[data-theme="dark"] .month-special.selected{background:linear-gradient(120deg,#33526b,#3d6e96)}
+  html[data-theme="dark"] .month-option.selected.current,html[data-theme="dark"] .month-short.selected.current{
     background:linear-gradient(120deg,#0f5132,#147a4d)}
-  .month-option.selected.forecast,.month-short.selected.forecast{
+  html[data-theme="dark"] .month-option.selected.forecast,html[data-theme="dark"] .month-short.selected.forecast{
     background:linear-gradient(120deg,#5b3df0,#7b2cbf)}
-  .month-chip,.forecast-chip,.forecast-list-row,.forecast-add-row,
-  .expense-fc-chip,.loan-end-chip{
+  html[data-theme="dark"] .month-chip,html[data-theme="dark"] .forecast-chip,html[data-theme="dark"] .forecast-list-row,html[data-theme="dark"] .forecast-add-row,html[data-theme="dark"] .expense-fc-chip,html[data-theme="dark"] .loan-end-chip{
     background:#14261e;color:#eafff2;border-color:rgba(255,255,255,.16)}
-  .month-chip strong,.month-chip-name,.forecast-chip .fc-end,
-  .loan-end-chip strong{color:#eafff2}
-  .month-chip,.forecast-chip .fc-month,.expense-fc-chip span,
-  .food-mini-val small{color:#b9cec1}
-  .month-chip.selected,.forecast-chip.selected,.forecast-list-row.selected,
-  .expense-fc-chip.selected,.loan-end-chip.selected,
-  .end-full-row.selected,.food-mini-row.selected,
-  .petrol-chart-row.selected,.loan-cf-month.selected{
+  html[data-theme="dark"] .month-chip strong,html[data-theme="dark"] .month-chip-name,html[data-theme="dark"] .forecast-chip .fc-end,html[data-theme="dark"] .loan-end-chip strong{color:#eafff2}
+  html[data-theme="dark"] .month-chip,html[data-theme="dark"] .forecast-chip .fc-month,html[data-theme="dark"] .expense-fc-chip span,html[data-theme="dark"] .food-mini-val small{color:#b9cec1}
+  html[data-theme="dark"] .month-chip.selected,html[data-theme="dark"] .forecast-chip.selected,html[data-theme="dark"] .forecast-list-row.selected,html[data-theme="dark"] .expense-fc-chip.selected,html[data-theme="dark"] .loan-end-chip.selected,html[data-theme="dark"] .end-full-row.selected,html[data-theme="dark"] .food-mini-row.selected,html[data-theme="dark"] .petrol-chart-row.selected,html[data-theme="dark"] .loan-cf-month.selected{
     background:#1d4a36;color:#eafff2}
-  .end-full-row,.food-mini-row,.petrol-chart-row,.loan-cf-month{color:#eafff2}
-  .end-full-head{color:#b9cec1}
-  .forecast-chip .money-in,.forecast-list-row .money-in,
-  .end-full-row .money-in{color:#8ff0b3}
-  .forecast-chip .money-over,.forecast-list-row .money-over,
-  .end-full-row .money-over{color:#ffb4ab}
-}
+  html[data-theme="dark"] .end-full-row,html[data-theme="dark"] .food-mini-row,html[data-theme="dark"] .petrol-chart-row,html[data-theme="dark"] .loan-cf-month{color:#eafff2}
+  html[data-theme="dark"] .end-full-head{color:#b9cec1}
+  html[data-theme="dark"] .forecast-chip .money-in,html[data-theme="dark"] .forecast-list-row .money-in,html[data-theme="dark"] .end-full-row .money-in{color:#8ff0b3}
+  html[data-theme="dark"] .forecast-chip .money-over,html[data-theme="dark"] .forecast-list-row .money-over,html[data-theme="dark"] .end-full-row .money-over{color:#ffb4ab}
+
+
 
 /* ============================================================
    v83 CLEAR UI REDESIGN
@@ -2178,8 +2193,9 @@ dialog::backdrop,.confirm-dialog::backdrop{background:rgba(23,32,28,.52);backdro
 .money-tally-compact.tally-pos{background:#eaf4ee;color:var(--ink)}
 
 /* Dark mode: neutral charcoal, clearly lighter cards. */
-@media (prefers-color-scheme:dark){
-  :root{
+/* v86 dark theme (Settings: Dark/White/System) */
+
+  html[data-theme="dark"]{
     --ink:#f2f5f3;--muted:#b8c2bc;--card:#1c2329;--bg:#101418;
     --surface:#1c2329;--surface-2:#242e35;--border:#3a4650;
     --sage-100:#242e35;--sage-200:#3a4650;--sage-300:#55636d;
@@ -2187,92 +2203,70 @@ dialog::backdrop,.confirm-dialog::backdrop{background:rgba(23,32,28,.52);backdro
     --shadow:0 1px 2px rgba(0,0,0,.35),0 5px 16px rgba(0,0,0,.28);
     --shadow-lg:0 18px 44px rgba(0,0,0,.55);
   }
-  html,body{background:#101418;color:var(--ink)}
-  .app-top,.app-header,.section-switcher,.tab-bar,.login-screen{
+  html[data-theme="dark"],html[data-theme="dark"] body{background:#101418;color:var(--ink)}
+  html[data-theme="dark"] .app-top,html[data-theme="dark"] .app-header,html[data-theme="dark"] .section-switcher,html[data-theme="dark"] .tab-bar,html[data-theme="dark"] .login-screen{
     background:#161d22;color:var(--ink);border-color:var(--border);
   }
-  .header-title strong,.view h2,.view h3,.group-title,.section-label,
-  .field,.budget-head,.trip-head .date,.suggest-name,.progress-text,
-  .hero-amount,.money-summary-card strong{color:var(--ink)}
-  .header-title small,.net-badge,.row .meta,.hint,.empty,.suggest-meta,
-  .login-sub,.hero-sub,.freeze-status,.food-top-budget-nums{color:var(--muted)}
-  .view h2,.group-title{border-color:#35414a}
-  .card,.row,.login-card,.suggest-row,.live-badge,.hero-card,.empty,
-  .freeze-pane,.food-top-budget,.bank-transfer-panel,.loan-edit,
-  .tpl-new-item,.direct-quick-panel,.expense-summary>div,
-  dialog,.confirm-dialog,.template-dialog,.month-popover{
+  html[data-theme="dark"] .header-title strong,html[data-theme="dark"] .view h2,html[data-theme="dark"] .view h3,html[data-theme="dark"] .group-title,html[data-theme="dark"] .section-label,html[data-theme="dark"] .field,html[data-theme="dark"] .budget-head,html[data-theme="dark"] .trip-head .date,html[data-theme="dark"] .suggest-name,html[data-theme="dark"] .progress-text,html[data-theme="dark"] .hero-amount,html[data-theme="dark"] .money-summary-card strong{color:var(--ink)}
+  html[data-theme="dark"] .header-title small,html[data-theme="dark"] .net-badge,html[data-theme="dark"] .row .meta,html[data-theme="dark"] .hint,html[data-theme="dark"] .empty,html[data-theme="dark"] .suggest-meta,html[data-theme="dark"] .login-sub,html[data-theme="dark"] .hero-sub,html[data-theme="dark"] .freeze-status,html[data-theme="dark"] .food-top-budget-nums{color:var(--muted)}
+  html[data-theme="dark"] .view h2,html[data-theme="dark"] .group-title{border-color:#35414a}
+  html[data-theme="dark"] .card,html[data-theme="dark"] .row,html[data-theme="dark"] .login-card,html[data-theme="dark"] .suggest-row,html[data-theme="dark"] .live-badge,html[data-theme="dark"] .hero-card,html[data-theme="dark"] .empty,html[data-theme="dark"] .freeze-pane,html[data-theme="dark"] .food-top-budget,html[data-theme="dark"] .bank-transfer-panel,html[data-theme="dark"] .loan-edit,html[data-theme="dark"] .tpl-new-item,html[data-theme="dark"] .direct-quick-panel,html[data-theme="dark"] .expense-summary>div,html[data-theme="dark"] dialog,html[data-theme="dark"] .confirm-dialog,html[data-theme="dark"] .template-dialog,html[data-theme="dark"] .month-popover{
     background:#1c2329;color:var(--ink);border-color:var(--border);
   }
-  .hero-card{border-left-color:#2fbf71}
-  .hero-label{color:#7ee2a8}
-  .hero-mini span{background:#242e35;border-color:var(--border);color:var(--ink)}
-  .section-switcher button,.food-inner-switch,.quick-mode,.living-toggle{
+  html[data-theme="dark"] .hero-card{border-left-color:#2fbf71}
+  html[data-theme="dark"] .hero-label{color:#7ee2a8}
+  html[data-theme="dark"] .hero-mini span{background:#242e35;border-color:var(--border);color:var(--ink)}
+  html[data-theme="dark"] .section-switcher button,html[data-theme="dark"] .food-inner-switch,html[data-theme="dark"] .quick-mode,html[data-theme="dark"] .living-toggle{
     background:#242e35;color:#dbe4de;border-color:#3a4650;
   }
-  .section-switcher button.active,.food-inner-switch button.active,
-  .cat-tab.selected,.chip.selected,.living-toggle button.active,
-  .quick-mode button.active,.ledger-scope button.active{
+  html[data-theme="dark"] .section-switcher button.active,html[data-theme="dark"] .food-inner-switch button.active,html[data-theme="dark"] .cat-tab.selected,html[data-theme="dark"] .chip.selected,html[data-theme="dark"] .living-toggle button.active,html[data-theme="dark"] .quick-mode button.active,html[data-theme="dark"] .ledger-scope button.active{
     background:#147a4d;color:#ffffff;border-color:#2fbf71;
   }
-  .food-inner-switch button,.cat-tab,.chip,.need-buy-chip,
-  .living-toggle button,.quick-mode button,.ledger-scope button,
-  .month-arrow,.month-year-arrow,.month-option,.month-year-pill,
-  .month-short,.month-special,.month-chip,.forecast-chip,
-  .forecast-list-row,.forecast-add-row,.expense-fc-chip,.loan-end-chip{
+  html[data-theme="dark"] .food-inner-switch button,html[data-theme="dark"] .cat-tab,html[data-theme="dark"] .chip,html[data-theme="dark"] .need-buy-chip,html[data-theme="dark"] .living-toggle button,html[data-theme="dark"] .quick-mode button,html[data-theme="dark"] .ledger-scope button,html[data-theme="dark"] .month-arrow,html[data-theme="dark"] .month-year-arrow,html[data-theme="dark"] .month-option,html[data-theme="dark"] .month-year-pill,html[data-theme="dark"] .month-short,html[data-theme="dark"] .month-special,html[data-theme="dark"] .month-chip,html[data-theme="dark"] .forecast-chip,html[data-theme="dark"] .forecast-list-row,html[data-theme="dark"] .forecast-add-row,html[data-theme="dark"] .expense-fc-chip,html[data-theme="dark"] .loan-end-chip{
     background:#242e35;color:var(--ink);border-color:#46545f;
   }
-  .month-chip strong,.month-chip-name,.forecast-chip .fc-end,
-  .loan-end-chip strong{color:var(--ink)}
-  .month-chip,.forecast-chip .fc-month,.expense-fc-chip span,
-  .food-mini-val small,.month-option-tag{color:var(--muted)}
-  .month-chip.selected,.forecast-chip.selected,.forecast-list-row.selected,
-  .expense-fc-chip.selected,.loan-end-chip.selected,
-  .end-full-row.selected,.food-mini-row.selected,
-  .petrol-chart-row.selected,.loan-cf-month.selected{
+  html[data-theme="dark"] .month-chip strong,html[data-theme="dark"] .month-chip-name,html[data-theme="dark"] .forecast-chip .fc-end,html[data-theme="dark"] .loan-end-chip strong{color:var(--ink)}
+  html[data-theme="dark"] .month-chip,html[data-theme="dark"] .forecast-chip .fc-month,html[data-theme="dark"] .expense-fc-chip span,html[data-theme="dark"] .food-mini-val small,html[data-theme="dark"] .month-option-tag{color:var(--muted)}
+  html[data-theme="dark"] .month-chip.selected,html[data-theme="dark"] .forecast-chip.selected,html[data-theme="dark"] .forecast-list-row.selected,html[data-theme="dark"] .expense-fc-chip.selected,html[data-theme="dark"] .loan-end-chip.selected,html[data-theme="dark"] .end-full-row.selected,html[data-theme="dark"] .food-mini-row.selected,html[data-theme="dark"] .petrol-chart-row.selected,html[data-theme="dark"] .loan-cf-month.selected{
     background:#173b2a;color:#ffffff;border-color:#2fbf71;
     box-shadow:inset 0 0 0 1px #2fbf71;
   }
-  .cat-tabs,.money-cat-tabs,.budget-slot,.budget-slot.food-sticky-slot,
-  .money-sticky,.money-freeze{background:#141a1f;color:var(--ink);border-color:var(--border)}
-  .cat-count{background:#35414a;color:#ffffff}
-  .tab-bar button{color:#b8c2bc}
-  .tab-bar button.active{color:#7ee2a8;background:#173b2a}
-  input,select,textarea{
+  html[data-theme="dark"] .cat-tabs,html[data-theme="dark"] .money-cat-tabs,html[data-theme="dark"] .budget-slot,html[data-theme="dark"] .budget-slot.food-sticky-slot,html[data-theme="dark"] .money-sticky,html[data-theme="dark"] .money-freeze{background:#141a1f;color:var(--ink);border-color:var(--border)}
+  html[data-theme="dark"] .cat-count{background:#35414a;color:#ffffff}
+  html[data-theme="dark"] .tab-bar button{color:#b8c2bc}
+  html[data-theme="dark"] .tab-bar button.active{color:#7ee2a8;background:#173b2a}
+  html[data-theme="dark"] input,html[data-theme="dark"] select,html[data-theme="dark"] textarea{
     background:#12181d;color:var(--ink);border-color:#55636d;
   }
-  input::placeholder,textarea::placeholder{color:#93a19a}
-  .btn,.icon-btn,.stepper button,.live-refresh,.loan-drag-handle{
+  html[data-theme="dark"] input::placeholder,html[data-theme="dark"] textarea::placeholder{color:#93a19a}
+  html[data-theme="dark"] .btn,html[data-theme="dark"] .icon-btn,html[data-theme="dark"] .stepper button,html[data-theme="dark"] .live-refresh,html[data-theme="dark"] .loan-drag-handle{
     background:#242e35;color:var(--ink);border-color:var(--border);
   }
-  .btn-ghost,.btn-ghost-light,.shop-delete,.loan-delete-btn,.account-del-btn{
+  html[data-theme="dark"] .btn-ghost,html[data-theme="dark"] .btn-ghost-light,html[data-theme="dark"] .shop-delete,html[data-theme="dark"] .loan-delete-btn,html[data-theme="dark"] .account-del-btn{
     background:#1c2329;color:var(--ink);border-color:#55636d;
   }
-  .btn-primary,.add-btn{background:#147a4d;color:#ffffff;border-color:#2fbf71}
-  .bva-head,.expense-head,.expense-top,.template-dialog-head,
-  .loan-simple-head-row,.end-full-head{
+  html[data-theme="dark"] .btn-primary,html[data-theme="dark"] .add-btn{background:#147a4d;color:#ffffff;border-color:#2fbf71}
+  html[data-theme="dark"] .bva-head,html[data-theme="dark"] .expense-head,html[data-theme="dark"] .expense-top,html[data-theme="dark"] .template-dialog-head,html[data-theme="dark"] .loan-simple-head-row,html[data-theme="dark"] .end-full-head{
     background:#242e35;color:#dbe4de;border-color:#46545f;
   }
-  .bva-row,.expense-row,.account-row,.loan-simple-row,
-  .loan-person-row,.end-full-row,.food-mini-row,.petrol-chart-row{
+  html[data-theme="dark"] .bva-row,html[data-theme="dark"] .expense-row,html[data-theme="dark"] .account-row,html[data-theme="dark"] .loan-simple-row,html[data-theme="dark"] .loan-person-row,html[data-theme="dark"] .end-full-row,html[data-theme="dark"] .food-mini-row,html[data-theme="dark"] .petrol-chart-row{
     color:var(--ink);border-color:#35414a;
   }
-  .bva-row:nth-child(even),.expense-row:nth-child(even){background:#20282f}
-  .bva-strong,.expense-section-head,.loan-cf-month,.loan-one-line,
-  .money-tally-compact{background:#242e35;color:var(--ink);border-color:var(--border)}
-  .expense-total,.total-bar{background:#f2f5f3;color:#17201c;border-color:#f2f5f3}
-  .progress-wrap{background:#35414a}
-  .shop-row .check{background:#12181d;border-color:#718078}
-  .shop-row.done .check{background:#147a4d;border-color:#2fbf71}
-  .toast,.save-indicator{background:#f2f5f3;color:#17201c}
-  .save-indicator.saved{background:#147a4d;color:#ffffff}
-  .demo-banner,.expense-frozen{background:#3d2f10;color:#ffd98a;border-color:#a67c00}
-  .money-tally-compact.tally-neg{background:#3a1d1d;color:var(--ink)}
-  .money-tally-compact.tally-pos{background:#173b2a;color:var(--ink)}
-  .forecast-chip .money-in,.forecast-list-row .money-in,
-  .end-full-row .money-in{color:#7ee2a8}
-  .forecast-chip .money-over,.forecast-list-row .money-over,
-  .end-full-row .money-over{color:#ffb4ab}
-}
+  html[data-theme="dark"] .bva-row:nth-child(even),html[data-theme="dark"] .expense-row:nth-child(even){background:#20282f}
+  html[data-theme="dark"] .bva-strong,html[data-theme="dark"] .expense-section-head,html[data-theme="dark"] .loan-cf-month,html[data-theme="dark"] .loan-one-line,html[data-theme="dark"] .money-tally-compact{background:#242e35;color:var(--ink);border-color:var(--border)}
+  html[data-theme="dark"] .expense-total,html[data-theme="dark"] .total-bar{background:#f2f5f3;color:#17201c;border-color:#f2f5f3}
+  html[data-theme="dark"] .progress-wrap{background:#35414a}
+  html[data-theme="dark"] .shop-row .check{background:#12181d;border-color:#718078}
+  html[data-theme="dark"] .shop-row.done .check{background:#147a4d;border-color:#2fbf71}
+  html[data-theme="dark"] .toast,html[data-theme="dark"] .save-indicator{background:#f2f5f3;color:#17201c}
+  html[data-theme="dark"] .save-indicator.saved{background:#147a4d;color:#ffffff}
+  html[data-theme="dark"] .demo-banner,html[data-theme="dark"] .expense-frozen{background:#3d2f10;color:#ffd98a;border-color:#a67c00}
+  html[data-theme="dark"] .money-tally-compact.tally-neg{background:#3a1d1d;color:var(--ink)}
+  html[data-theme="dark"] .money-tally-compact.tally-pos{background:#173b2a;color:var(--ink)}
+  html[data-theme="dark"] .forecast-chip .money-in,html[data-theme="dark"] .forecast-list-row .money-in,html[data-theme="dark"] .end-full-row .money-in{color:#7ee2a8}
+  html[data-theme="dark"] .forecast-chip .money-over,html[data-theme="dark"] .forecast-list-row .money-over,html[data-theme="dark"] .end-full-row .money-over{color:#ffb4ab}
+
+
 
 /* v85: clear separated sections, short headings */
 .view{display:flex;flex-direction:column;gap:14px}
@@ -2290,5 +2284,18 @@ dialog::backdrop,.confirm-dialog::backdrop{background:rgba(23,32,28,.52);backdro
 .budget-head{border-bottom:1.5px solid var(--border);padding-bottom:8px;margin-bottom:8px}
 .live-badge,.need-buy{display:none!important}
 .header-title small{display:none}
-@media (prefers-color-scheme:dark){.card{box-shadow:none;border-color:#46545f}
-.group-title{border-top-color:#46545f}.budget-head{border-bottom-color:#46545f}}
+/* v86 dark theme (Settings: Dark/White/System) */
+html[data-theme="dark"] .card{box-shadow:none;border-color:#46545f}
+html[data-theme="dark"] .group-title{border-top-color:#46545f}html[data-theme="dark"] .budget-head{border-bottom-color:#46545f}
+
+
+/* v86 Settings */
+html{color-scheme:light}html[data-theme="dark"]{color-scheme:dark}
+.settings-dialog{width:min(92vw,420px);border-radius:16px;padding:18px}
+.settings-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.settings-head strong{font-size:1.1rem}
+.theme-switch{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:8px 0 18px}
+.theme-switch button{padding:11px 6px;border-radius:11px;border:1.5px solid var(--border,#cbd5d1);background:var(--card,#fff);color:var(--ink);font-weight:700;cursor:pointer}
+.theme-switch button.active{background:var(--green-600);border-color:var(--green-600);color:#fff}
+.settings-form{display:grid;gap:12px}
+.settings-label{font-weight:800}

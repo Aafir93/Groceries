@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v85";
+const APP_VERSION = "v86";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -2059,6 +2059,90 @@ function bindSharePanel() {
   };
 }
 
+
+// ---------- v86 Settings: theme + change password ----------
+const THEME_KEY = "fgTheme";
+function themeChoice() {
+  try { const t = localStorage.getItem(THEME_KEY);
+    return ["dark","light","system"].includes(t) ? t : "system";
+  } catch (e) { return "system"; }
+}
+function applyTheme(choice) {
+  const c = ["dark","light","system"].includes(choice) ? choice : "system";
+  const dark = c === "dark" || (c === "system" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.documentElement.dataset.themeChoice = c;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = dark ? "#101418" : "#ffffff";
+  $$("[data-theme-choice]").forEach((b) => {
+    const on = b.dataset.themeChoice === c;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+function setTheme(choice) {
+  try { localStorage.setItem(THEME_KEY, choice); } catch (e) {}
+  applyTheme(choice);
+}
+async function handleChangePassword(event) {
+  event.preventDefault();
+  const prev = $("#cp-previous").value;
+  const next = $("#cp-new").value;
+  const confirm = $("#cp-confirm").value;
+  const err = $("#cp-error"), btn = $("#cp-button");
+  const fail = (msg) => { err.textContent = msg; err.hidden = false; };
+  err.hidden = true;
+  if (!prev) return fail("Enter previous password.");
+  if (next.length < 6) return fail("New password must be at least 6 characters.");
+  if (next !== confirm) return fail("New passwords do not match.");
+  if (next === prev) return fail("New password must be different.");
+  if (DEMO_MODE || !fb.auth?.currentUser)
+    return fail("Change password is not available in demo mode.");
+  btn.disabled = true; btn.textContent = "Changing…";
+  try {
+    const user = fb.auth.currentUser;
+    const cred = fb.authMod.EmailAuthProvider.credential(user.email, prev);
+    await fb.authMod.reauthenticateWithCredential(user, cred);
+    await fb.authMod.updatePassword(user, next);
+    event.target.reset();
+    $("#settings-dialog")?.close();
+    toast("Password changed ✓");
+  } catch (e) {
+    console.error(e);
+    fail(e.code === "auth/wrong-password" ||
+         e.code === "auth/invalid-credential"
+      ? "Previous password is wrong."
+      : e.code === "auth/weak-password"
+      ? "New password is too weak (at least 6 characters)."
+      : e.code === "auth/too-many-requests"
+      ? "Too many tries. Wait, then try again."
+      : "Could not change password. Check connection and try again.");
+  } finally {
+    btn.disabled = false; btn.textContent = "Change password";
+  }
+}
+function bindSettings() {
+  applyTheme(themeChoice());
+  try {
+    window.matchMedia("(prefers-color-scheme: dark)")
+      .addEventListener("change", () => {
+        if (themeChoice() === "system") applyTheme("system");
+      });
+  } catch (e) {}
+  $$("[data-theme-choice]").forEach((b) =>
+    b.addEventListener("click", () => setTheme(b.dataset.themeChoice)));
+  $("#settings-button")?.addEventListener("click", () => {
+    applyTheme(themeChoice());
+    const d = $("#settings-dialog");
+    if (d && !d.open) d.showModal();
+  });
+  $("#settings-close")?.addEventListener("click", () =>
+    $("#settings-dialog")?.close());
+  $("#change-password-form")?.addEventListener("submit",
+    handleChangePassword);
+}
+
 async function handleLogin(event) {
   event.preventDefault();
   const username = $("#login-username").value.trim().toLowerCase();
@@ -2077,7 +2161,7 @@ async function handleLogin(event) {
 
   button.disabled = true;
   button.textContent = state.authMode === "signup"
-    ? "Creating account…" : "Signing in…";
+    ? "Signing up…" : "Signing in…";
   try {
     // Accept either a full email address (used as-is) or a friendly
     // username, which maps to a synthetic username@family.local email.
@@ -2088,9 +2172,17 @@ async function handleLogin(event) {
         errorEl.textContent = "Password must be at least 6 characters.";
         errorEl.hidden = false; return;
       }
-      await fb.authMod.createUserWithEmailAndPassword(
+      if ($("#signup-confirm").value !== password) {
+        errorEl.textContent = "Passwords do not match.";
+        errorEl.hidden = false; return;
+      }
+      const cred = await fb.authMod.createUserWithEmailAndPassword(
         fb.auth, email, password);
-      toast("Account created — setting up your own workspace…");
+      // v86: a new sign-up opens THEIR OWN new empty budget /
+      // workspace (families/{their uid}), never the owner's.
+      if (cred?.user?.uid)
+        setExplicitWorkspace(cred.user.uid, cred.user.uid);
+      toast("Account created — your own new budget is ready");
     } else {
       await fb.authMod.signInWithEmailAndPassword(fb.auth, email, password);
     }
@@ -2098,15 +2190,15 @@ async function handleLogin(event) {
   } catch (err) {
     console.error(err);
     errorEl.textContent = state.authMode === "signup"
-      ? "Could not create the account — that email/username may " +
+      ? "Could not sign up — that email/username may " +
         "already exist. Try signing in instead."
       : "Sign-in failed. Check the username and password. " +
-        "New here? Tap “Create account” below.";
+        "New here? Tap “Sign up” below.";
     errorEl.hidden = false;
   } finally {
     button.disabled = false;
     button.textContent = state.authMode === "signup"
-      ? "Create account" : "Sign in";
+      ? "Sign up" : "Sign in";
   }
 }
 
@@ -13239,6 +13331,7 @@ function bindGlobalTaps() {
 
 async function boot() {
   renderNet();
+  bindSettings();
   bindGlobalTaps();
   syncVersionVisibility();
   $("#login-form").addEventListener("submit", handleLogin);
@@ -13280,7 +13373,7 @@ async function boot() {
   if (authToggle) authToggle.addEventListener("click", () => {
     state.authMode = state.authMode === "signup" ? "login" : "signup";
     const signup = state.authMode === "signup";
-    $("#login-button").textContent = signup ? "Create account" : "Sign in";
+    $("#login-button").textContent = signup ? "Sign up" : "Sign in";
     authToggle.textContent = signup
       ? "Already have an account? Sign in"
       : "Create account";

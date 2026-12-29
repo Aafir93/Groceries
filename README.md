@@ -1136,3 +1136,8 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 ## v84
 - Less text: helper/description paragraphs removed across tabs; short labels/headings/empty states only. Necessary warnings kept short (frozen, missing balances).
+
+## v86
+- Sign up: new user gets their own new empty budget/workspace, not the owner's. Confirm password on sign-up.
+- Settings (⚙️): Theme Dark / White / System, saved on the device.
+- Change password: previous password + new password twice, with Firebase re-authentication.
