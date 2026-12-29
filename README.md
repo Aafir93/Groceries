@@ -815,3 +815,12 @@ Money remains owner-only.
 - Money search renders are debounced (220 ms) instead of
   re-rendering per keystroke; select-all on focus no longer
   fires if the user already typed the first digit fast.
+
+## v34
+- Distinct modern amount inputs (editable amber/teal vs page background).
+- Internal Bank Charge (0.57/1.15 presets) and SL Bank Charge separate items.
+- SL Bank SAR equivalent from weighted average transfer rate to date, not manual rate; manual rate links forecast SL items only.
+- SL transfer does not change Saudi balance; LKR added to SL Bank; ledger details in Transfer tab only.
+- Delete forecast month (visible) and delete forecast amount per item, confirm + undo.
+- Past months auto-freeze 7 days after month end; Unfreeze opens 7 days. Budget Adjustment pending until Confirm & Freeze month.
+- Any expense SAR/LKR toggle with editable rate, record keeps LKR + rate.

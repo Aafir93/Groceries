@@ -1350,3 +1350,12 @@ input,select,textarea{min-height:46px;padding:10px 13px}
 .summary-stat strong{font-size:1.05rem}
 .sl-rate-input{width:76px;text-align:right;font:inherit;font-weight:700}
 @media(max-width:480px){.summary-stats{grid-template-columns:1fr 1fr}.summary-hero strong{font-size:1.6rem}}
+/* v34 distinct amount inputs: editable fields unmistakable vs BG */
+input,select,textarea{background:#fff7e6!important;border:2px solid #f0b429!important;border-radius:12px;color:#17202a;box-shadow:inset 0 1px 3px rgba(0,0,0,.08)}
+input:focus,select:focus,textarea:focus{outline:3px solid rgba(14,165,164,.45);border-color:#0ea5a4!important;background:#effffc!important}
+input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1!important;color:#64748b;box-shadow:none}
+.bva-amt,.inline-editable{background:#fff7e6;border:1.5px dashed #f0b429;border-radius:8px;padding:2px 7px;cursor:pointer}
+.bva-amt:hover,.inline-editable:hover{background:#effffc;border-color:#0ea5a4}
+.quick-amount,.quick-rate-input{font-size:1.15rem;font-weight:700;text-align:right}
+.freeze-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;margin:8px 0}
+@media(prefers-color-scheme:dark){input,select,textarea{background:#3a2f14!important;color:#fff;border-color:#f0b429!important}input:focus{background:#123b3a!important}.bva-amt,.inline-editable{background:#3a2f14}}
