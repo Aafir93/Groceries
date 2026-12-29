@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v51";
+const APP_VERSION = "v52";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -2979,13 +2979,18 @@ async function setMonthFreeze(ym, action){
 // Confirm & Freeze / Unfreeze buttons are ONLY in Money tab.
 // The Money freeze still freezes this tab for that month.
 function foodFreezeBarHtml(ym) {
+  // v52: each inner tab (Groceries / Dine Out) has its own
+  // freeze pane/view: status + the shared budget shown locked
+  // when the month is frozen. No freeze button here (Money only).
   const fi = foodFreezeInfo(ym);
   const innerName = state.section === "dineout" ? "🍽️ Dine Out" : "🛒 Groceries";
+  const st = foodPoolStatus(ym);
+  const budgetLine = `<span class="freeze-pane-budget">${fi.frozen ? "🔒" : "💰"} Budget <strong>${st.budget ? money(st.budget) : "—"}</strong> · Spent <strong>${money(st.spent)}</strong>${st.budget ? ` · <strong class="${st.remaining < 0 ? "neg" : ""}">${mnySigned(st.remaining)} left</strong>` : ""}${fi.frozen ? " · budget frozen" : ""}</span>`;
   if (fi.frozen)
-    return `<div class="card freeze-bar freeze-status">🔒 <strong>${innerName} — ${esc(monthLabel(ym))} frozen</strong> ${fi.confirmed ? "(confirmed)" : "(auto after 7 days)"} · ${isOwner() ? "🔓 Unfreeze in Money tab" : "ask the owner to unfreeze in Money"}</div>`;
+    return `<div class="card freeze-bar freeze-status freeze-pane frozen" aria-label="${innerName} freeze pane"><span>🔒 <strong>${innerName} — ${esc(monthLabel(ym))} frozen</strong> ${fi.confirmed ? "(confirmed)" : "(auto after 7 days)"} · ${isOwner() ? "🔓 Unfreeze in Money tab" : "ask the owner to unfreeze in Money"}</span>${budgetLine}</div>`;
   if (ym > currentMonthKey())
-    return `<div class="card freeze-bar freeze-status">🔮 <strong>${innerName} — ${esc(monthLabel(ym))}</strong> forecast · open</div>`;
-  return `<div class="card freeze-bar freeze-status">🟢 <strong>${innerName} — ${esc(monthLabel(ym))} open</strong>${fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}</div>`;
+    return `<div class="card freeze-bar freeze-status freeze-pane" aria-label="${innerName} freeze pane"><span>🔮 <strong>${innerName} — ${esc(monthLabel(ym))}</strong> forecast · open</span>${budgetLine}</div>`;
+  return `<div class="card freeze-bar freeze-status freeze-pane" aria-label="${innerName} freeze pane"><span>🟢 <strong>${innerName} — ${esc(monthLabel(ym))} open</strong>${fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}</span>${budgetLine}</div>`;
 }
 // ---------- Short month picker (v25) ----------
 // Separate Year pills + Jan–Dec grid (no long dropdown list).
@@ -4024,8 +4029,8 @@ async function editFoodPoolBudget() {
 // Out actuals are shown separately plus combined vs budget.
 // Tap a month to view it.
 function foodHistoryChartHtml() {
-  // v50: SMALL graph at the TOP (own compact design) — one line
-  // per month: combined bar vs budget + split amounts.
+  // v52: graph back DOWN at the bottom as before (History tab:
+  // graph at the top of History) — one line per month.
   const cur = currentMonthKey(), sel = selectedFoodMonth();
   const rows = [];
   for (let i = 5; i >= 0; i--) {
@@ -4037,7 +4042,7 @@ function foodHistoryChartHtml() {
                 splitUnavailable: f.splitUnavailable });
   }
   const max = Math.max(1, ...rows.flatMap((r) => [r.budget, r.spent]));
-  return `<div class="card food-top-graph" aria-label="Groceries and Dine Out last 6 months">
+  return `<div class="card food-top-graph food-bottom-graph" aria-label="Groceries and Dine Out last 6 months">
     <div class="food-top-head"><span>📊 Last 6 months</span>
       <small>light = budget · dark = spent · tap month</small></div>
     ${rows.map((r) => `<button type="button"
@@ -4064,7 +4069,8 @@ function foodPoolCardHtml() {
       <span class="food-top-budget-title">🛒🍽️ ${esc(monthLabel(ym))} budget</span>
       <strong class="${st.remaining < 0 ? "neg" : ""}">${
         st.budget ? mnySigned(st.remaining) + " left" : "no budget"}</strong>
-      ${isOwner() ? `<button type="button" class="btn btn-small btn-ghost"
+      ${isFoodMonthFrozen(ym) ? `<span class="budget-frozen-lock" title="Budget frozen">🔒 Frozen</span>`
+        : isOwner() ? `<button type="button" class="btn btn-small btn-ghost"
         data-edit-food-pool>${st.budget ? "Edit" : "Set"}</button>` : ""}
     </div>
     ${st.budget ? `<div class="progress-wrap food-top-progress"><div class="progress-bar ${st.remaining < 0 ? "over" : ""}" style="width:${pct}%"></div></div>` : ""}
@@ -4220,7 +4226,7 @@ function render(opts) {
       state.section === "petrol" || state.section === "bank" ||
       state.section === "loan") ? "" :
     foodInnerSwitchHtml() + foodMonthSelectorHtml() +
-    foodPoolCardHtml() + foodHistoryChartHtml() +
+    foodPoolCardHtml() +
     foodFreezeBarHtml(selectedFoodMonth());
 
   // Compose the WHOLE view first, set innerHTML ONCE, then bind.
@@ -4255,8 +4261,17 @@ function render(opts) {
   } else {
     contentHtml = addView(); binder = bindAdd;
   }
-  // v50: small graph + compact budget are at the TOP (slotHtml).
-  const viewHtml = shareHtml + bannerHtml + liveHtml + contentHtml;
+  // v52: compact budget stays small at TOP (slotHtml); graph
+  // back DOWN at the bottom of Groceries/Dine Out, except the
+  // History tab where the graph is at the TOP of History
+  // (historyView puts it first — see there).
+  const isFoodSection = state.section === "groceries" ||
+    state.section === "dineout";
+  const graphBottom = isFoodSection &&
+    !(state.section === "groceries" && state.tab === "history")
+    ? foodHistoryChartHtml() : "";
+  const viewHtml = shareHtml + bannerHtml + liveHtml +
+    contentHtml + graphBottom;
 
   // Metadata-only snapshots (sync stamps, badge clock) must not
   // replace the DOM under the user's finger mid-tap. If the
@@ -5492,7 +5507,8 @@ function historyView() {
   const trips = state.history.filter((t) => inMonth(t.date, ym));
   const monthTotal = trips.reduce((sum, t) =>
     sum + (Number(t.total) || 0), 0);
-  const head = `<h2>🧾 Grocery History — ${esc(monthLabel(ym))}</h2>` +
+  const head = foodHistoryChartHtml() +
+    `<h2>🧾 Grocery History — ${esc(monthLabel(ym))}</h2>` +
     monthlyFoodStripHtml() +
     `<div class="total-bar"><span>🛒 Groceries ${esc(monthLabel(ym))} ` +
     `(${trips.length} trip${trips.length === 1 ? "" : "s"})</span>` +

@@ -1532,3 +1532,10 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 /* v51: Confirm & Freeze right corner */
 .money-freeze-bar{position:relative}
 .freeze-corner-btn{margin-left:auto;flex:0 0 auto}
+
+/* v52: graph bottom (History: top), inner-tab freeze pane */
+.food-bottom-graph{margin-top:8px;margin-bottom:6px}
+.freeze-pane{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.freeze-pane.frozen{border-color:rgba(23,114,69,.45)}
+.freeze-pane-budget{font-variant-numeric:tabular-nums;white-space:nowrap}
+.budget-frozen-lock{font-size:.78rem;font-weight:900;color:var(--muted);white-space:nowrap}

@@ -903,3 +903,7 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 - Removed Variance (Actual End − Budget End) display everywhere (summary, hero, adjustment row); bank Variance tally kept.
 - Confirm & Freeze / Unfreeze button at right corner of Money freeze bar.
+
+## v52
+- Groceries & Dine Out graph back DOWN at the bottom as before (compact budget stays small at the top); in the History tab the graph is at the TOP of History.
+- Groceries and Dine Out inner tabs each have a freeze pane/view: frozen/open status plus the shared budget shown locked (🔒 Budget … budget frozen) when the month is frozen; budget card Edit/Set is replaced by 🔒 Frozen. Freeze/Unfreeze buttons remain only in Money.
