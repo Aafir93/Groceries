@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v42";
+const APP_VERSION = "v43";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -554,6 +554,21 @@ async function doUndoRedo(direction) {
   const entry = from[from.length - 1];
   if (!entry) {
     toast(direction === "undo" ? "Nothing to undo" : "Nothing to redo");
+    return;
+  }
+  // Undo/redo must not change a frozen month (budget or actual).
+  const frozenTouched = [
+    ...Object.keys(entry.before.plans || {}),
+    ...Object.values(entry.before.docs || {}).flatMap((docs) =>
+      Object.entries(docs).flatMap(([id, doc]) => {
+        const cur = [...(state.money || []), ...(state.history || []),
+          ...(state.dineout || [])].find((d) => d.id === id);
+        return [doc?.date, cur?.date].filter(Boolean)
+          .map((d) => monthKeyOf(d));
+      })),
+  ].filter((ym) => /^\d{4}-\d{2}$/.test(ym) && isMonthFrozen(ym));
+  if (frozenTouched.length) {
+    guardMonthOpen(frozenTouched[0]);
     return;
   }
   from.pop();
@@ -2810,53 +2825,28 @@ function availableMoneyMonths() {
   });
 }
 
-// ---------- Month freeze / confirm close (v34) ----------
-// Past months auto-freeze 7 days after month end (missing updates
-// can still be entered that week). Unfreeze opens 7 days again.
-// Budget Adjustment is PENDING until Confirm & Freeze: it is NOT
-// shown or applied in next month's starting before then — next
-// month starting is budget only. Only the current month carries a
-// pending note. After Confirm & Freeze the adjustment appears in
-// next month starting and the month is frozen. Dec stays open.
+// ---------- Month freeze / confirm close (v34, unified v43) ----------
+// ONE freeze for the whole month: Confirm & Freeze (in Money,
+// Groceries & Dine Out, or Petrol) freezes EVERYTHING for that
+// month — Money budget + actual + entries + Budget Adjustment,
+// template apply / forecast budget edits, Petrol records, and
+// Groceries & Dine Out (incl. their shared budget pool). Past
+// months auto-freeze 7 days after month end (budget too).
+// 🔓 Unfreeze opens everything again for 7 days. Budget
+// Adjustment stays PENDING (not in next month starting) until
+// Confirm & Freeze. The SAR/LKR rate is stamped on the plan at
+// freeze (frozenSlRate) so a later rate edit never moves a
+// frozen month's linked SL budget; open forecast months keep
+// following the live rate.
 function monthFreezeInfo(ym) {
-  const plan = state.monthPlans[ym] || {};
-  if (plan.confirmedAt) return { frozen:true, confirmed:true, reason:"confirmed" };
-  if (!/^\d{4}-\d{2}$/.test(ym)) return { frozen:true, confirmed:false, reason:"history" };
-  if (ym >= currentMonthKey()) return { frozen:false, confirmed:false, reason:"open" };
-  const [y,m]=ym.split("-").map(Number);
-  const freezeAt = new Date(y,m,8).getTime(); // 7 days after month end
-  if (plan.unfrozenUntil && Date.now() < plan.unfrozenUntil)
-    return { frozen:false, confirmed:false, reason:"unfrozen", until:plan.unfrozenUntil };
-  return { frozen: Date.now()>=freezeAt, confirmed:false,
-    reason: Date.now()>=freezeAt ? "auto" : "grace", freezeAt };
-}
-const isMonthFrozen=(ym)=>monthFreezeInfo(ym).frozen;
-function guardMonthOpen(ym){
-  if(!isMonthFrozen(ym)) return true;
-  toast(`🔒 ${planLabel(ym)} is frozen — tap 🔓 Unfreeze to edit`);
-  return false;
-}
-async function setMonthFreeze(ym, action){
-  const plan=state.monthPlans[ym] || (state.monthPlans[ym]={month:ym,label:planLabel(ym),kind:"current",lines:[]});
-  if(action==="unfreeze"){ delete plan.confirmedAt; delete plan.adjustmentConfirmedAt; plan.unfrozenUntil=Date.now()+7*864e5; }
-  if(action==="confirm"){ plan.confirmedAt=Date.now(); plan.adjustmentConfirmedAt=Date.now(); delete plan.unfrozenUntil; }
-  if(action==="freeze"){ plan.confirmedAt=Date.now(); delete plan.unfrozenUntil; }
-  plan.edited=true; await saveMonthPlan(ym); render();
-}
-// ---------- Food month freeze / confirm (v40) ----------
-// Same procedure as Money for Groceries + Dine Out monthly:
-// past months auto-freeze 7 days after month end, 🔓 Unfreeze
-// opens 7 days, ✓ Confirm & Freeze closes the month. Freeze
-// state rides inside the foodPool mirror months entry (already
-// shared with editors, no rules change) and on the month plan
-// when one exists. Only the owner confirms/unfreezes; editors
-// see the same frozen state and their Food edits are blocked.
-function foodFreezeInfo(ym) {
   const plan = state.monthPlans[ym] || {};
   const mir = (typeof foodPoolMirrorEntry === "function")
     ? (foodPoolMirrorEntry(ym) || {}) : {};
-  const confirmedAt = plan.foodConfirmedAt || mir.foodConfirmedAt;
-  const unfrozenUntil = Math.max(Number(plan.foodUnfrozenUntil) || 0,
+  const confirmedAt = Math.max(Number(plan.confirmedAt) || 0,
+    Number(plan.foodConfirmedAt) || 0,
+    Number(mir.foodConfirmedAt) || 0);
+  const unfrozenUntil = Math.max(Number(plan.unfrozenUntil) || 0,
+    Number(plan.foodUnfrozenUntil) || 0,
     Number(mir.foodUnfrozenUntil) || 0);
   if (confirmedAt && !(unfrozenUntil > confirmedAt &&
       Date.now() < unfrozenUntil))
@@ -2865,51 +2855,70 @@ function foodFreezeInfo(ym) {
     return { frozen:true, confirmed:false, reason:"history" };
   if (ym >= currentMonthKey())
     return { frozen:false, confirmed:false, reason:"open" };
-  const [y,m] = ym.split("-").map(Number);
-  const freezeAt = new Date(y, m, 8).getTime(); // 7 days after end
+  const [y,m]=ym.split("-").map(Number);
+  const freezeAt = new Date(y,m,8).getTime(); // 7 days after month end
   if (unfrozenUntil && Date.now() < unfrozenUntil)
     return { frozen:false, confirmed:false, reason:"unfrozen",
              until:unfrozenUntil };
-  return { frozen: Date.now() >= freezeAt, confirmed:false,
-    reason: Date.now() >= freezeAt ? "auto" : "grace", freezeAt };
+  return { frozen: Date.now()>=freezeAt, confirmed:false,
+    reason: Date.now()>=freezeAt ? "auto" : "grace", freezeAt };
 }
-const isFoodMonthFrozen = (ym) => foodFreezeInfo(ym).frozen;
+const isMonthFrozen=(ym)=>monthFreezeInfo(ym).frozen;
+// Groceries & Dine Out share the SAME month freeze as Money.
+const foodFreezeInfo = (ym) => monthFreezeInfo(ym);
+const isFoodMonthFrozen = (ym) => monthFreezeInfo(ym).frozen;
+// Rate that applies to a month: frozen months keep the rate
+// stamped at freeze; open months follow the live editable rate.
+function monthSlRate(ym) {
+  const plan = state.monthPlans[ym] || {};
+  if (isMonthFrozen(ym) && Number(plan.frozenSlRate) > 0)
+    return Number(plan.frozenSlRate);
+  return slRate();
+}
+function guardMonthOpen(ym){
+  if(!isMonthFrozen(ym)) return true;
+  toast(`🔒 ${planLabel(ym)} is frozen (budget + actual + ` +
+    `Groceries/Dine Out + Petrol) — tap 🔓 Unfreeze to edit`);
+  return false;
+}
 function guardFoodMonthOpen(ym) {
   if (!isFoodMonthFrozen(ym)) return true;
-  toast(`🔒 Groceries & Dine Out — ${monthLabel(ym)} is frozen` +
+  toast(`🔒 ${monthLabel(ym)} is frozen (budget + actual + ` +
+    `Groceries/Dine Out + Petrol)` +
     (isOwner() ? " — tap 🔓 Unfreeze to edit"
                : " — ask the owner to unfreeze"));
   return false;
 }
-async function setFoodFreeze(ym, action) {
-  if (!isOwner() && !DEMO_MODE) {
-    toast("Only the owner can confirm / unfreeze a Groceries & Dine Out month");
-    return;
-  }
+async function setMonthFreeze(ym, action){
   const now = Date.now();
-  const patch = action === "unfreeze"
-    ? { foodConfirmedAt: null, foodUnfrozenUntil: now + 7*864e5 }
-    : { foodConfirmedAt: now, foodUnfrozenUntil: null };
-  const plan = state.monthPlans[ym];
-  if (plan) {
-    if (patch.foodConfirmedAt) plan.foodConfirmedAt = patch.foodConfirmedAt;
-    else delete plan.foodConfirmedAt;
-    if (patch.foodUnfrozenUntil)
-      plan.foodUnfrozenUntil = patch.foodUnfrozenUntil;
-    else delete plan.foodUnfrozenUntil;
-    plan.edited = true;
-    try { await saveMonthPlan(ym); } catch (e) { console.warn(e); }
+  const plan=state.monthPlans[ym] ||
+    (state.monthPlans[ym]={month:ym,label:planLabel(ym),
+                           kind:"current",lines:[]});
+  if(action==="unfreeze"){
+    delete plan.confirmedAt; delete plan.adjustmentConfirmedAt;
+    delete plan.foodConfirmedAt; delete plan.frozenSlRate;
+    plan.unfrozenUntil=now+7*864e5;
+    plan.foodUnfrozenUntil=plan.unfrozenUntil;
+  } else {
+    plan.confirmedAt=now; plan.foodConfirmedAt=now;
+    if(action==="confirm") plan.adjustmentConfirmedAt=now;
+    plan.frozenSlRate=slRate();
+    delete plan.unfrozenUntil; delete plan.foodUnfrozenUntil;
   }
-  // Mirror on the family doc so editors see the same state.
+  plan.edited=true; await saveMonthPlan(ym);
+  // Mirror the freeze on the family doc so shared editors see
+  // the same frozen Groceries & Dine Out month.
   const pool = state.foodPool && typeof state.foodPool === "object"
     ? state.foodPool : { month: currentMonthKey(), months: {} };
   pool.months = pool.months || {};
   const entry = { ...(pool.months[ym] || {}) };
-  if (patch.foodConfirmedAt) entry.foodConfirmedAt = patch.foodConfirmedAt;
-  else delete entry.foodConfirmedAt;
-  if (patch.foodUnfrozenUntil)
-    entry.foodUnfrozenUntil = patch.foodUnfrozenUntil;
-  else delete entry.foodUnfrozenUntil;
+  if (action === "unfreeze") {
+    delete entry.foodConfirmedAt;
+    entry.foodUnfrozenUntil = plan.foodUnfrozenUntil;
+  } else {
+    entry.foodConfirmedAt = now;
+    delete entry.foodUnfrozenUntil;
+  }
   pool.months[ym] = entry;
   state.foodPool = pool;
   if (DEMO_MODE) demoStore.save();
@@ -2917,14 +2926,25 @@ async function setFoodFreeze(ym, action) {
     try {
       await fb.fsMod.updateDoc(familyDocRef(), { foodPool: pool });
     } catch (e) {
-      console.warn("food freeze mirror", e);
+      console.warn("freeze mirror", e);
       toast("Freeze saved on this phone — will sync when online");
     }
   }
   toast(action === "unfreeze"
-    ? `🔓 Groceries & Dine Out — ${monthLabel(ym)} unfrozen for 7 days`
-    : `✓ Groceries & Dine Out — ${monthLabel(ym)} confirmed & frozen`);
+    ? `🔓 ${planLabel(ym)} unfrozen for 7 days — budget, actual, ` +
+      `Groceries/Dine Out & Petrol open`
+    : `✓ ${planLabel(ym)} confirmed & frozen — budget, actual, ` +
+      `Groceries/Dine Out & Petrol all frozen`);
   render();
+}
+// Groceries & Dine Out confirm/unfreeze is the same all-month
+// freeze (owner only; editors ask the owner).
+async function setFoodFreeze(ym, action) {
+  if (!isOwner() && !DEMO_MODE) {
+    toast("Only the owner can confirm / unfreeze a month");
+    return;
+  }
+  await setMonthFreeze(ym, action);
 }
 function foodFreezeBarHtml(ym) {
   const fi = foodFreezeInfo(ym);
@@ -2932,16 +2952,9 @@ function foodFreezeBarHtml(ym) {
     ? ` <button type="button" class="btn btn-small ${cls}"
         data-food-freeze="${action}">${label}</button>` : "";
   if (fi.frozen)
-    return `<div class="card freeze-bar">🔒 <strong>Groceries &amp; Dine Out — ${
-      esc(monthLabel(ym))} frozen</strong> ${
-      fi.confirmed ? "(confirmed)" : "(auto after 7 days)"}${
-      ownerBtn("unfreeze", "🔓 Unfreeze")}${
-      isOwner() ? "" : " · ask the owner to unfreeze"}</div>`;
+    return `<div class="card freeze-bar">🔒 <strong>${esc(monthLabel(ym))} frozen</strong> budget + actual + Groceries/Dine Out + Petrol ${fi.confirmed ? "(confirmed)" : "(auto after 7 days)"}${ownerBtn("unfreeze", "🔓 Unfreeze")}${isOwner() ? "" : " · ask the owner to unfreeze"}</div>`;
   if (ym > currentMonthKey()) return "";
-  return `<div class="card freeze-bar">🟢 <strong>Groceries &amp; Dine Out — ${
-    esc(monthLabel(ym))} open</strong>${
-    fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}${
-    ownerBtn("confirm", "✓ Confirm &amp; Freeze month", "btn-primary")}</div>`;
+  return `<div class="card freeze-bar">🟢 <strong>${esc(monthLabel(ym))} open</strong>${fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}${ownerBtn("confirm", "✓ Confirm &amp; Freeze month", "btn-primary")}</div>`;
 }
 // ---------- Short month picker (v25) ----------
 // Separate Year pills + Jan–Dec grid (no long dropdown list).
@@ -3349,7 +3362,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
     if (!line || line.slManual || !comp[r]) continue;
     const lkr = Number(line.slLkr) > 0 ? Number(line.slLkr)
       : (Math.abs((Number(line.budget)||0) - baseLkr/80) < 0.02 ? baseLkr : 0);
-    if (lkr > 0) comp[r].budget = lkrToSar(lkr);
+    if (lkr > 0) comp[r].budget = lkrToSar(lkr, monthSlRate(ym));
   }
   const food = foodBreakdown(ym);
   const manualFood = manualFoodTotal(ym, entries);
@@ -3416,7 +3429,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
       // (Misc) so Variance still tallies.
       const toSl = e.toAccount === "sl-bank";
       const fromSl = e.fromAccount === "sl-bank";
-      const manual = Number(state.slBaseRate) || 80;
+      const manual = monthSlRate(ym);
       const chargesSar = Number(e.chargesSar ??
         (fromSl ? (Number(e.charges) || 0) / manual
                 : Number(e.charges) || 0)) || 0;
@@ -3732,6 +3745,7 @@ function moneySummary(ym) {
 function monthSpent() { return moneySummary(currentMonthKey()).overallSpent; }
 
 async function saveBudget(value) {
+  if (!applyingUndo && !guardMonthOpen(currentMonthKey())) return;
   if (undoTxnDepth === 0 && !applyingUndo)
     return withMoneyUndo("Overall budget edit",
       { familyBudget: true }, () => saveBudget(value));
@@ -3810,7 +3824,7 @@ function maybeFoodBaselineAndMirror() {
       !state.moneyLoaded) return;
   for (const [ym, plan] of Object.entries(state.monthPlans)) {
     if (!plan?.importedAt || plan.foodBaseline ||
-        !isCurrentOrFutureMonth(ym) ||
+        !isCurrentOrFutureMonth(ym) || isMonthFrozen(ym) ||
         foodBaselineAttempted.has(ym)) continue;
     foodBaselineAttempted.add(ym);
     const food = foodBreakdown(ym);
@@ -3839,8 +3853,9 @@ function syncFoodPoolMirror() {
     const oldMir = foodPoolMirrorEntry(ym) || {};
     const planF = state.monthPlans[ym] || {};
     const freezeFields = {};
-    const fcAt = planF.foodConfirmedAt || oldMir.foodConfirmedAt;
-    const fuUntil = Math.max(Number(planF.foodUnfrozenUntil) || 0,
+    const fcAt = Math.max(Number(planF.confirmedAt)||0, Number(planF.foodConfirmedAt)||0, Number(oldMir.foodConfirmedAt)||0);
+    const fuUntil = Math.max(Number(planF.unfrozenUntil) || 0,
+      Number(planF.foodUnfrozenUntil) || 0,
       Number(oldMir.foodUnfrozenUntil) || 0);
     if (fcAt) freezeFields.foodConfirmedAt = fcAt;
     if (fuUntil) freezeFields.foodUnfrozenUntil = fuUntil;
@@ -3926,6 +3941,40 @@ async function editFoodPoolBudget() {
     toast("Could not save budget — only the owner can set budgets.");
   }
 }
+// Graph like Petrol (v43): last 6 months, budget vs actual.
+// Combined budget is the ONE shared pool; Groceries and Dine
+// Out actuals are shown separately plus combined vs budget.
+// Tap a month to view it.
+function foodHistoryChartHtml() {
+  const cur = currentMonthKey(), sel = selectedFoodMonth();
+  const rows = [];
+  for (let i = 5; i >= 0; i--) {
+    const ym = shiftMonth(cur, -i);
+    const st = foodPoolStatus(ym);
+    const f = foodBreakdown(ym);
+    rows.push({ ym, budget: st.budget || 0, spent: st.spent || 0,
+                groceries: f.groceries, dineout: f.dineout });
+  }
+  const max = Math.max(1, ...rows.flatMap((r) =>
+    [r.budget, r.spent, r.groceries, r.dineout]));
+  const bar = (cls, v) => `<span class="petrol-bar ${cls}" style="width:${Math.round(v / max * 100)}%"></span>`;
+  const line = (label, cls, v, extra = "") => `<span class="food-chart-line"><span class="food-chart-label">${label}</span><span class="food-chart-track">${bar(cls, v)}</span><span class="food-chart-val">${money(v)}${extra}</span></span>`;
+  return `<div class="card">
+    <div class="section-label" style="margin:0">📊 Groceries &amp; Dine Out History — Last 6 Months</div>
+    ${rows.map((r) => `<button type="button"
+      class="petrol-chart-row food-chart-row ${r.ym === sel ? "selected" : ""}"
+      data-food-month-set="${r.ym}">
+      <span class="petrol-chart-name">${esc(monthLabel(r.ym).replace(/ (\d{4})$/, " ’$1").replace(/(\w{3})\w*/, "$1"))}</span>
+      <span class="petrol-chart-bars">
+        ${line("🛒", "groceries", r.groceries)}
+        ${line("🍽️", "dineout", r.dineout)}
+        <span class="food-chart-line"><span class="food-chart-label">Σ</span><span class="food-chart-track">${bar("budget", r.budget)}${bar("actual" + (r.spent > r.budget && r.budget ? " over" : ""), r.spent)}</span><span class="food-chart-val">${money(r.spent)}${r.budget ? " / " + money(r.budget) : ""}</span></span>
+      </span>
+    </button>`).join("")}
+    <p class="hint" style="margin:6px 0 0">🛒 Groceries actual · 🍽️ Dine Out actual · Σ combined: light bar = budget, dark bar = actual. Tap a month to view it.</p>
+  </div>`;
+}
+
 function foodPoolCardHtml() {
   const ym = selectedFoodMonth();
   const st = foodPoolStatus(ym);
@@ -4027,9 +4076,9 @@ function bindBudget() {
     const ym = selectedFoodMonth();
     const action = b.dataset.foodFreeze;
     const msg = action === "unfreeze"
-      ? `Unfreeze Groceries & Dine Out — ${monthLabel(ym)} for 7 days?`
-      : `Confirm Groceries & Dine Out — ${monthLabel(ym)}? Groceries + Dine Out ` +
-        "for this month will freeze.";
+      ? `Unfreeze ${monthLabel(ym)} for 7 days? Budget, actual, Groceries/Dine Out & Petrol will open.`
+      : `Confirm ${monthLabel(ym)}? EVERYTHING ` +
+        "will freeze: budget + actual + Groceries/Dine Out + Petrol.";
     if (await confirmDialog(msg,
         action === "unfreeze" ? "Unfreeze" : "Confirm & Freeze"))
       await setFoodFreeze(ym, action);
@@ -4095,7 +4144,8 @@ function render(opts) {
   const slotHtml = (state.section === "money" ||
       state.section === "petrol") ? "" :
     foodInnerSwitchHtml() + foodMonthSelectorHtml() +
-    foodPoolCardHtml() + foodFreezeBarHtml(selectedFoodMonth());
+    foodPoolCardHtml() + foodFreezeBarHtml(selectedFoodMonth()) +
+    foodHistoryChartHtml();
 
   // Compose the WHOLE view first, set innerHTML ONCE, then bind.
   // The old order bound handlers and THEN prepended the live
@@ -5779,7 +5829,7 @@ function petrolMonthSelectorHtml() {
 function petrolFreezeBarHtml(ym) {
   const fi = monthFreezeInfo(ym);
   if (fi.frozen)
-    return `<div class="card freeze-bar">🔒 <strong>Petrol — ${
+    return `<div class="card freeze-bar">🔒 <strong>${
       esc(monthLabel(ym))} frozen</strong> ${
       fi.confirmed ? "(confirmed)" : "(auto after 7 days)"}
       <button type="button" class="btn btn-small"
@@ -5956,8 +6006,8 @@ function bindPetrol() {
     const ym = selectedPetrolMonth();
     const action = b.dataset.petrolFreeze;
     const msg = action === "unfreeze"
-      ? `Unfreeze Petrol — ${monthLabel(ym)} for 7 days?`
-      : `Confirm Petrol — ${monthLabel(ym)}? The month will freeze.`;
+      ? `Unfreeze ${monthLabel(ym)} for 7 days? Budget, actual, Groceries/Dine Out & Petrol will open.`
+      : `Confirm ${monthLabel(ym)}? EVERYTHING will freeze: budget + actual + Groceries/Dine Out + Petrol.`;
     if (await confirmDialog(msg,
         action === "unfreeze" ? "Unfreeze" : "Confirm & Freeze"))
       await setMonthFreeze(ym, action);
@@ -6077,6 +6127,7 @@ async function saveMonthPlan(ym) {
 }
 async function deleteMonthPlan(ym) {
   if (!isPlanMonthKey(ym)) throw new Error("Bad plan month: " + ym);
+  if (!applyingUndo && !guardMonthOpen(ym)) return;
   if (undoTxnDepth === 0 && !applyingUndo)
     return withMoneyUndo("Delete forecast month " + planLabel(ym),
       { plans: [ym] }, () => deleteMonthPlan(ym));
@@ -6198,9 +6249,13 @@ async function importBudgetData(data) {
       " months)", { plans: data.months.map((m) => m.month)
         .filter(isPlanMonthKey), accounts: true, templates: true },
       () => withSaveIndicator(() => importBudgetData(data)));
-  let count = 0;
+  let count = 0, skippedFrozen = 0;
   for (const m of data.months) {
     if (!isPlanMonthKey(m.month) || !Array.isArray(m.lines)) continue;
+    // A frozen month is never overwritten by an import.
+    if (state.monthPlans[m.month] && isMonthFrozen(m.month)) {
+      skippedFrozen++; continue;
+    }
     const plan = { ...m, overallBudget:
       Number(m.overallBudget ?? m.sheetBudgetExpenses) || 0,
       importedAt: Date.now() };
@@ -6289,6 +6344,8 @@ async function importBudgetData(data) {
     }
   }
   if (DEMO_MODE) demoStore.save();
+  if (skippedFrozen) toast(`🔒 ${skippedFrozen} frozen month(s) ` +
+    "kept as-is — unfreeze to re-import them");
   syncFoodPoolMirror();
   render();
   return count;
@@ -6449,6 +6506,7 @@ async function commitNewItemDraft() {
     toast("Choose a category for the new item"); return false;
   }
   const ym = d.ym;
+  if (!guardMonthOpen(ym)) return false;
   const plan0 = state.monthPlans[ym];
   const dup = (plan0?.lines || []).some((l) =>
     l.group === g.key &&
@@ -6459,7 +6517,8 @@ async function commitNewItemDraft() {
           " this month — edit that row instead.");
     return false;
   }
-  const future = d.future ? futurePlanMonths(ym) : [];
+  const future = (d.future ? futurePlanMonths(ym) : [])
+    .filter((fym) => !isMonthFrozen(fym));
   const scopeMonths = [ym, ...future];
   const isNew = !d.customId || !findCustomLine(ym, d.customId);
   await withMoneyUndo(
@@ -6512,6 +6571,7 @@ async function commitNewItemDraft() {
   return true;
 }
 async function updateCustomLine(ym, key, field, value) {
+  if (!guardMonthOpen(ym)) return;
   const line = findCustomLine(ym, key);
   if (!line) return;
   await withMoneyUndo(
@@ -6530,6 +6590,7 @@ async function updateCustomLine(ym, key, field, value) {
     });
 }
 async function deleteCustomLine(ym, key) {
+  if (!guardMonthOpen(ym)) return;
   const line = findCustomLine(ym, key);
   if (!line) return;
   if (!await confirmDialog(
@@ -6568,6 +6629,7 @@ function moneyItemCatalogue() {
   return [...map.values()];
 }
 function openNewItemDraft(ym, groupKey) {
+  if (!guardMonthOpen(ym)) return;
   const g = moneyGroupByKey(groupKey) ||
     moneyGroupByKey("daily-living");
   state.newItemDraft = { ym, group: g.key, name: "", budget: "",
@@ -7558,7 +7620,8 @@ async function maybeSplitwiseRollover() {
     let m = marker;
     for (let guard = 0; guard < 24 && m < cur; guard++) {
       const plan = state.monthPlans[m];
-      const line = plan?.lines?.find((l) => l.row === 31);
+      const line = isMonthFrozen(m) ? null
+        : plan?.lines?.find((l) => l.row === 31);
       if (line && (Number(line.budget) || Number(line.actual))) {
         ensurePlanDeltas(plan);
         line.budget = 0;
@@ -8088,6 +8151,7 @@ function applyTemplateToPlan(plan, which, ym) {
 async function applyTemplate(ym, which) {
   const plan = state.monthPlans[ym];
   if (!plan || !isFutureMonth(ym)) return;
+  if (!guardMonthOpen(ym)) return;
   if (undoTxnDepth === 0 && !applyingUndo)
     return withMoneyUndo(
       `Apply ${which.toUpperCase()} template to ${planLabel(ym)}`,
@@ -8100,8 +8164,10 @@ async function applyTemplate(ym, which) {
 }
 // Apply writes forecast PLANS only — it must never write templates.
 async function applyTemplatesToForecast(chosen = null) {
-  const future = availableMoneyMonths().filter(isFutureMonth)
+  const allFuture = availableMoneyMonths().filter(isFutureMonth)
     .filter((ym) => state.monthPlans[ym]);
+  const future = allFuture.filter((ym) => !isMonthFrozen(ym));
+  const skippedFrozen = allFuture.length - future.length;
   if (undoTxnDepth === 0 && !applyingUndo && future.length)
     return withMoneyUndo(
       chosen ? "Apply " + chosen.toUpperCase() +
@@ -8122,8 +8188,12 @@ async function applyTemplatesToForecast(chosen = null) {
   if (DEMO_MODE) demoStore.save();
   toast(months
     ? `Forecast updated: ${months} month(s), ${items} item(s) ✓ ` +
-      `Past & current untouched. ↩ Undo / Ctrl+Z recalls it.`
-    : "No forecast months yet — add one first.");
+      `Past & current untouched.` +
+      (skippedFrozen ? ` 🔒 ${skippedFrozen} frozen month(s) skipped.` : "") +
+      ` ↩ Undo / Ctrl+Z recalls it.`
+    : skippedFrozen
+      ? "🔒 All forecast months are frozen — unfreeze to apply."
+      : "No forecast months yet — add one first.");
   render();
 }
 // Excel side-table order (Budget BW66:BW96), exact sheet labels.
@@ -8692,7 +8762,7 @@ function moneyView() {
     </div>
     ${(() => { const fi=monthFreezeInfo(ym); const adj=s.adjustment||{};
       return `<div class="card freeze-bar">${fi.frozen
-        ? `🔒 <strong>${esc(planLabel(ym))} frozen</strong> ${fi.confirmed?"(confirmed)":"(auto after 7 days)"} <button type="button" class="btn btn-small" data-month-freeze="unfreeze">🔓 Unfreeze</button>`
+        ? `🔒 <strong>${esc(planLabel(ym))} frozen</strong> budget + actual + Groceries/Dine Out + Petrol ${fi.confirmed?"(confirmed)":"(auto after 7 days)"} <button type="button" class="btn btn-small" data-month-freeze="unfreeze">🔓 Unfreeze</button>`
         : ym<=currentMonthKey() ? `🟢 <strong>${esc(planLabel(ym))} open</strong> · Budget Adjustment ${mnySigned(adj.carry||0)} <em>${adj.pending?"⏳ pending":"✓ confirmed"}</em> <button type="button" class="btn btn-small btn-primary" data-month-freeze="confirm">✓ Confirm &amp; Freeze month</button>`
         : `🔮 Forecast month — editable, delete amount/month above`}</div>`; })()}
     ${livingToggle}
@@ -9018,7 +9088,7 @@ function bindMoney() {
   });
   $$("[data-month-freeze]").forEach((b)=>b.onclick=async()=>{
     const action=b.dataset.monthFreeze;
-    const msg=action==="unfreeze"?`Unfreeze ${planLabel(ymNow)} for 7 days?`:`Confirm ${planLabel(ymNow)}? Budget Adjustment will be confirmed and the month will freeze.`;
+    const msg=action==="unfreeze"?`Unfreeze ${planLabel(ymNow)} for 7 days? Budget, actual, Groceries/Dine Out & Petrol will open.`:`Confirm ${planLabel(ymNow)}? Budget Adjustment will be confirmed and EVERYTHING will freeze: budget + actual + Groceries/Dine Out + Petrol.`;
     if(await confirmDialog(msg, action==="unfreeze"?"Unfreeze":"Confirm & Freeze")) await setMonthFreeze(ymNow,action);
   });
   $$("[data-charge-preset]").forEach((b)=>b.onclick=()=>{
@@ -9026,6 +9096,7 @@ function bindMoney() {
   });
   $$("[data-delete-forecast-amount]").forEach((b)=>b.onclick=async()=>{
     const [ym,row,customKey,name]=b.dataset.deleteForecastAmount.split("|");
+    if(!guardMonthOpen(ym))return;
     if(!await confirmDialog(`Delete forecast amount for ${name} in ${planLabel(ym)}? Budget and actual become 0.`,"Delete"))return;
     await withMoneyUndo("Delete forecast amount "+name,{plans:[ym]},async()=>{
       const plan=state.monthPlans[ym]; if(!plan)return;
@@ -9203,6 +9274,7 @@ function bindMoney() {
   };
   $$("[data-del-plan-line]").forEach((b) => b.onclick = async () => {
     const [ym, group, sub] = b.dataset.delPlanLine.split("|");
+    if (!guardMonthOpen(ym)) return;
     const plan = state.monthPlans[ym];
     if (plan && await confirmDialog(
         `Remove “${sub}” from ${planLabel(ym)}? ` +
@@ -9481,6 +9553,11 @@ function bindMoney() {
         return patch;
       }, async (patch) => {
         if (!patch) { toast("Check transfer accounts / rate"); return; }
+        const curE = state.money.find(
+          (x) => x.id === formEl.dataset.moneyDetails);
+        if ((curE && !guardMonthOpen(monthKeyOf(curE.date))) ||
+            !guardMonthOpen(monthKeyOf(patch.date)))
+          throw new Error("Month frozen");
         const before = captureUndoPatch(
           { docs: { money: [formEl.dataset.moneyDetails] } });
         await updateDocById("money", formEl.dataset.moneyDetails, patch);
@@ -9493,6 +9570,7 @@ function bindMoney() {
   });
   $$("[data-del-money]").forEach((b) => b.onclick = async () => {
     const e = state.money.find((x) => x.id === b.dataset.delMoney);
+    if (e && !guardMonthOpen(monthKeyOf(e.date))) return;
     if (e && await confirmDialog(
       `Delete ${MONEY_TYPES[e.type] || ""} entry “${e.sub}” (${money(e.amount)})? ` +
       "You can undo with ↩ Undo / Ctrl+Z.",

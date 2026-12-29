@@ -861,3 +861,7 @@ Money remains owner-only.
 ## v42
 - Renamed the Food top tab/headings to **Groceries & Dine Out** everywhere user-visible (top tab, Groceries & Dine Out Budget card/dialog, freeze bar, toasts, login subtitle "Groceries & Dine Out • Petrol • Money"). Internal keys unchanged (`food`, `foodPool`, `foodInner`, freeze fields), and the Excel Money row keeps its sheet name "Food/Living Expense".
 - Share panel now states only the Groceries & Dine Out tab is shareable; Petrol and Money are owner-only (already enforced in UI + Firestore rules).
+
+## v43
+- ONE freeze for the whole month: Confirm & Freeze in Money, Groceries & Dine Out, or Petrol freezes EVERYTHING for that month — Money budget + actual + entries + Budget Adjustment, template apply / forecast budget edits / delete forecast, Petrol records, and Groceries & Dine Out with their shared budget pool. Past months auto-freeze (budget too) 7 days after month end; 🔓 Unfreeze opens everything for 7 days. Undo/redo, budget import, Splitwise rollover and baseline capture never change a frozen month. The SAR/LKR rate is stamped on the plan at freeze (`frozenSlRate`) so a later rate edit never moves a frozen month's linked SL budget; open forecast months keep following the live rate.
+- Groceries & Dine Out history graph like Petrol: last 6 months with 🛒 Groceries actual, 🍽️ Dine Out actual, and Σ combined actual vs the shared budget (light = budget, dark = actual, red = over); tap a month to view it.

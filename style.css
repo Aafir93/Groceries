@@ -1378,3 +1378,12 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 
 /* v42: long Groceries & Dine Out top-tab label */
 .section-switcher button{font-size:.92rem;line-height:1.15;padding:11px 6px}
+
+/* v43: Groceries & Dine Out history graph (like Petrol) */
+.food-chart-row{grid-template-columns:52px 1fr}
+.food-chart-line{display:grid;grid-template-columns:24px 1fr auto;gap:6px;align-items:center}
+.food-chart-label{font-size:.8rem;text-align:center}
+.food-chart-track{display:flex;flex-direction:column;gap:2px;min-width:0}
+.food-chart-val{font-size:.78rem;font-weight:700;white-space:nowrap}
+.petrol-bar.groceries{background:#2e9e62}
+.petrol-bar.dineout{background:#e08a1e}
