@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v57";
+const APP_VERSION = "v58";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -9965,6 +9965,12 @@ function moneyView() {
         <button type="button" class="btn btn-small btn-ghost money-icon-btn"
           data-money-redo ${redoStack.length ? "" : "disabled"}
           title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↪</button>
+        ${(() => { const fi=monthFreezeInfo(ym);
+          return fi.frozen
+            ? `<button type="button" class="btn btn-small freeze-month-btn" data-month-freeze="unfreeze" title="Unfreeze ${esc(planLabel(ym))}">🔓 Unfreeze</button>`
+            : ym<=currentMonthKey()
+              ? `<button type="button" class="btn btn-small btn-primary freeze-month-btn" data-month-freeze="confirm" title="Confirm &amp; freeze ${esc(planLabel(ym))}">✓ Confirm &amp; Freeze</button>`
+              : ""; })()}
       </div>
       ${endBalanceHeroHtml(ym, s)}
       <div class="money-freeze" aria-label="Money search and categories">
@@ -9997,8 +10003,8 @@ function moneyView() {
     </div>
     ${(() => { const fi=monthFreezeInfo(ym); const adj=s.adjustment||{};
       return `<div class="card freeze-bar money-freeze-bar">${fi.frozen
-        ? `🔒 <strong>${esc(planLabel(ym))} frozen</strong> budget + actual + Groceries/Dine Out + Petrol ${fi.confirmed?"(confirmed)":"(auto after 7 days)"} <button type="button" class="btn btn-small freeze-corner-btn" data-month-freeze="unfreeze">🔓 Unfreeze</button>`
-        : ym<=currentMonthKey() ? `🟢 <strong>${esc(planLabel(ym))} open</strong> · Budget Adjustment ${mnySigned(adj.carry||0)} <em>${adj.pending?"⏳ pending":"✓ confirmed"}</em> <button type="button" class="btn btn-small btn-primary freeze-corner-btn" data-month-freeze="confirm">✓ Confirm &amp; Freeze month</button>`
+        ? `🔒 <strong>${esc(planLabel(ym))} frozen</strong> budget + actual + Groceries/Dine Out + Petrol ${fi.confirmed?"(confirmed)":"(auto after 7 days)"}`
+        : ym<=currentMonthKey() ? `🟢 <strong>${esc(planLabel(ym))} open</strong> · Budget Adjustment ${mnySigned(adj.carry||0)} <em>${adj.pending?"⏳ pending":"✓ confirmed"}</em>`
         : `🔮 Forecast month — editable, delete amount/month above`}</div>`; })()}
     ${livingToggle}
     ${moneySummaryCardHtml(ym, s)}

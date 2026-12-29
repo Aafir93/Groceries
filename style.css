@@ -1613,3 +1613,6 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 /* v57: delete button on each Shop grocery item */
 .shop-delete { flex: 0 0 auto; width: 40px; height: 40px; border: 1px solid var(--border, #e5e7eb); border-radius: 12px; background: var(--surface, #fff); font-size: 1.05rem; cursor: pointer; }
 .shop-delete:active { transform: scale(.94); }
+
+/* v58: Confirm & Freeze near month selector, right-side space */
+.money-month-nav .freeze-month-btn{margin-left:auto;flex:0 0 auto;white-space:nowrap;padding:6px 10px;font-size:.8rem;min-height:34px}

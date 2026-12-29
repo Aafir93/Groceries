@@ -926,3 +926,6 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 ## v57
 - 🗑️ Delete button on each grocery item in Shop, with confirm and ↩ Undo; deletion syncs live to shared editors.
+
+## v58
+- Confirm & Freeze / Unfreeze button moved beside the Money month selector in the frozen header, using the right-side space; freeze bar below keeps status text only.
