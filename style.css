@@ -1676,3 +1676,18 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .expense-fc-chip{touch-action:pan-x}
 .expense-fc-strip.dragging{cursor:grabbing}
 .expense-fc-strip.dragging .expense-fc-chip{cursor:grabbing}
+
+/* v70: Loan cash-flow — Person/Month · Budget · Actual · End Bal
+   in End Balance window and Loan tab (same layout). */
+.loan-cf-row{display:grid;grid-template-columns:minmax(0,1.35fr) .9fr .9fr .85fr 40px;gap:6px;align-items:center;padding:5px 0;border-top:1px solid var(--sage-200);font-size:.88rem;font-variant-numeric:tabular-nums}
+.loan-cf-row .expense-cell{text-align:right}
+.loan-cf-head{font-size:.72rem;font-weight:900;color:var(--muted);border-top:0}
+.loan-cf-head span:not(:first-child){text-align:right}
+.loan-cf-total{font-weight:900}
+.loan-cf-total span:not(:first-child){text-align:right}
+.loan-sched-head,.loan-sched-row{grid-template-columns:1.05fr .95fr .95fr .85fr 40px}
+@media(max-width:520px){
+ .loan-cf-row{grid-template-columns:minmax(0,1.15fr) .85fr .85fr .8fr 36px;font-size:.8rem;gap:4px}
+ .loan-cf-row .loan-delete-btn{width:36px;height:36px}
+ .loan-sched-head,.loan-sched-row{grid-template-columns:.9fr .85fr .85fr .8fr 36px;font-size:.76rem;gap:4px}
+}

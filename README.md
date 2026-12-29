@@ -947,6 +947,22 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Bank Transfer is now TWO line items in Money → Expenses: **Bank Transfer (Manual)** — manual expense entries typed in Money only (＋ form: amount/date/note, own tap-to-edit budget, records edit/delete; bank accounts and Bank ledger do not move) — and **Bank Transfer (Linked)** — derived from the Bank transfer section (sheet row 141 net + linked charges; tap opens Bank, ＋ opens the Bank Record Transfer form). Separate Budget/Actual for each; Manual + Linked = row 141 exactly, so Total Expenses / End Balance / Variance tally never double-count. Existing entries typed manually in Money (pending/manual-row and Internal Bank Charge entries) classify as Manual; account-linked Bank transfers classify as Linked. Both lines also appear in the Total Expenses window, Bank Transfer Budget card, Money search and Add Entry search.
 - Internal Bank Charge preset amount chips (0.57 / 1.15) removed everywhere — charge amount is entered manually.
 
+## v70
+- Loan cash-flow redesign: Splitwise follows its rule only —
+  current month Actual + Budget and next month Budget settle.
+  Imported sheet drift in later months (Jul/Aug 2027 row 31) is
+  zeroed in calculation, so it no longer shows in Loan schedule,
+  forecast borrow/repay totals, or those months' End Balances.
+- End Balance window: loan persons below End Balance as cash
+  flow — Person · Month, Budget, Actual, month End Balance,
+  delete; Loan total row; instant person + amount add, instant
+  Budget/Actual edit, records tap-edit/delete, Undo/Ctrl+Z.
+- Loan tab same cash flow: summary shows selected month End
+  Balance + Loan Budget/Actual; each person schedule is Month ·
+  Budget · Actual · End Balance · delete; instant person +
+  amount add (same form as End window) plus full form for
+  rate-change/LKR detail.
+
 ## v69
 - End Balance window: month chips now drag-scroll with the mouse
   (and swipe on touch) — the chip strip joined the generic
