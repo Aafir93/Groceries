@@ -1142,6 +1142,9 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Settings (⚙️): Theme Dark / White / System, saved on the device.
 - Change password: previous password + new password twice, with Firebase re-authentication.
 
+## v92
+- Phone still showing Bank "Set balance" fix: force service-worker update detection (versioned SW script, updateViaCache none, checks on boot/focus/visible/online/every 5 min), clear stale app caches, activate any waiting worker and auto-reload once per version. The known owner account (swatchat4) is direct evidence for the owner workspace (our-family) — stale failure marker/personal-workspace traps are cleared and balances load from the live money snapshot (snapshot anchors are never deduped away; Retry restarts the money listener, and for the known owner goes direct to our-family). Firestore rules still require real ownership, so identity alone grants no data.
+
 ## v91
 - Bank "Couldn't load balances" on phone fix: root cause was workspace/permission/auth timing — server-only reads (getDocFromServer) for the owner workspace, users doc and __accounts__ timed out or were denied while auth/workspace were still settling, stranding the owner in the empty personal workspace. Now: auth is ready (session + ID token) before any probe/subscription; the known owner goes directly to their owner workspace fid (remembered per user / our-family bank backup evidence), confirmed by the normal family + money snapshots; balances load from the normal money snapshot + normal getDoc + phone backup, never server-only, and the live snapshot stays on after an error card so balances appear without tapping Retry. A same-workspace snapshot restart no longer wipes painted balances. If loading still fails, Bank shows a small owner-only error code (e.g. permission-denied, snapshot-timeout).
 

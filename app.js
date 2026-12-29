@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v91";
+const APP_VERSION = "v92";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -881,8 +881,43 @@ function rememberOwnerWorkspace(user, fid, role) {
   try { localStorage.setItem(ownerWorkspaceKey(user.uid), fid); }
   catch (e) {}
 }
+// v92: the known owner account is direct evidence for the
+// owner workspace (our-family). The phone kept landing in the
+// empty personal workspace (Bank "Set balance") because every
+// stored-evidence path could be missing/stale on that device:
+// no remembered fid, no our-family accounts backup, and a
+// session "direct owner failed" marker from one slow load.
+// Identity alone never grants data — Firestore rules still
+// require real ownership/membership, and the family + money
+// snapshots confirm the role and balances before anything is
+// trusted or written.
+function isKnownOwnerIdentity(user) {
+  if (!user) return false;
+  const email = String(user.email || "").trim().toLowerCase();
+  const username = String(user.username ||
+    email.split("@")[0] || "").trim().toLowerCase();
+  return username === "swatchat4" &&
+    (email === "swatchat4@gmail.com" ||
+     email === "swatchat4@family.local" || !email);
+}
 function knownOwnerWorkspace(user) {
   if (!user) return null;
+  if (isKnownOwnerIdentity(user) &&
+      DEFAULT_FAMILY_ID !== user.uid) {
+    // Clear stale failure marker / personal pointer traps and
+    // remember the owner fid for the next cold start.
+    try {
+      sessionStorage.removeItem(
+        "fgDirectOwnerFailed:" + user.uid);
+      if (sessionStorage.getItem(
+          "fgExplicitWorkspace:" + user.uid) === user.uid)
+        sessionStorage.removeItem(
+          "fgExplicitWorkspace:" + user.uid);
+      localStorage.setItem(
+        ownerWorkspaceKey(user.uid), DEFAULT_FAMILY_ID);
+    } catch (e) {}
+    return DEFAULT_FAMILY_ID;
+  }
   let failed = null;
   try {
     failed = sessionStorage.getItem(
@@ -1275,8 +1310,17 @@ function ensureMoneySubscription() {
     // while accounts are still unconfirmed: a first cache snapshot
     // can carry plans without __accounts__, and the follow-up that
     // carries accounts must always be applied.
+    // v92: never dedupe away a snapshot that carries account
+    // anchors while memory has none (accountsLoaded settled as
+    // "missing" from an earlier empty snapshot, or in-memory
+    // accounts reset while the signature lived on) — balances
+    // come from this snapshot.
+    const snapHasAnchors = docs.some((d) =>
+      d.id === "__accounts__" && hasAccountAnchors(d.accounts));
     if (!snapChanged("money:" + fid, docs) &&
-        state.moneyLoaded && state.accountsLoaded) return;
+        state.moneyLoaded && state.accountsLoaded &&
+        (hasAccountAnchors(state.accounts) || !snapHasAnchors))
+      return;
     const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID);
     if (marker && marker.budgets && typeof marker.budgets === "object")
       state.budgets = marker.budgets;
@@ -13902,7 +13946,30 @@ async function boot() {
       if (state.user && !DEMO_MODE)
         await ensureAuthReady(state.user);
       const fid0 = state.familyId;
+      // v92: known owner in the wrong (empty personal)
+      // workspace: go DIRECT to our-family; family + money
+      // snapshots confirm. No probe that can time out and
+      // leave "Set balance" on screen.
+      if (state.user && !DEMO_MODE &&
+          isKnownOwnerIdentity(state.user) &&
+          state.familyId !== DEFAULT_FAMILY_ID) {
+        stopSubscriptions();
+        resetWorkspaceData();
+        await resolveFamily(state.user);
+        subscribeAll(); render();
+        return;
+      }
       if (fid0) void loadAccounts(fid0, 1);
+      // Restart the money listener so a fresh snapshot (cache,
+      // then server) re-delivers __accounts__ anchors instead
+      // of the settled "missing" state sticking.
+      if (fid0 && isOwner()) {
+        if (moneyUnsub) {
+          try { moneyUnsub(); } catch (e) {}
+          moneyUnsub = null; moneyFamilyId = null;
+        }
+        ensureMoneySubscription();
+      }
       if (state.user && !DEMO_MODE) {
         const probe = await probeFamily(DEFAULT_FAMILY_ID,
           state.user, WORKSPACE_PROBE_TIMEOUT_MS);
@@ -13973,30 +14040,97 @@ async function boot() {
     render();
   }));
 
-  if ("serviceWorker" in navigator) {
-    // New SW took control (skipWaiting + clients.claim): reload
-    // once so the page runs the new code, not a stale mix.
-    let swReloaded = false;
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if (swReloaded || !navigator.serviceWorker.controller) return;
-      if (sessionStorage.getItem("fgSwReloaded") === APP_VERSION) return;
-      swReloaded = true;
+  // v92: force update detection. A stale SW/workspace left
+  // the phone on old code showing Bank "Set balance" while
+  // server balances were fine. Clear stale app caches,
+  // activate any waiting worker, auto-reload ONCE per version.
+  const SW_CACHE = "family-groceries-" + APP_VERSION;
+  let swReloading = false;
+  const clearStaleAppCaches = async () => {
+    if (!("caches" in window) || !navigator.onLine) return;
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys
+        .filter((k) => k.startsWith("family-groceries-") &&
+          k !== SW_CACHE)
+        .map((k) => caches.delete(k)));
+    } catch (e) {}
+  };
+  const reloadOnceForUpdate = () => {
+    if (swReloading) return;
+    try {
+      if (sessionStorage.getItem("fgSwReloaded") ===
+          APP_VERSION) return;
       sessionStorage.setItem("fgSwReloaded", APP_VERSION);
-      location.reload();
-    });
+    } catch (e) {}
+    swReloading = true;
+    toast(isOwner()
+      ? "✨ App updated to " + APP_VERSION + " — reloading…"
+      : "✨ App updated — reloading…");
+    setTimeout(() => location.reload(), 350);
+  };
+  const activateWorker = (worker) => {
+    if (!worker) return;
+    try { worker.postMessage({ type: "SKIP_WAITING" }); }
+    catch (e) {}
+  };
+  if ("serviceWorker" in navigator) {
+    // New SW took control (skipWaiting + clients.claim):
+    // reload once so no stale code keeps running.
+    navigator.serviceWorker.addEventListener(
+      "controllerchange", () => {
+        void clearStaleAppCaches();
+        reloadOnceForUpdate();
+      });
   }
   if ("serviceWorker" in navigator &&
       (location.protocol === "https:" || location.hostname === "localhost")) {
-    navigator.serviceWorker.register("sw.js").then((reg) => {
-      reg.update().catch(() => {}); // never sit on stale code
+    // Versioned SW script + updateViaCache:"none": the SW
+    // script itself is never served from HTTP cache.
+    navigator.serviceWorker.register(
+      "sw.js?v=" + APP_VERSION.slice(1),
+      { updateViaCache: "none" }).then((reg) => {
+      void clearStaleAppCaches();
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        activateWorker(reg.waiting);
+        void clearStaleAppCaches().then(reloadOnceForUpdate);
+      }
       reg.addEventListener("updatefound", () => {
         const nw = reg.installing;
-        if (nw) nw.addEventListener("statechange", () => {
-          if (nw.state === "installed" &&
-              navigator.serviceWorker.controller)
-            toast(isOwner() ? "✨ App updated to " + APP_VERSION + " — reloading…" : "✨ App updated — reloading…");
+        if (!nw) return;
+        nw.addEventListener("statechange", () => {
+          if ((nw.state === "installed" ||
+               nw.state === "activated") &&
+              navigator.serviceWorker.controller) {
+            activateWorker(nw);
+            void clearStaleAppCaches()
+              .then(reloadOnceForUpdate);
+          }
         });
       });
+      // Check on boot / focus / visible / online / 5 min.
+      let lastUpdateCheck = 0;
+      const checkForUpdate = () => {
+        const now = Date.now();
+        if (now - lastUpdateCheck < 60000) return;
+        lastUpdateCheck = now;
+        reg.update().then(() => {
+          if (reg.waiting &&
+              navigator.serviceWorker.controller) {
+            activateWorker(reg.waiting);
+            void clearStaleAppCaches()
+              .then(reloadOnceForUpdate);
+          }
+        }).catch(() => {});
+      };
+      checkForUpdate();
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible")
+          checkForUpdate();
+      });
+      window.addEventListener("focus", checkForUpdate);
+      window.addEventListener("online", checkForUpdate);
+      setInterval(checkForUpdate, 5 * 60 * 1000);
     }).catch((e) =>
       console.warn("Service worker registration failed", e));
   }
