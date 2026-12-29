@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v35";
+const APP_VERSION = "v38";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -2800,9 +2800,11 @@ function availableMoneyMonths() {
 // ---------- Month freeze / confirm close (v34) ----------
 // Past months auto-freeze 7 days after month end (missing updates
 // can still be entered that week). Unfreeze opens 7 days again.
-// Budget Adjustment is PENDING until Confirm & Freeze: figures /
-// chain are shown (budget starting + pending actual starting)
-// but the carry is only confirmed then. Dec (current) stays open.
+// Budget Adjustment is PENDING until Confirm & Freeze: it is NOT
+// shown or applied in next month's starting before then — next
+// month starting is budget only. Only the current month carries a
+// pending note. After Confirm & Freeze the adjustment appears in
+// next month starting and the month is frozen. Dec stays open.
 function monthFreezeInfo(ym) {
   const plan = state.monthPlans[ym] || {};
   if (plan.confirmedAt) return { frozen:true, confirmed:true, reason:"confirmed" };
@@ -2823,7 +2825,7 @@ function guardMonthOpen(ym){
 }
 async function setMonthFreeze(ym, action){
   const plan=state.monthPlans[ym] || (state.monthPlans[ym]={month:ym,label:planLabel(ym),kind:"current",lines:[]});
-  if(action==="unfreeze"){ delete plan.confirmedAt; plan.unfrozenUntil=Date.now()+7*864e5; }
+  if(action==="unfreeze"){ delete plan.confirmedAt; delete plan.adjustmentConfirmedAt; plan.unfrozenUntil=Date.now()+7*864e5; }
   if(action==="confirm"){ plan.confirmedAt=Date.now(); plan.adjustmentConfirmedAt=Date.now(); delete plan.unfrozenUntil; }
   if(action==="freeze"){ plan.confirmedAt=Date.now(); delete plan.unfrozenUntil; }
   plan.edited=true; await saveMonthPlan(ym); render();
@@ -3457,7 +3459,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
 function computeAllMonths() {
   const months = availableMoneyMonths();
   const out = {};
-  let prevEnd = null;
+  let prevEnd = null, prevYm = null;
   // Splitwise sheet equations (row 31):
   //  Actual current month = -SplitwiseBalance (BQ4)
   //  Budget month m = Actual row31(m) - SUM(Budget row31 before m)
@@ -3466,7 +3468,22 @@ function computeAllMonths() {
   const cur = currentMonthKey(), next = shiftMonth(cur, 1);
   let priorBudgetCum31 = 0, curActual31 = null;
   for (const ym of months) {
-    const c = computePlanRows(ym, prevEnd);
+    // Adjustment gate (v36): a current/past month's Budget
+    // Adjustment reaches next month starting ONLY after Confirm
+    // & Freeze. Before confirm next starting = budget end only
+    // (both columns; future actual stays sheet-gated in
+    // computePlanRows). After confirm next starting = actual end
+    // (budget end + adjustment). Forecast->forecast chain is
+    // untouched (budget chain, as in the sheet).
+    let effPrevEnd = prevEnd;
+    if (prevEnd && prevYm && !isFutureMonth(prevYm)) {
+      const confirmed =
+        !!state.monthPlans[prevYm]?.adjustmentConfirmedAt;
+      effPrevEnd = confirmed
+        ? { budget: prevEnd.actual, actual: prevEnd.actual }
+        : { budget: prevEnd.budget, actual: prevEnd.budget };
+    }
+    const c = computePlanRows(ym, effPrevEnd);
     if (swBal != null && (ym === cur || ym === next)) {
       c.comp[31] = c.comp[31] || { budget: 0, actual: 0 };
       if (ym === cur) {
@@ -3502,6 +3519,7 @@ function computeAllMonths() {
     priorBudgetCum31 += c.comp[31]?.budget || 0;
     out[ym] = c;
     prevEnd = c.comp[5];
+    prevYm = ym;
   }
   return out;
 }
@@ -3559,11 +3577,33 @@ function moneySummary(ym) {
       variance: comp[7]?.actual || 0,
       carry: (comp[5]?.actual || 0) - (comp[5]?.budget || 0),
       nextMonth: /^\d{4}-\d{2}$/.test(ym) ? shiftMonth(ym, 1) : null,
+      budgetEnd: comp[5]?.budget || 0,
+      actualEnd: comp[5]?.actual || 0,
+      // Effective next starting: budget end only while pending,
+      // actual end (incl. adjustment) once confirmed (v36 gate
+      // in computeAllMonths). Never expose the pending actual
+      // starting amount for display in the next month.
       nextStartingBudget: all[shiftMonth(ym, 1)]?.comp[2]?.budget
         ?? (comp[5]?.budget || 0),
-      nextStartingActual: comp[5]?.actual || 0,
+      nextStartingActual: state.monthPlans[ym]?.adjustmentConfirmedAt
+        ? (all[shiftMonth(ym, 1)]?.comp[2]?.budget
+           ?? (comp[5]?.actual || 0)) : null,
       pending: !state.monthPlans[ym]?.adjustmentConfirmedAt && !isFutureMonth(ym),
-      confirmed: !!state.monthPlans[ym]?.adjustmentConfirmedAt } };
+      confirmed: !!state.monthPlans[ym]?.adjustmentConfirmedAt },
+    // Adjustment arriving FROM previous month into this month's
+    // starting: pending (hidden, budget-only starting) until the
+    // previous month is Confirm & Frozen.
+    adjustmentFromPrev: (() => {
+      if (!/^\d{4}-\d{2}$/.test(ym)) return null;
+      const prev = shiftMonth(ym, -1);
+      if (isFutureMonth(prev) || !all[prev]) return null;
+      const pe = all[prev].comp[5] || { budget: 0, actual: 0 };
+      const confirmed =
+        !!state.monthPlans[prev]?.adjustmentConfirmedAt;
+      return { prevMonth: prev, confirmed, pending: !confirmed,
+        budgetEnd: pe.budget || 0, actualEnd: pe.actual || 0,
+        carry: (pe.actual || 0) - (pe.budget || 0) };
+    })() };
 }
 // Overall-budget spent this month = ALL money out (expenses incl.
 // groceries/dine out + loan paid + investment).
@@ -5790,18 +5830,59 @@ async function addForecastMonth(which = null) {
 // -variance (current month + emergency balance). In plain words:
 // under budget -> positive balance carries INTO next month's
 // starting balance; over budget -> negative, next starting drops.
-// Next Budget starting = this Budget End; next Actual starting =
-// this Actual End; the difference is exactly the adjustment.
+// v36: adjustment is NOT shown/applied in next month starting
+// until Confirm & Freeze — before that next starting is budget
+// end only and only this month shows a pending note. After
+// confirm next starting = Actual End (budget end + adjustment).
 function budgetAdjustmentHtml(ym, s) {
   const a = s.adjustment || {};
   const carry = a.carry || 0;
   const under = carry >= 0;
   const nextLabel = a.nextMonth ? monthLabel(a.nextMonth) : "next month";
+  const varianceRow = `<div class="bva-row"><span class="bva-name">Variance (Actual End − Budget End)</span>
+      <span class="bva-cell"></span>
+      <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${mny(s.variance)}</span>
+      <span class="bva-cell"></span></div>`;
+  // Next (forecast) month view: no adjustment amount shown here
+  // until previous month is Confirm & Frozen — starting is
+  // budget only. After confirm, show the applied adjustment.
+  if (isFutureMonth(ym)) {
+    const from = s.adjustmentFromPrev;
+    if (from && from.confirmed) return `<div class="bva-row">
+      <span class="bva-name">↪ Starting incl. confirmed adjustment
+        <small class="money-area">${esc(planLabel(from.prevMonth))} budget end ${mny(from.budgetEnd)}
+        ${mnySigned(from.carry)} = starting ${mny(s.starting?.budget || 0)}</small></span>
+      <span class="bva-cell"><strong>${mny(s.starting?.budget || 0)}</strong></span>
+      <span class="bva-cell">—</span>
+      <span class="bva-cell">${mnySigned(from.carry)}</span></div>`;
+    return `<div class="bva-row">
+      <span class="bva-name">↪ Starting balance (budget only)
+        <small class="money-area">Budget Adjustment not shown/applied until ${from ? esc(planLabel(from.prevMonth)) : "previous month"} Confirm &amp; Freeze</small></span>
+      <span class="bva-cell"><strong>${mny(s.starting?.budget || 0)}</strong></span>
+      <span class="bva-cell">—</span>
+      <span class="bva-cell">—</span></div>`;
+  }
+  const trace = a.confirmed
+    ? `<div class="bva-row">
+      <span class="bva-name">↪ Adjustment applied to ${esc(nextLabel)} starting balance
+        <small class="money-area">Budget end ${mny(a.budgetEnd || 0)}
+        ${mnySigned(carry)}
+        = ${esc(nextLabel)} starting ${mny(a.nextStartingBudget || 0)}</small></span>
+      <span class="bva-cell">${mny(a.budgetEnd || 0)}</span>
+      <span class="bva-cell"><strong>${mny(a.nextStartingBudget || 0)}</strong></span>
+      <span class="bva-cell">${mnySigned(carry)}</span></div>`
+    : `<div class="bva-row">
+      <span class="bva-name">↪ ${esc(nextLabel)} starting (budget only)
+        <small class="money-area">⏳ Adjustment pending — not shown/applied in ${esc(nextLabel)} starting until you Confirm &amp; Freeze</small></span>
+      <span class="bva-cell"><strong>${mny(a.nextStartingBudget || 0)}</strong></span>
+      <span class="bva-cell">—</span>
+      <span class="bva-cell">—</span></div>`;
   return `<div class="bva-row bva-adjustment">
       <span class="bva-name">⚖️ Budget Adjustment
-        <small class="money-area">${under
-          ? "under budget — balance carries to next month"
-          : "over budget — reduces next month starting"}</small></span>
+        <small class="money-area">${a.confirmed
+          ? (under ? "under budget — applied to next month starting"
+                   : "over budget — applied, next starting reduced")
+          : "⏳ pending — applies to next month starting only after Confirm & Freeze"}</small></span>
       <span class="bva-cell">${mny(a.sheet148 || 0)}</span>
       <span class="bva-cell ${carry < 0 ? "money-over" : ""}">
         <span class="bva-amt" data-edit-adjustment="${esc(ym)}"
@@ -5813,18 +5894,8 @@ mnySigned(carry)}</span>
       <span class="bva-cell">${a.manual
         ? `<button type="button" class="btn btn-small btn-ghost"
              data-reset-adjustment="${esc(ym)}">↺ auto</button>` : ""}</span></div>
-    <div class="bva-row">
-      <span class="bva-name">↪ Adjustment to ${esc(nextLabel)} starting balance
-        <small class="money-area">Budget starting ${mny(a.nextStartingBudget || 0)}
-        ${mnySigned(carry)}
-        = Actual starting ${mny(a.nextStartingActual || 0)}</small></span>
-      <span class="bva-cell">${mny(a.nextStartingBudget || 0)}</span>
-      <span class="bva-cell"><strong>${mny(a.nextStartingActual || 0)}</strong></span>
-      <span class="bva-cell">${mnySigned(carry)}</span></div>
-    <div class="bva-row"><span class="bva-name">Variance (Actual End − Budget End)</span>
-      <span class="bva-cell"></span>
-      <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${mny(s.variance)}</span>
-      <span class="bva-cell"></span></div>`;
+    ${trace}
+    ${varianceRow}`;
 }
 
 // ---------- ＋ New item in Money (custom item per group) ----------
@@ -6790,11 +6861,37 @@ async function maybeHealAccounts() {
     console.warn("accounts doc was empty — healed from backup");
   } catch (e) { console.warn("accounts heal", e); }
 }
-// SL Bank SAR equivalent comes from the TRANSFER calculation
-// (weighted average rate, total transferred to date — Excel
-// rows 135-139), NOT the manual forecast rate.
-function slAvgTransferRate(){ const L=slTransferLedger(currentMonthKey()); return L.avgRate>0?L.avgRate:slRate(); }
-function slSarEquivalent(lkr){ return Math.round((Number(lkr)||0)/slAvgTransferRate()*100)/100; }
+// v38: SL transfer / SL Bank SAR conversion ALSO uses the
+// manual rate (1 SAR = 80 LKR, Excel BQ4/BQ7): SL Bank SAR =
+// LKR / manual rate (80,005.04 / 80 = 1,000.06), so Total in
+// hand (10,095.92) and Variance (0) match the sheet naturally.
+// The weighted average transfer rate (88.09) is information
+// only, shown in the Transfer tab ledger.
+function slSarEquivalent(lkr){ return lkrToSar(lkr, slRate()); }
+// App-recorded SL transfers (after the SL anchor, so imported
+// history is not double-counted) do not change the Saudi
+// balance (v34 rule), but sheet rows 135/136/139 move End
+// Balance by -(sent + charges - sent x rate/manual). Without
+// this offset a recorded transfer would leave a false
+// +sent variance; with it, a recorded transfer tallies to 0
+// and only genuinely unrecorded money moves Variance.
+function recordedSlTransferOffset() {
+  const sl = accountById("sl-bank");
+  const anchor = sl?.anchorDate || 0;
+  let total = 0;
+  for (const e of state.money) {
+    if (e.type !== "transfer" || e.ledgerOnly ||
+        String(e.id || "").startsWith("import-sl-") ||
+        !(Number(e.date) > anchor)) continue;
+    const toSl = e.toAccount === "sl-bank";
+    const fromSl = e.fromAccount === "sl-bank";
+    if (!toSl && !fromSl) continue;
+    const sent = Number(e.sarSent ?? (toSl ? e.amount : -e.receivedAmount)) || 0;
+    total += sent + (toSl ? (Number(e.charges) || 0)
+                           : -(Number(e.charges) || 0));
+  }
+  return Math.round(total * 100) / 100;
+}
 function inHandTotal() {
   if (!accountsReady()) return null;
   let total = 0;
@@ -6818,7 +6915,12 @@ function tallyVariance() {
   for (const k of availableMoneyMonths())
     if (/^\d{4}-\d{2}$/.test(k) && k >= cur)
       ends += all[k]?.comp[5]?.actual || 0;
-  return Math.round((inHandTotal() - ends) * 100) / 100;
+  // Recorded SL transfers (Saudi balance unchanged) are offset
+  // so only unrecorded income/expense moves Variance; with SL
+  // Bank at the manual rate, Variance is naturally 0 when
+  // balances match the sheet/import.
+  return Math.round((inHandTotal() - ends -
+    recordedSlTransferOffset()) * 100) / 100;
 }
 function accountList() {
   const saved = Array.isArray(state.accounts) ? state.accounts : [];
@@ -7035,14 +7137,14 @@ function slTransferLedgerHtml(ym) {
     <span class="account-bal">${mny(r.sar," SAR")} × ${r.rate?r.rate.toFixed(2):"—"} = ${mny(r.lkr," LKR")}${r.charges?` · charges ${mny(r.charges)}`:""}</span></div>`;
   return `<div class="card accounts-card sl-ledger">
     <div class="budget-head"><span>🇱🇰 SL Transfer — ${esc(planLabel(ym))}</span>
-    <span class="meta">SAR value at average transfer rate ${L.avgRate?L.avgRate.toFixed(2):"—"}</span></div>
+    <span class="meta">average transfer rate ${L.avgRate?L.avgRate.toFixed(2):"—"} (info only) · SAR at manual rate ${slRate()}</span></div>
     ${L.rows.length ? L.rows.map(row).join("") : `<p class="hint">No SL transfer this month.</p>`}
     <div class="account-row account-total"><span class="account-name">Month: SAR sent / LKR received / average rate</span>
       <span class="account-bal">${mny(L.month.sar," SAR")} · ${mny(L.month.lkr," LKR")} · ${L.monthAvg?L.monthAvg.toFixed(2):"—"}</span></div>
     <div class="account-row account-total"><span class="account-name">Final transfer amount (all) / Average exchange rate</span>
       <span class="account-bal">${mny(L.all.sar," SAR")} · ${L.avgRate?L.avgRate.toFixed(2):"—"} LKR/SAR</span></div>
     <div class="account-row"><span class="account-name">SL account in − out = final SL balance</span>
-      <span class="account-bal">${mny(L.all.lkr," LKR")} · balance ${L.finalSlLkr==null?"—":mny(L.finalSlLkr," LKR")+" ≈ "+mny(slSarEquivalent(L.finalSlLkr)," SAR at avg rate")}</span></div>
+      <span class="account-bal">${mny(L.all.lkr," LKR")} · balance ${L.finalSlLkr==null?"—":mny(L.finalSlLkr," LKR")+" ≈ "+mny(slSarEquivalent(L.finalSlLkr)," SAR at manual rate "+slRate())}</span></div>
   </div>`;
 }
 function accountsHtml() {
@@ -7091,11 +7193,11 @@ function accountsHtml() {
   const ksaTotal = ksa.reduce((t, a) => t + accountBalance(a), 0);
   const inHand = inHandTotal();
   const tally = tallyVariance();
-  const base = slAvgTransferRate();
+  const base = slRate();
   const row = (a) => {
     const bal = accountBalance(a);
     const sarEq = a.currency === "LKR"
-      ? ` <small class="money-area">≈ ${mny(bal / base, " SAR")} <small class="money-area">avg transfer rate ${base.toFixed(2)}</small></small>` : "";
+      ? ` <small class="money-area">≈ ${mny(bal / base, " SAR")} <small class="money-area">manual rate ${base}</small></small>` : "";
     return `<div class="account-row">
       <span class="account-name">${a.emoji || "🏦"} ${esc(a.name)}
         <small class="money-area">${esc(a.currency)}</small></span>
@@ -7768,10 +7870,16 @@ function endBalanceHeroHtml(ym, s) {
       <span>${mainLabel} · ${esc(planLabel(ym))}</span>
       <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
     </div>
-    ${cell(future ? "Actual end" : "Budget end",
-      mny(future ? s.endBalance.actual : s.endBalance.budget))}
-    ${cell("Adjustment", mnySigned(adj.carry || 0),
-      (adj.carry || 0) < 0 ? "money-over" : "money-in")}
+    ${future
+      ? cell("Starting (budget only)", mny(s.starting?.budget || 0))
+      : cell("Budget end", mny(s.endBalance.budget))}
+    ${future
+      ? (s.adjustmentFromPrev?.confirmed
+          ? cell("Adjustment ✓", mnySigned(s.adjustmentFromPrev.carry || 0),
+              (s.adjustmentFromPrev.carry || 0) < 0 ? "money-over" : "money-in")
+          : cell("Adjustment", "⏳ pending"))
+      : cell("Adjustment", mnySigned(adj.carry || 0),
+          (adj.carry || 0) < 0 ? "money-over" : "money-in")}
     ${cell("Variance", mnySigned(s.variance),
       s.variance < 0 ? "money-over" : "money-in")}
   </div>`;
@@ -7784,7 +7892,17 @@ function moneySummaryCardHtml(ym, s) {
   const inHand = inHandTotal(), tally = tallyVariance();
   const future = isFutureMonth(ym);
   const main = future ? s.endBalance.budget : s.endBalance.actual;
-  const stat = (label, v) => `<div class="summary-stat"><span>${label}</span><strong class="${(v?.actual??v)<0?"neg":""}">${typeof v==="object"?mny(v.actual):mny(v)}</strong><small>Budget ${typeof v==="object"?mny(v.budget):""}</small></div>`;
+  const stat = (label, v) => {
+    const mainV = typeof v === "object" ? (future ? v.budget : v.actual) : v;
+    const small = label === "Starting"
+      ? (s.adjustmentFromPrev?.pending
+          ? "budget only · adjustment pending"
+          : s.adjustmentFromPrev?.confirmed
+            ? "incl. confirmed adjustment" : "Budget starting")
+      : typeof v === "object"
+        ? (future ? "Actual " + mny(v.actual) : "Budget " + mny(v.budget)) : "";
+    return `<div class="summary-stat"><span>${label}</span><strong class="${mainV<0?"neg":""}">${mny(mainV)}</strong><small>${small}</small></div>`;
+  };
   return `<div class="card summary-prev">
     <div class="summary-prev-head"><span>📊 Summary — ${esc(planLabel(ym))}</span><span class="meta">${s.plan?.livingWith?"Living: "+esc(s.plan.livingWith):""}</span></div>
     <div class="summary-hero"><span>${future?"🔮 Projected End Balance":"⚖️ End Balance"}</span>
@@ -7800,7 +7918,7 @@ function moneySummaryCardHtml(ym, s) {
     <div class="bva-row"><span class="bva-name">⚖️ Variance tally</span><span class="bva-cell"></span><span class="bva-cell ${tally<0?"money-over":tally>0?"money-in":""}"><strong>${tally==null?"—":mnySigned(tally," SAR")}</strong></span><span class="bva-cell"></span></div>
     <div class="bva-row"><span class="bva-name">🇱🇰 Exchange rate</span><span class="bva-cell">1 SAR =</span>
       <span class="bva-cell"><input class="sl-rate-input" data-sl-rate type="text" data-amount-input inputmode="decimal" value="${slRate()}" aria-label="LKR per 1 SAR"> LKR</span>
-      <span class="bva-cell"><small class="money-area">forecast SL items linked · SL Bank SAR uses avg transfer rate</small></span></div>
+      <span class="bva-cell"><small class="money-area">forecast SL items + SL Bank SAR linked to manual rate</small></span></div>
   </div>`;
 }
 function forecastStripHtml(ym) {
@@ -8024,7 +8142,7 @@ function moneyView() {
     ${(() => { const fi=monthFreezeInfo(ym); const adj=s.adjustment||{};
       return `<div class="card freeze-bar">${fi.frozen
         ? `🔒 <strong>${esc(planLabel(ym))} frozen</strong> ${fi.confirmed?"(confirmed)":"(auto after 7 days)"} <button type="button" class="btn btn-small" data-month-freeze="unfreeze">🔓 Unfreeze</button>`
-        : ym<=currentMonthKey() ? `🟢 <strong>${esc(planLabel(ym))} open</strong> · Budget Adjustment ${mnySigned(adj.carry||0)} <em>${adj.pending?"pending — not carried until you confirm":"confirmed"}</em> → next starting budget ${mny(adj.nextStartingBudget||0)} / pending actual ${mny(adj.nextStartingActual||0)} <button type="button" class="btn btn-small btn-primary" data-month-freeze="confirm">✓ Confirm &amp; Freeze month</button>`
+        : ym<=currentMonthKey() ? `🟢 <strong>${esc(planLabel(ym))} open</strong> · Budget Adjustment ${mnySigned(adj.carry||0)} <em>${adj.pending?"pending — not carried until you confirm":"confirmed"}</em> → next starting budget only ${mny(adj.nextStartingBudget||0)} (adjustment not shown/applied there until confirm) <button type="button" class="btn btn-small btn-primary" data-month-freeze="confirm">✓ Confirm &amp; Freeze month</button>`
         : `🔮 Forecast month — editable, delete amount/month above`}</div>`; })()}
     ${livingToggle}
     ${moneySummaryCardHtml(ym, s)}
@@ -8201,7 +8319,7 @@ async function setAdjustmentOverride(ym, carry) {
   plan.edited = true;
   await saveMonthPlan(ym);
   toast(carry == null ? "Budget Adjustment back to auto ✓"
-    : "Budget Adjustment updated ✓ carries to next month starting");
+    : "Budget Adjustment updated ✓ pending — applies to next month starting after Confirm & Freeze");
 }
 function bindMoney() {
   $$("[data-sl-rate]").forEach((el) => {

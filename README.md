@@ -829,3 +829,12 @@ Money remains owner-only.
 - Manual rate (1 SAR = 80 LKR) linked to forecast budget AND Single/Family template SL items (To Selma 50,000, SLT 7,188, Sathka 30,000, To Home 150,000 LKR ÷ rate). Template popup shows LKR + SAR; editing template LKR updates SAR; rate edit updates template SAR + forecast apply.
 - SAR/LKR entry toggle on all Money items: quick-add, Add Entry, and New item (budget/actual converted, LKR + rate kept).
 - Internal Bank Charge visible row in Misc (0.57/1.15 presets) and SL Bank Charge visible row in Transfer (sheet row 136), not only suggestions.
+
+## v36
+- Budget Adjustment is not shown or applied in next month's starting until Confirm & Freeze: before confirm, next month starting is budget only everywhere (summary Starting, hero, adjustment trace, forecast chain) and only the current month shows a pending note with no pending-actual starting amount. After Confirm & Freeze, the adjustment appears in next month starting (budget end + adjustment = actual end) and the month is frozen; unfreezing reverts next starting to budget only until re-confirmed. Forecast-to-forecast budget chain and sheet-gated future actual column unchanged; template edits untouched.
+
+## v37
+- Variance tally ignores SL conversion revaluation: SL Bank SAR in Total in hand uses the average transfer rate (88.09, 908.22 SAR) while the sheet tally baseline values it at the manual rate (80, 1,000.06 SAR); the -91.84 difference is shown as a separate small "SL conversion difference" note in Summary and Bank accounts, not counted in Variance. Variance is 0 when balances match the import; unrecorded income/expense (including an unrecorded LKR balance change, at manual-rate SAR value) still moves it, and a recorded SL transfer (Saudi balance unchanged) tallies to 0 via a recorded-transfer offset.
+
+## v38
+- SL transfer / SL Bank SAR conversion also uses the manual rate (1 SAR = 80 LKR): SL Bank 80,005.04 LKR = 1,000.06 SAR, Total in hand 10,095.92, Variance 0 naturally; conversion-difference note/exclusion removed. Weighted average transfer rate (88.09) is information only in the Transfer tab ledger. Budget Adjustment still hidden from next month starting until Confirm & Freeze.
