@@ -2299,3 +2299,21 @@ html{color-scheme:light}html[data-theme="dark"]{color-scheme:dark}
 .theme-switch button.active{background:var(--green-600);border-color:var(--green-600);color:#fff}
 .settings-form{display:grid;gap:12px}
 .settings-label{font-weight:800}
+
+/* v87 Settings + draggable top tabs */
+html[data-text-size="large"]{font-size:18px}
+.settings-dialog{max-height:min(92dvh,760px);overflow-y:auto}
+.settings-switch-2{grid-template-columns:1fr 1fr}
+.settings-row{width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 2px;border:0;border-top:1px solid var(--border);background:transparent;color:var(--ink);font:inherit;text-align:left}
+.settings-row small{display:block;color:var(--muted);font-weight:600;margin-top:2px}
+.settings-toggle{cursor:pointer;font-weight:800}
+.settings-toggle>span:last-child{font-size:1.4rem;transition:transform .15s}
+.settings-toggle.open>span:last-child{transform:rotate(90deg)}
+.settings-form[hidden]{display:none!important}
+.section-switcher{display:flex!important;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;scroll-snap-type:x proximity;cursor:grab;user-select:none;-webkit-user-select:none}
+.section-switcher::-webkit-scrollbar{display:none}
+.section-switcher button{flex:0 0 auto;min-width:104px;white-space:nowrap;scroll-snap-align:start}
+.section-switcher button[data-section="food"]{min-width:198px}
+.section-switcher.dragging{cursor:grabbing;scroll-snap-type:none}
+.section-switcher.dragging button{cursor:grabbing}
+@media(max-width:480px){.section-switcher button{min-width:96px}.section-switcher button[data-section="food"]{min-width:184px}}

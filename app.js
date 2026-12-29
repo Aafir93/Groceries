@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v86";
+const APP_VERSION = "v87";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -191,10 +191,25 @@ function loadNavState() {
 }
 let pendingNavRestore = loadNavState();
 let lastNavSaved = "";
+let startTabAppliedFor = null;
+function startTabChoice() {
+  try { const v = localStorage.getItem("fgStartTab");
+    return ["last","groceries","money"].includes(v) ? v : "last";
+  } catch (e) { return "last"; }
+}
 function applyPendingNavRestore() {
-  if (!pendingNavRestore || !state.user || !state.role) return;
+  if (!state.user || !state.role) return;
+  if (!pendingNavRestore) {
+    if (startTabAppliedFor === state.user.uid) return;
+    startTabAppliedFor = state.user.uid;
+    const start = startTabChoice();
+    if (start === "groceries") state.section = "groceries";
+    else if (start === "money" && isOwner()) state.section = "money";
+    return;
+  }
   const nav = pendingNavRestore;
   pendingNavRestore = null; // one shot: explicit switches win after
+  startTabAppliedFor = state.user.uid;
   if (nav.uid !== state.user.uid) return; // another user on this browser
   state.foodInner = nav.foodInner;
   state.tab = nav.tab;
@@ -211,6 +226,9 @@ function applyPendingNavRestore() {
     state.section = NAV_OWNER_SECTIONS.includes(nav.section)
       ? nav.foodInner : nav.section;
   }
+  const start = startTabChoice();
+  if (start === "groceries") state.section = "groceries";
+  else if (start === "money" && isOwner()) state.section = "money";
   if (state.section === "groceries" || state.section === "dineout")
     state.foodInner = state.section;
 }
@@ -226,6 +244,7 @@ function persistNavState() {
   lastNavSaved = json;
   try { localStorage.setItem(NAV_STATE_KEY, json); } catch (e) {}
 }
+let lastTopSectionScrolled = null;
 let inlineEditing = false; // an in-place editor is open; hold re-renders
 let renderPending = false;
 // Fast-typing guard: a snapshot re-render replaces the focused
@@ -290,8 +309,15 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const money = (n) => (Math.round((Number(n) || 0) * 100) / 100)
-  .toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+let amountDecimals = (() => { try {
+  return localStorage.getItem("fgAmountDecimals") === "0" ? 0 : 2;
+} catch (e) { return 2; } })();
+const money = (n) => {
+  const f = 10 ** amountDecimals;
+  return (Math.round((Number(n) || 0) * f) / f)
+    .toLocaleString(undefined, { minimumFractionDigits: amountDecimals,
+      maximumFractionDigits: amountDecimals });
+};
 // Money HTML: every negative amount is red (minus sign kept);
 // positive/zero stay normal. mny() for plain amounts, mnySigned()
 // for +x / −x displays. Plain money() stays for toasts/titles/text.
@@ -2060,7 +2086,7 @@ function bindSharePanel() {
 }
 
 
-// ---------- v86 Settings: theme + change password ----------
+// ---------- v87 Settings: theme, display, start tab, password ----------
 const THEME_KEY = "fgTheme";
 function themeChoice() {
   try { const t = localStorage.getItem(THEME_KEY);
@@ -2105,7 +2131,7 @@ async function handleChangePassword(event) {
     const cred = fb.authMod.EmailAuthProvider.credential(user.email, prev);
     await fb.authMod.reauthenticateWithCredential(user, cred);
     await fb.authMod.updatePassword(user, next);
-    event.target.reset();
+    setChangePasswordOpen(false);
     $("#settings-dialog")?.close();
     toast("Password changed ✓");
   } catch (e) {
@@ -2122,8 +2148,56 @@ async function handleChangePassword(event) {
     btn.disabled = false; btn.textContent = "Change password";
   }
 }
-function bindSettings() {
+function applySettingsChoices() {
   applyTheme(themeChoice());
+  let textSize = "normal";
+  try { textSize = localStorage.getItem("fgTextSize") === "large"
+    ? "large" : "normal"; } catch (e) {}
+  document.documentElement.dataset.textSize = textSize;
+  $$("[data-text-size]").forEach((b) => {
+    const on = b.dataset.textSize === textSize;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  $$("[data-amount-decimals]").forEach((b) => {
+    const on = Number(b.dataset.amountDecimals) === amountDecimals;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  $$("[data-start-tab]").forEach((b) => {
+    const on = b.dataset.startTab === startTabChoice();
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  const nBtn = $("#notification-button"), nStatus = $("#notification-status");
+  if (nBtn && nStatus) {
+    if (!("Notification" in window)) {
+      nBtn.hidden = true; nStatus.textContent = "Not available here";
+    } else {
+      nBtn.hidden = false;
+      nBtn.textContent = Notification.permission === "granted"
+        ? "Test" : "Enable";
+      nStatus.textContent = Notification.permission === "granted"
+        ? "On" : Notification.permission === "denied"
+        ? "Blocked in phone/browser settings" : "Off";
+    }
+  }
+}
+function setChangePasswordOpen(open) {
+  const form = $("#change-password-form");
+  const toggle = $("#change-password-toggle");
+  if (!form || !toggle) return;
+  form.hidden = !open;
+  toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  toggle.classList.toggle("open", open);
+  if (open) $("#cp-previous")?.focus();
+  else {
+    form.reset();
+    const err = $("#cp-error"); if (err) err.hidden = true;
+  }
+}
+function bindSettings() {
+  applySettingsChoices();
   try {
     window.matchMedia("(prefers-color-scheme: dark)")
       .addEventListener("change", () => {
@@ -2132,13 +2206,53 @@ function bindSettings() {
   } catch (e) {}
   $$("[data-theme-choice]").forEach((b) =>
     b.addEventListener("click", () => setTheme(b.dataset.themeChoice)));
+  $$("[data-text-size]").forEach((b) =>
+    b.addEventListener("click", () => {
+      try { localStorage.setItem("fgTextSize", b.dataset.textSize); } catch (e) {}
+      applySettingsChoices();
+    }));
+  $$("[data-amount-decimals]").forEach((b) =>
+    b.addEventListener("click", () => {
+      amountDecimals = Number(b.dataset.amountDecimals) === 0 ? 0 : 2;
+      try { localStorage.setItem("fgAmountDecimals",
+        String(amountDecimals)); } catch (e) {}
+      applySettingsChoices(); render();
+    }));
+  $$("[data-start-tab]").forEach((b) =>
+    b.addEventListener("click", () => {
+      try { localStorage.setItem("fgStartTab", b.dataset.startTab); } catch (e) {}
+      applySettingsChoices();
+      toast("Start tab saved ✓");
+    }));
+  $("#notification-button")?.addEventListener("click", async () => {
+    if (!("Notification" in window)) return;
+    try {
+      const permission = Notification.permission === "granted"
+        ? "granted" : await Notification.requestPermission();
+      applySettingsChoices();
+      if (permission === "granted") {
+        const reg = await navigator.serviceWorker?.getRegistration();
+        if (reg?.showNotification)
+          await reg.showNotification("Our Family Basket",
+            { body: "Notifications are on ✓", icon: "icons/icon-192.png" });
+        else new Notification("Our Family Basket",
+          { body: "Notifications are on ✓" });
+      } else if (permission === "denied")
+        toast("Notifications blocked in phone/browser settings");
+    } catch (e) { toast("Could not enable notifications here"); }
+  });
+  $("#change-password-toggle")?.addEventListener("click", () =>
+    setChangePasswordOpen($("#change-password-form")?.hidden));
   $("#settings-button")?.addEventListener("click", () => {
-    applyTheme(themeChoice());
+    applySettingsChoices();
+    setChangePasswordOpen(false);
     const d = $("#settings-dialog");
     if (d && !d.open) d.showModal();
   });
-  $("#settings-close")?.addEventListener("click", () =>
-    $("#settings-dialog")?.close());
+  $("#settings-close")?.addEventListener("click", () => {
+    setChangePasswordOpen(false);
+    $("#settings-dialog")?.close();
+  });
   $("#change-password-form")?.addEventListener("submit",
     handleChangePassword);
 }
@@ -4427,8 +4541,11 @@ function render(opts) {
     b.classList.toggle("active", b.dataset.section === topSection);
   });
   const switcher = $(".section-switcher");
-  if (switcher) switcher.style.gridTemplateColumns =
-    isOwner() ? "1.5fr .72fr .78fr .72fr .72fr" : "1fr";
+  if (switcher && lastTopSectionScrolled !== topSection) {
+    lastTopSectionScrolled = topSection;
+    switcher.querySelector("button.active")?.scrollIntoView(
+      { block: "nearest", inline: "nearest" });
+  }
   const tabBar = $(".tab-bar");
   if (tabBar) tabBar.hidden = state.section !== "groceries";
   document.body.classList.toggle("dineout-section",
@@ -12963,9 +13080,15 @@ function markDragScrollable() {
 function bindDragScroll() {
   if (dragScrollBound) return;
   dragScrollBound = true;
-  let drag = null;
+  let drag = null, touchDrag = null;
   document.addEventListener("pointerdown", (e) => {
-    if (e.pointerType === "touch") return; // native swipe
+    if (e.pointerType === "touch") {
+      // Native swipe scrolls; only remember it so the release
+      // tap cannot accidentally select a tab after a swipe.
+      const el = e.target.closest(DRAG_SCROLL_SELECTOR);
+      touchDrag = el ? { el, x: e.clientX, y: e.clientY } : null;
+      return;
+    }
     if (e.button != null && e.button !== 0) return;
     if (e.target.closest("input, select, textarea, " +
         "[contenteditable], .inline-editor")) return;
@@ -12978,6 +13101,10 @@ function bindDragScroll() {
              top: el.scrollTop, vertical, moved: false };
   });
   document.addEventListener("pointermove", (e) => {
+    if (touchDrag && Math.abs(e.clientX - touchDrag.x) > 8 &&
+        Math.abs(e.clientX - touchDrag.x) >
+          Math.abs(e.clientY - touchDrag.y))
+      suppressDragClickUntil = Date.now() + 350;
     if (!drag) return;
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     if (!drag.moved && Math.abs(drag.vertical ? dy : dx) > 4) {
@@ -12999,8 +13126,21 @@ function bindDragScroll() {
     drag.el.classList.remove("dragging");
     drag = null;
   };
-  document.addEventListener("pointerup", endDrag);
-  document.addEventListener("pointercancel", endDrag);
+  document.addEventListener("pointerup", (e) => {
+    touchDrag = null; endDrag();
+  });
+  document.addEventListener("pointercancel", () => {
+    touchDrag = null; endDrag();
+  });
+  document.addEventListener("wheel", (e) => {
+    const el = e.target.closest?.(".section-switcher");
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+    const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY)
+      ? e.deltaX : e.deltaY;
+    if (!delta) return;
+    e.preventDefault();
+    el.scrollLeft += delta;
+  }, { passive: false });
   window.addEventListener("resize", () => {
     markDragScrollable();
     const slot = $("#budget-slot");

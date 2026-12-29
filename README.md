@@ -1141,3 +1141,7 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Sign up: new user gets their own new empty budget/workspace, not the owner's. Confirm password on sign-up.
 - Settings (⚙️): Theme Dark / White / System, saved on the device.
 - Change password: previous password + new password twice, with Firebase re-authentication.
+
+## v87
+- Settings: Theme Dark / White / System inside Settings; Change password collapsed until tapped. Added working Text size (Normal/Large), Amounts (2 decimals/Whole), Start tab (Last used/Groceries/Money), and Notifications enable/test.
+- Top tabs: one horizontal row, drag with mouse or swipe left/right on touch; a drag/swipe does not select a tab on release.

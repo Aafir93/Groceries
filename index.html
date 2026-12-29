@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#ffffff">
   <meta name="color-scheme" content="light dark">
-  <script>(function(){try{var t=localStorage.getItem("fgTheme")||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.dataset.themeChoice=t;var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#101418":"#ffffff";}catch(e){}})();</script>
+  <script>(function(){try{var t=localStorage.getItem("fgTheme")||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.dataset.themeChoice=t;document.documentElement.dataset.textSize=localStorage.getItem("fgTextSize")==="large"?"large":"normal";var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#101418":"#ffffff";}catch(e){}})();</script>
   <meta name="description" content="Our Family Basket — groceries & dine out, petrol and budget. Groceries & Dine Out is shared by the whole family; Petrol, Money, Loan and Bank are owner-only. Syncs in real time and works offline.">
   <title>Our Family Basket</title>
   <link rel="manifest" href="manifest.json">
@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=86">
+  <link rel="stylesheet" href="style.css?v=87">
 </head>
 <body>
 
@@ -128,8 +128,31 @@
       <button type="button" data-theme-choice="light">☀️ White</button>
       <button type="button" data-theme-choice="system">📱 System</button>
     </div>
-    <form id="change-password-form" class="settings-form">
-      <div class="settings-label">Change password</div>
+    <div class="settings-label">Text size</div>
+    <div class="theme-switch settings-switch-2" role="group" aria-label="Text size">
+      <button type="button" data-text-size="normal">Normal</button>
+      <button type="button" data-text-size="large">Large</button>
+    </div>
+    <div class="settings-label">Amounts</div>
+    <div class="theme-switch settings-switch-2" role="group" aria-label="Amounts">
+      <button type="button" data-amount-decimals="2">2 decimals</button>
+      <button type="button" data-amount-decimals="0">Whole</button>
+    </div>
+    <div class="settings-label">Start tab</div>
+    <div class="theme-switch" role="group" aria-label="Start tab">
+      <button type="button" data-start-tab="last">Last used</button>
+      <button type="button" data-start-tab="groceries">Groceries</button>
+      <button type="button" data-start-tab="money">Money</button>
+    </div>
+    <div class="settings-row">
+      <span><strong>Notifications</strong><small id="notification-status"></small></span>
+      <button id="notification-button" class="btn btn-small" type="button">Enable</button>
+    </div>
+    <button id="change-password-toggle" class="settings-row settings-toggle"
+      type="button" aria-expanded="false" aria-controls="change-password-form">
+      <span><strong>Change password</strong></span><span aria-hidden="true">›</span>
+    </button>
+    <form id="change-password-form" class="settings-form" hidden>
       <label class="field">Previous password
         <input id="cp-previous" type="password" autocomplete="current-password" required></label>
       <label class="field">New password
@@ -200,8 +223,8 @@
     <div id="expense-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=86"></script>
-  <script src="seed.js?v=86"></script>
-  <script type="module" src="app.js?v=86"></script>
+  <script src="config.js?v=87"></script>
+  <script src="seed.js?v=87"></script>
+  <script type="module" src="app.js?v=87"></script>
 </body>
 </html>
