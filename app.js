@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v82";
+const APP_VERSION = "v84";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -739,9 +739,7 @@ function bindAutoSaveForm(form, collect, save) {
   form.addEventListener("submit", (e) => { e.preventDefault(); flush(); });
   return flush;
 }
-const autoSaveHintHtml =
-  `<p class="hint" style="margin:0">✨ Auto-saves as you edit — ` +
-  `no Save button needed.</p>`;
+const autoSaveHintHtml = "";
 
 // ---------- online / offline indicator ----------
 function renderNet() {
@@ -1190,9 +1188,7 @@ function sharedWorkspaceBannerHtml() {
     <strong>👥 You also belong to ${esc(
       shared.label && shared.label !== "My workspace"
         ? shared.label : "a shared workspace")}</strong>
-    <p class="hint" style="margin:6px 0 10px">Right now you are in
-      🏠 My workspace (Owner) — this list is only yours. Switch to
-      the shared workspace to see and edit the family list live.</p>
+    
     <button type="button" class="btn btn-primary"
       data-switch-workspace="${esc(shared.familyId)}">
       Switch to ${esc(membershipButtonLabel(shared))}</button></div>`;
@@ -2023,33 +2019,19 @@ function sharePanelHtml() {
         ${m.familyId === state.familyId ? "disabled" : ""}>
         ${m.familyId === state.familyId ? "● " : ""}${esc(membershipButtonLabel(m))}</button>`).join("")}</div>` : "";
   return `<div class="card form-grid share-panel">
-    <div class="section-label" style="margin:0">👥 Sharing & people</div>
-    <p class="hint" style="margin:0">You are in
-      <strong>${owner ? "🏠 My workspace"
-        : "👥 " + esc(workspaceLabel())}</strong> as
-      ${owner ? "👑 Owner (you)"
-        : "✏️ Editor (you)" + (ownerDisplayName()
-            ? " · 👑 Owner: " + esc(ownerDisplayName()) : "")} ·
-      ${state.members.length} member(s). Only ONE person is the
-      owner. Changes here update live for everyone in this
-      workspace.</p>
+    <div class="section-label" style="margin:0">👥 Sharing</div>
+    
     ${switcher}
-    <p class="hint" style="margin:0"><strong>Only the
-      🛒 Groceries &amp; Dine Out tab is shareable</strong> — editors
-      can view and edit it. <strong>⛽ Petrol, 💰 Money, 🤝 Loan and 🏦 Bank are
-      owner-only</strong> — enforced by the database rules, not
-      just hidden.</p>
+    
     <div>${memberRows || `<p class="hint">Loading members…</p>`}</div>
     ${owner ? `<div class="form-row">
         <button type="button" class="btn btn-small" data-create-invite>
           🔗 Create invite code</button>
         ${state.inviteCode ? `<span class="invite-code">${esc(state.inviteCode)}</span>` : ""}
       </div>
-      ${state.inviteCode ? `<p class="hint" style="margin:0">Share this
-        code (valid 30 days). They sign up in the app first, then tap
-        👥 and enter the code to join as editor.</p>` : ""}` : ""}
+      ${state.inviteCode ? `` : ""}` : ""}
     <form id="join-form" class="form-row">
-      <label class="field">Join another workspace with a code
+      <label class="field">Join code
         <input id="join-code" autocomplete="off" autocapitalize="characters"
           placeholder="e.g. ABCD2345"></label>
       <button type="submit" class="btn btn-small" style="align-self:end">Join</button>
@@ -3098,7 +3080,7 @@ function foodFreezeBarHtml(ym) {
   const st = foodPoolStatus(ym);
   const budgetLine = `<span class="freeze-pane-budget">${fi.frozen ? "🔒" : "💰"} Budget <strong>${st.budget ? money(st.budget) : "—"}</strong> · Spent <strong>${money(st.spent)}</strong>${st.budget ? ` · <strong class="${st.remaining < 0 ? "neg" : ""}">${mnySigned(st.remaining)} left</strong>` : ""}${fi.frozen ? " · budget frozen" : ""}</span>`;
   if (fi.frozen)
-    return `<div class="card freeze-bar freeze-status freeze-pane frozen" aria-label="${innerName} freeze pane"><span>🔒 <strong>${innerName} — ${esc(monthLabel(ym))} frozen</strong> ${fi.confirmed ? "(confirmed)" : "(auto after 7 days)"} · ${isOwner() ? "🔓 Unfreeze in Money tab" : "ask the owner to unfreeze in Money"}</span>${budgetLine}</div>`;
+    return `<div class="card freeze-bar freeze-status freeze-pane frozen" aria-label="${innerName} freeze pane"><span>🔒 <strong>${innerName} — ${esc(monthLabel(ym))} frozen</strong> · ${isOwner() ? "🔓 Unfreeze in Money" : "ask owner"}</span>${budgetLine}</div>`;
   if (ym > currentMonthKey())
     return `<div class="card freeze-bar freeze-status freeze-pane" aria-label="${innerName} freeze pane"><span>🔮 <strong>${innerName} — ${esc(monthLabel(ym))}</strong> forecast · open</span>${budgetLine}</div>`;
   return `<div class="card freeze-bar freeze-status freeze-pane" aria-label="${innerName} freeze pane"><span>🟢 <strong>${innerName} — ${esc(monthLabel(ym))} open</strong>${fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}</span>${budgetLine}</div>`;
@@ -4294,18 +4276,17 @@ function budgetCardHtml() {
                     (other > 0 ? ` · 💰 Other ${money(other)}` : "");
   if (!overallBudget) {
     return `<div class="card budget-card">
-      <div class="budget-head"><span>💰 Overall monthly budget</span>
+      <div class="budget-head"><span>💰 Budget</span>
         <button type="button" class="btn btn-small" data-edit-budget>
           Set budget</button></div>
-      <p class="hint" style="margin:4px 0 0">Spent this month:
-        <strong>${money(spent)}</strong> (${breakdown}). Set a budget
-        to see how much is remaining.</p></div>`;
+      <p class="hint" style="margin:4px 0 0">Spent:
+        <strong>${money(spent)}</strong> (${breakdown}).</p></div>`;
   }
   const remaining = overallBudget - spent;
   const pct = Math.min(100, Math.round(spent / overallBudget * 100));
   const over = remaining < 0;
   return `<div class="card budget-card">
-    <div class="budget-head"><span>💰 Overall monthly budget</span>
+    <div class="budget-head"><span>💰 Budget</span>
       <button type="button" class="btn btn-small btn-ghost" data-edit-budget>
         Edit</button></div>
     <div class="budget-remaining ${over ? "over" : ""}">
@@ -4314,7 +4295,7 @@ function budgetCardHtml() {
     <div class="progress-wrap"><div class="progress-bar ${over ? "over" : ""}"
       style="width:${pct}%"></div></div>
     <p class="hint" style="margin:6px 0 0">Spent <strong>${money(spent)}</strong>
-      of ${money(overallBudget)} this month (${pct}%).<br>${breakdown}</p></div>`;
+      of ${money(overallBudget)} (${pct}%).<br>${breakdown}</p></div>`;
 }
 
 function foodInnerSwitchHtml() {
@@ -4648,7 +4629,7 @@ function addResultsHtml() {
         (s) => !productNames.has(s.name.trim().toLowerCase())),
       q, (x) => x.name, (x) => Math.min(15, x.count * 3), 6);
     if (ranked.length || histOnly.length) {
-      html += `<div class="group-title">🔎 Suggestions — tap to add</div>`;
+      html += `<div class="group-title">🔎 Suggestions</div>`;
       html += ranked.map((prod) => productRowHtml(prod,
         freq.get(prod.name.trim().toLowerCase()))).join("");
       html += histOnly.map((s) => `<div class="row">
@@ -4656,7 +4637,7 @@ function addResultsHtml() {
           data-add-history="${esc(s.name)}">
           <span class="emoji">${esc(s.emoji)}</span>
           <span class="main"><span class="name">${esc(s.name)}</span>
-          <span class="meta">bought before ×${s.count} · tap to add again</span></span>
+          <span class="meta">bought before ×${s.count}</span></span>
         </button>
         <button type="button" class="icon-btn add-btn"
           data-add-history="${esc(s.name)}" aria-label="Add ${esc(s.name)}">➕</button>
@@ -4671,7 +4652,7 @@ function addResultsHtml() {
       .filter((prod) => freq.has(prod.name.trim().toLowerCase()))
       .slice(0, 8);
     if (frequent.length)
-      html += `<div class="group-title">⭐ Recent / frequent — one tap</div>` +
+      html += `<div class="group-title">⭐ Recent</div>` +
         frequent.map((prod) => productRowHtml(prod,
           freq.get(prod.name.trim().toLowerCase()))).join("");
     const visible = state.products.filter((prod) =>
@@ -4679,15 +4660,13 @@ function addResultsHtml() {
       catKey(prod.category) === state.addCategory);
     if (!state.products.length) {
       html += `<div class="card empty"><span class="big">🥦</span>
-        No products yet. Products are your saved presets — import the
-        daily essentials set, or add your own below.<br><br>
+        No products yet.<br><br>
         <button type="button" class="btn btn-primary" id="add-seed-import">
-          Import daily essentials (${(window.SEED_PRODUCTS || []).length} items)</button>
+          Import essentials (${(window.SEED_PRODUCTS || []).length})</button>
         </div>`;
     } else if (!visible.length) {
       html += `<div class="card empty"><span class="big">🔍</span>
-        No products in ${esc(categoryLabel(state.addCategory))} yet.
-        Add one below, or pick another category tab.</div>`;
+        No products in ${esc(categoryLabel(state.addCategory))}.</div>`;
     } else {
       const groups = new Map();
       for (const prod of visible) {
@@ -4745,16 +4724,15 @@ function newProductFormHtml() {
               : (state.addCategory === "all" ? "other"
                  : state.addCategory))}</select>
         </label>
-        <label class="field">Price each (optional)
+        <label class="field">Price each
           <input id="new-price" type="text" inputmode="decimal" data-amount-input placeholder="0.00 or 2.5k">
         </label>
       </div>
       <button class="btn btn-primary btn-block" type="submit">
-        Save product &amp; add to list</button>
+        Save &amp; add</button>
       <button class="btn btn-ghost btn-block" type="button" id="new-cancel">
         Cancel</button>
-      <p class="hint">It is saved to Products, so next time it is one tap
-        away. Price is optional — leave it empty if you don't know it.</p>
+      
     </form>`;
 }
 
@@ -5097,9 +5075,9 @@ async function addItem(data) {
 // ---------- List tab ----------
 function listView() {
   if (!state.items.length) {
-    return `<h2>📝 Grocery Shopping List</h2>` + `
+    return `<h2>📝 List</h2>` + `
       <div class="card empty"><span class="big">🧺</span>
-        Your list is empty.<br>Add something from the Add tab.</div>`;
+        Empty.</div>`;
   }
   const groups = new Map();
   for (const item of state.items) {
@@ -5110,7 +5088,7 @@ function listView() {
   const total = state.items.reduce((sum, i) => sum + itemTotal(i), 0);
   const priced = state.items.some((i) => Number(i.price) > 0);
 
-  let html = `<h2>📝 Grocery Shopping List</h2>`;
+  let html = `<h2>📝 List</h2>`;
   for (const [shop, items] of [...groups.entries()].sort()) {
     html += `<div class="group-title">🏪 ${esc(shop)}</div>`;
     for (const i of items) {
@@ -5154,7 +5132,7 @@ function listView() {
           <label class="field">Emoji
             <input name="emoji" maxlength="4" value="${esc(i.emoji || "")}"></label>
         </div>
-        <label class="field">Note (optional)
+        <label class="field">Note
           <input name="note" value="${esc(i.note || "")}" placeholder="e.g. low fat"></label>
         ${autoSaveHintHtml}
         <div class="confirm-actions">
@@ -5167,9 +5145,7 @@ function listView() {
     html += `<div class="total-bar"><span>Estimated total</span>
       <span class="amount">${money(total)}</span></div>`;
   }
-  html += `<p class="hint">Tap a name, quantity or price to edit it
-    right there. Prices are optional — the total only counts items
-    with a price.</p>`;
+  html += ``;
   return html;
 }
 
@@ -5209,9 +5185,9 @@ function bindList() {
 // ---------- Shop tab ----------
 function shopView() {
   if (!state.items.length) {
-    return `<h2>🛒 Shop — Tick Off Items</h2>` + `
+    return `<h2>🛒 Shop</h2>` + `
       <div class="card empty"><span class="big">🛒</span>
-        Nothing to buy yet.<br>Add items first, then check them off here.</div>`;
+        Nothing to buy.</div>`;
   }
   const done = state.items.filter((i) => i.checked);
   const pct = Math.round(done.length / state.items.length * 100);
@@ -5227,13 +5203,12 @@ function shopView() {
   const orderedCats = [...categoryKeys().filter((c) => groups.has(c)),
                        ...[...groups.keys()].filter((c) => !categoryKeys().includes(c))];
 
-  let html = `<h2>🛒 Shop — Tick Off Items</h2>` + `
+  let html = `<h2>🛒 Shop</h2>` + `
     <div class="card">
       <p class="progress-text">${done.length} of ${state.items.length} in the basket (${pct}%)</p>
       <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%"></div></div>
       ${undoStack.length ? `<button type="button" class="btn btn-small btn-ghost" data-shop-undo>↩ Undo</button>` : ""}
-      ${basket > 0 ? `<p class="hint">Priced items in basket: <strong>${money(basket)}</strong>
-        (prices are optional — you'll confirm the real total at the end)</p>` : ""}
+      ${basket > 0 ? `` : ""}
     </div>`;
 
   for (const cat of orderedCats) {
@@ -5267,11 +5242,9 @@ function shopView() {
   html += `
     <button id="finish-shopping" class="btn btn-primary btn-block" type="button"
       ${done.length ? "" : "disabled"}>
-      Finish shopping (${done.length} item${done.length === 1 ? "" : "s"})
+      Finish (${done.length} item${done.length === 1 ? "" : "s"})
     </button>
-    <p class="hint">Tap a row to check it off, 🗑️ to delete it. Finishing asks for the total
-      you paid, then moves checked items to History; unchecked items stay
-      on the list.</p>`;
+    `;
   return html;
 }
 
@@ -5325,7 +5298,7 @@ async function finishShopping() {
   const pricedSum = Math.round(
     bought.reduce((sum, i) => sum + itemTotal(i), 0) * 100) / 100;
   const entered = await amountDialog({
-    title: "Finish shopping",
+    title: "Finish",
     message: `${bought.length} checked item(s) will move to History. ` +
       "What was the total you paid?",
     value: pricedSum > 0 ? String(pricedSum) : "",
@@ -5408,10 +5381,8 @@ function bumpBoughtCount(item, save = true) {
 // ---------- Products tab ----------
 function manageCategoriesHtml() {
   return `<div class="card form-grid">
-    <div class="section-label" style="margin:0">🗂️ Grocery Categories</div>
-    <p class="hint" style="margin:0">Rename any category to your own
-      words — tap ✏️, type, ✓. It changes everywhere: Add tabs, Shop,
-      List and History.</p>
+    <div class="section-label" style="margin:0">🗂️ Categories</div>
+    
     ${allCategories().map((c) => `
       <div class="cat-manage-row">
         <span>${esc(c.emoji)}</span>
@@ -5446,12 +5417,8 @@ function productsView() {
   const ordered = [...categoryKeys().filter((c) => groups.has(c)),
                    ...[...groups.keys()].filter((c) => !categoryKeys().includes(c))];
 
-  return `<h2>🥦 Product Catalogue</h2>
-    <p class="hint" style="margin:0 2px 12px">Products are your saved
-      presets — name, category, unit and usual price. In the Add tab you
-      tap a product and it goes on the list with these details, so you
-      never type the same item twice. Tap a name or price to edit it
-      right there. Prices are always optional.</p>
+  return `<h2>🥦 Products</h2>
+    
     <form id="product-form" class="card form-grid">
       <div class="section-label" style="margin:0">🥦 New Product</div>
       <div class="form-row-3">
@@ -5466,10 +5433,10 @@ function productsView() {
         <label class="field">Category
           <select id="prod-category">${categoryOptionsHtml(
             state.productCategory === "all" ? "other" : state.productCategory)}</select></label>
-        <label class="field">Usual shop (optional)
+        <label class="field">Usual shop
           <input id="prod-shop"></label>
       </div>
-      <label class="field">Usual price (optional)
+      <label class="field">Usual price
         <input id="prod-price" type="number" min="0" step="any"></label>
       <button class="btn btn-primary btn-block" type="submit">Add product</button>
     </form>
@@ -5482,13 +5449,12 @@ function productsView() {
                value="${esc(state.productSearch)}" autocomplete="off"></label>
       ${categoryTabsHtml(state.productCategory, "cat")}
       <button id="seed-import" class="btn btn-ghost btn-block" type="button">
-        Import daily essentials (${(window.SEED_PRODUCTS || []).length} items — adds only missing ones)
+        Import essentials (${(window.SEED_PRODUCTS || []).length})
       </button>
     </div>
 
     ${visible.length === 0 ? `<div class="card empty">
-      <span class="big">🥦</span>No products match.<br>
-      Add one above or import the daily essentials set.</div>` : ""}
+      <span class="big">🥦</span>No products match.</div>` : ""}
     ${ordered.map((cat) => groupTitleHtml(cat) +
       groups.get(cat).sort(byName).map((p) => {
         const expanded = state.expandedProductId === p.id;
@@ -5521,7 +5487,7 @@ function productsView() {
               <select name="unit">${optionsHtml(UNITS, p.unit || "pcs", (u) => u)}</select></label>
           </div>
           <div class="form-row">
-            <label class="field">Usual shop (optional)
+            <label class="field">Usual shop
               <input name="shop" value="${esc(p.shop || "")}"></label>
             <label class="field">Emoji
               <input name="emoji" maxlength="4" value="${esc(p.emoji || "")}"></label>
@@ -5763,7 +5729,7 @@ function historyView() {
   const monthTotal = trips.reduce((sum, t) =>
     sum + (Number(t.total) || 0), 0);
   const head = foodHistoryChartHtml() +
-    `<h2>🧾 Grocery History — ${esc(monthLabel(ym))}</h2>` +
+    `<h2>🧾 History — ${esc(monthLabel(ym))}</h2>` +
     monthlyFoodStripHtml() +
     `<div class="total-bar"><span>🛒 Groceries ${esc(monthLabel(ym))} ` +
     `(${trips.length} trip${trips.length === 1 ? "" : "s"})</span>` +
@@ -5771,9 +5737,7 @@ function historyView() {
   if (!trips.length) {
     return head + `
       <div class="card empty"><span class="big">🧾</span>
-        No shopping trips in ${esc(monthLabel(ym))}.<br>
-        Use ‹ › above to view another month, or finish a trip in
-        the Shop tab.</div>`;
+        No trips in ${esc(monthLabel(ym))}.</div>`;
   }
   return head + trips.map((trip) => {
       const d = new Date(trip.date);
@@ -5814,9 +5778,7 @@ function historyView() {
               <input name="total" type="number" min="0" step="any"
                 inputmode="decimal" value="${esc(trip.total ?? "")}"></label>
           </div>
-          <p class="hint">Moving the date moves this trip's total to
-            that month's Groceries &amp; Dine Out budget in Money. ✨ Auto-saves as you
-            edit — ↩ Undo / Ctrl+Z brings it back.</p>
+          
           <div class="confirm-actions">
             <button type="button" class="btn btn-primary" data-trip-cancel>Done</button>
           </div>
@@ -5918,7 +5880,7 @@ function dineoutView() {
       <div class="form-row">
         <label class="field">Date
           <input name="date" type="date" value="${esc(dateInputValue(e.date))}"></label>
-        <label class="field">Note (optional)
+        <label class="field">Note
           <input name="note" value="${esc(e.note || "")}"
                  placeholder="e.g. family dinner"></label>
       </div>
@@ -5931,7 +5893,7 @@ function dineoutView() {
 
   return sectionHeroHtml("dineout") + `
     <form id="dineout-form" class="card form-grid">
-      <div class="section-label" style="margin:0">🍽️ Record Dine Out</div>
+      <div class="section-label" style="margin:0">🍽️ Add</div>
       <label class="field">What / where
         <input id="dineout-name" required autocomplete="off"
                placeholder="Type place — suggestions appear"></label>
@@ -5948,21 +5910,17 @@ function dineoutView() {
         ${[20, 50, 100, 200].map((v) => `<button type="button"
           class="btn btn-small btn-ghost" data-quick-amount="${v}">${v}</button>`).join("")}
       </div>
-      <label class="field">Note (optional)
+      <label class="field">Note
         <input id="dineout-note" placeholder="e.g. with family"></label>
       <button class="btn btn-primary btn-block" type="submit">
-        Add dine out</button>
-      <p class="hint" style="margin:0">Counts into the shared
-        Groceries &amp; Dine Out budget above (same budget as
-        Groceries) and records automatically in 💰 Money.</p>
+        Add</button>
+      
     </form>
     ${monthlyFoodStripHtml()}
     <div class="total-bar"><span>🍽️ Dine out ${esc(monthLabel(ym))}</span>
       <span class="amount">${money(monthTotal)}</span></div>
     ${!thisMonth.length ? `<div class="card empty" style="margin-top:14px">
-      <span class="big">🍽️</span>No dine-out entries in
-      ${esc(monthLabel(ym))}.<br>
-      Record one above, or use ‹ › to view another month.</div>` : ""}
+      <span class="big">🍽️</span>No entries in ${esc(monthLabel(ym))}.</div>` : ""}
     ${thisMonth.length ? `<div class="group-title">${esc(monthLabel(ym))}</div>` +
       thisMonth.map(entryHtml).join("") : ""}`;
 }
@@ -6209,7 +6167,7 @@ function petrolHistoryChartHtml() {
   const max = Math.max(1, ...rows.map((r) =>
     Math.max(r.budget, r.actual)));
   return `<div class="card">
-    <div class="section-label" style="margin:0">⛽ Petrol History — Last 6 Months</div>
+    <div class="section-label" style="margin:0">⛽ History</div>
     ${rows.map((r) => `<button type="button"
       class="petrol-chart-row ${r.ym === sel ? "selected" : ""}"
       data-petrol-month-set="${r.ym}">
@@ -6220,7 +6178,7 @@ function petrolHistoryChartHtml() {
       </span>
       <span class="petrol-chart-val">${money(r.actual)}${r.budget ? " / " + money(r.budget) : ""}</span>
     </button>`).join("")}
-    <p class="hint" style="margin:6px 0 0">Light bar = budget · dark bar = actual. Tap a month to view it.</p>
+    
   </div>`;
 }
 function petrolView() {
@@ -6271,7 +6229,7 @@ function petrolView() {
           <input name="station" value="${esc(e.station || "")}"
             placeholder="e.g. Aldrees"></label>
       </div>
-      <label class="field">Note (optional)
+      <label class="field">Note
         <input name="note" value="${esc(e.note || "")}"></label>
       ${autoSaveHintHtml}
       <div class="confirm-actions">
@@ -6283,7 +6241,7 @@ function petrolView() {
     ${petrolMonthSelectorHtml()}
     ${petrolFreezeBarHtml(ym)}
     <div class="card budget-card">
-      <div class="budget-head"><span>⛽ Petrol Budget — ${esc(monthLabel(ym))}</span>
+      <div class="budget-head"><span>⛽ Budget</span>
         <button type="button" class="btn btn-small btn-ghost"
           data-petrol-money>💰 Money</button></div>
       <div class="budget-remaining ${st.balance < 0 ? "over" : ""}">${
@@ -6301,12 +6259,10 @@ function petrolView() {
         <span>${st.litres ? st.litres + " L" : "— L"}</span>
         <span>${st.avgPrice ? money(st.avgPrice) + " /L avg" : "— /L"}</span>
       </div>
-      <p class="hint" style="margin:6px 0 0">Linked to Money →
-        Transportation → Petrol. Every record below adds to that
-        month's Petrol actual automatically.</p>
+      
     </div>
     <form id="petrol-form" class="card form-grid">
-      <div class="section-label" style="margin:0">Record Petrol Fill</div>
+      <div class="section-label" style="margin:0">Add fill</div>
       <div class="form-row">
         <label class="field">Amount paid (SAR)
           <input id="petrol-amount" type="text" data-amount-input
@@ -6317,28 +6273,26 @@ function petrolView() {
             ${frozen ? "disabled" : ""}></label>
       </div>
       <div class="form-row">
-        <label class="field">Litres (optional)
+        <label class="field">Litres
           <input id="petrol-litres" type="text" inputmode="decimal"
             placeholder="e.g. 40" ${frozen ? "disabled" : ""}></label>
-        <label class="field">Station (optional)
+        <label class="field">Station
           <input id="petrol-station" list="petrol-stations"
             placeholder="e.g. Aldrees" ${frozen ? "disabled" : ""}>
           <datalist id="petrol-stations">${stations.map((s) =>
             `<option value="${esc(s)}"></option>`).join("")}</datalist></label>
       </div>
-      <label class="field">Note (optional)
+      <label class="field">Note
         <input id="petrol-note" placeholder="e.g. full tank"
           ${frozen ? "disabled" : ""}></label>
       <button class="btn btn-primary btn-block" type="submit"
-        ${frozen ? "disabled" : ""}>⛽ Add Petrol Record</button>
-      ${frozen ? `<p class="hint" style="margin:0">🔒 This month is
-        frozen — 🔓 Unfreeze in Money tab to add or edit records.</p>` : ""}
+        ${frozen ? "disabled" : ""}>⛽ Add</button>
+      ${frozen ? `<p class="hint" style="margin:0">🔒 Frozen — unfreeze in Money.</p>` : ""}
     </form>
     ${petrolHistoryChartHtml()}
-    <div class="section-label">Petrol Records — ${esc(monthLabel(ym))}</div>
+    <div class="section-label">Records</div>
     ${!st.entries.length ? `<div class="card empty">
-      <span class="big">⛽</span>No petrol records in ${esc(monthLabel(ym))}.<br>
-      Record a fill above — it will appear in Money Petrol actual.</div>`
+      <span class="big">⛽</span>No records in ${esc(monthLabel(ym))}.</div>`
       : st.entries.map(entryHtml).join("")}`;
 }
 function bindPetrol() {
@@ -6527,7 +6481,7 @@ async function setPlanRowAmount(ym, row, field, value) {
   if (field === "actual" && (row === 135 || row === 136))
     return setManualTransferActual(ym, row, value);
   if (field === "actual" && [138, 139, 144, 145, 146, 147].includes(row)) {
-    toast("🔁 Transfer detail is in 🏦 Bank tab — edit To SL / charge there, conversion updates automatically");
+    toast("🔁 Edit in 🏦 Bank");
     render(); return;
   }
   if (undoTxnDepth === 0 && !applyingUndo)
@@ -7136,7 +7090,7 @@ async function deleteCustomLine(ym, key) {
   if (!line) return;
   if (!await confirmDialog(
       `Remove “${line.sub}” from ${planLabel(ym)}? ` +
-      "You can undo with ↩ Undo / Ctrl+Z.", "Remove")) return;
+      "↩ Undo available.", "Remove")) return;
   await withMoneyUndo(
     `Remove item — ${line.sub} (${planLabel(ym)})`,
     { plans: [ym] }, async () => {
@@ -7243,18 +7197,14 @@ function newItemDraftHtml(ym) {
           inputmode="decimal" placeholder="0.00"
           value="${esc(d.actual)}"></label>
     </div>
-    ${d.currency === "LKR" ? `<p class="hint" style="margin:0">
-      LKR ÷ rate = SAR recorded, with LKR + rate kept.</p>` : ""}
+    ${d.currency === "LKR" ? `` : ""}
     <label class="new-item-future">
       <input id="new-item-future" type="checkbox" ${
         d.future ? "checked" : ""}>
       Also copy budget to future forecast months${
         futureCount ? " (" + futureCount + ")" : " (none yet)"}
     </label>
-    <p class="hint" style="margin:0">✨ Auto-saves as you edit
-      (tap away / Enter) — no Save button. It counts in the group
-      subtotal, Total Expenses and End Balance. ↩ Undo / Ctrl+Z
-      recalls it.</p>
+    
     <div class="confirm-actions">
       <button type="button" class="btn btn-ghost"
         data-close-new-item>Close</button>
@@ -7521,7 +7471,7 @@ function quickPanelHtml(ym, it, opts = {}) {
         ${state.moneyQuickCurrency==="LKR" ? `<label class="quick-rate">1 SAR = <input class="quick-rate-input" name="rate" type="text" data-amount-input inputmode="decimal" value="${esc(draft.rate || state.moneyQuickRate || slRate())}" aria-label="LKR per 1 SAR"> LKR</label>` : ""}
       </div>
       <input class="quick-note" name="note" type="text" autocomplete="off"
-        placeholder="Note (optional)" value="${esc(draft.note)}"
+        placeholder="Note" value="${esc(draft.note)}"
         aria-label="Note for ${esc(it.name)}">
       <button type="submit" class="btn btn-primary quick-btn">${
         mode === "set" ? "Set" : "＋ Add"}</button>
@@ -7993,8 +7943,7 @@ function loanCumulativeHtml(ym) {
   if (!rows.length) return "";
   return `<div class="card money-budget-card">
     <div class="budget-head"><span>🤝 Loan balances (cumulative to ${esc(planLabel(ym))})</span></div>
-    <p class="hint" style="margin:4px 0">Positive = received / owed back ·
-      negative = paid out more than received. Full detail in 🤝 Loan tab.</p>` +
+    ` +
     rows.map(([name, v]) => `<div class="money-sub-row">
       <span class="money-sub-name">${esc(name)}</span>
       <span class="money-sub-spent ${v < 0 ? "money-over" : "money-in"}">${mny(v)}</span>
@@ -8704,15 +8653,15 @@ function slTransferLedgerHtml(ym) {
     </div>`;
   };
   return `<div class="card accounts-card sl-ledger">
-    <div class="budget-head"><span>🔁 Transfer Ledger — ${showAll ? "ALL entries" : esc(planLabel(ym))} (${visible.length})</span>
-    <span class="meta">average SL rate ${L.avgRate ? L.avgRate.toFixed(2) : "—"} (info only) · SAR at manual rate ${slRate()}</span></div>
+    <div class="budget-head"><span>🔁 Ledger (${visible.length})</span>
+    <span class="meta">Avg ${L.avgRate ? L.avgRate.toFixed(2) : "—"} · Rate ${slRate()}</span></div>
     <div class="living-toggle ledger-scope" role="group" aria-label="Ledger scope">
-      <button type="button" data-ledger-scope="month" class="${showAll ? "" : "active"}">📅 This month (${allRows.filter((r) => r.ym === ym || r.undated || !r.ym).length})</button>
-      <button type="button" data-ledger-scope="all" class="${showAll ? "active" : ""}">🧾 All entries (${allRows.length})</button>
+      <button type="button" data-ledger-scope="month" class="${showAll ? "" : "active"}">📅 Month (${allRows.filter((r) => r.ym === ym || r.undated || !r.ym).length})</button>
+      <button type="button" data-ledger-scope="all" class="${showAll ? "active" : ""}">🧾 All (${allRows.length})</button>
     </div>
-    <p class="hint" style="margin:4px 0">Every entry shows here — Manual, Linked and Imported. Tap an entry to edit it.</p>
-    ${visible.length ? visible.map(row).join("") : `<p class="hint">No transfer entries ${showAll ? "yet" : "this month — tap 🧾 All entries to see every month"}.</p>`}
-    <div class="account-row account-total"><span class="account-name">SL month: SAR sent / LKR received / average rate</span>
+    
+    ${visible.length ? visible.map(row).join("") : ``}
+    <div class="account-row account-total"><span class="account-name">SL month</span>
       <span class="account-bal">${mny(L.month.sar, " SAR")} · ${mny(L.month.lkr, " LKR")} · ${L.monthAvg ? L.monthAvg.toFixed(2) : "—"}</span></div>
     <div class="account-row account-total"><span class="account-name">SL final transfer amount (all) / Average exchange rate</span>
       <span class="account-bal">${mny(L.all.sar, " SAR")} · ${L.avgRate ? L.avgRate.toFixed(2) : "—"} LKR/SAR</span></div>
@@ -8723,14 +8672,14 @@ function slTransferLedgerHtml(ym) {
 function accountsHtml() {
   if (!state.accountsLoaded) {
     return `<div class="card accounts-card">
-    <div class="budget-head"><span>🏦 Bank Accounts &amp; Balances</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
+    <div class="budget-head"><span>🏦 Bank</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
     <div class="account-row"><span class="account-name">Loading balances…</span>
       <span class="account-bal">—</span></div>
     <div class="account-row account-total inhand-total">
-      <span class="account-name">💵 Total in hand (all accounts)</span>
+      <span class="account-name">💵 Total in hand</span>
       <span class="account-bal">—</span></div>
     <div class="account-row tally-row">
-      <span class="account-name">⚖️ Variance (in hand − End Balance tally)</span>
+      <span class="account-name">⚖️ Variance</span>
       <span class="account-bal">—</span></div>
   </div>`;
   }
@@ -8748,19 +8697,16 @@ function accountsHtml() {
       <button type="button" class="icon-btn account-del-btn"
         data-del-account="${esc(a.id)}"
         aria-label="Delete account ${esc(a.name)}"
-        title="🗑️ Delete this bank account (confirm first, history kept, ↩ Undo restores)">🗑️</button></div>`;
+        title="Delete account">🗑️</button></div>`;
     return `<div class="card accounts-card">
-    <div class="budget-head"><span>🏦 Bank Accounts &amp; Balances</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
-    <p class="hint" style="margin:4px 0 8px">⚠️ Balances are
-      missing — re-import your budget file (Money → ⚙️ More →
-      Import) or tap an account to set its balance. Variance
-      shows once balances are back.</p>
+    <div class="budget-head"><span>🏦 Bank</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
+    <p class="hint" style="margin:4px 0 8px">⚠️ Balances missing — tap account to set.</p>
     ${accts0.map(row0).join("")}
     <div class="account-row account-total inhand-total">
-      <span class="account-name">💵 Total in hand (all accounts)</span>
+      <span class="account-name">💵 Total in hand</span>
       <span class="account-bal">—</span></div>
     <div class="account-row tally-row">
-      <span class="account-name">⚖️ Variance (in hand − End Balance tally)</span>
+      <span class="account-name">⚖️ Variance</span>
       <span class="account-bal">—</span></div>
   </div>`;
   }
@@ -8786,11 +8732,11 @@ function accountsHtml() {
       <button type="button" class="icon-btn account-del-btn"
         data-del-account="${esc(a.id)}"
         aria-label="Delete account ${esc(a.name)}"
-        title="🗑️ Delete this bank account (confirm first, history kept, ↩ Undo restores)">🗑️</button>
+        title="Delete account">🗑️</button>
     </div>`;
   };
   return `<div class="card accounts-card">
-    <div class="budget-head"><span>🏦 Bank Accounts &amp; Balances</span>
+    <div class="budget-head"><span>🏦 Bank</span>
       <span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label>
       <button type="button" class="btn btn-small" data-new-transfer>
         🔁 Transfer</button></span></div>
@@ -8801,11 +8747,11 @@ function accountsHtml() {
     ${sl.map(row).join("")}
     ${sw ? row(sw) : ""}
     <div class="account-row account-total inhand-total">
-      <span class="account-name">💵 Total in hand (all accounts)</span>
+      <span class="account-name">💵 Total in hand</span>
       <span class="account-bal">${mny(inHand, " SAR")}</span></div>
     <div class="account-row tally-row ${Math.abs(tally) > 0.005
         ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}">
-      <span class="account-name">⚖️ Variance (in hand − End Balance tally)
+      <span class="account-name">⚖️ Variance
         <small class="money-area">${Math.abs(tally) <= 0.005
           ? "✓ everything recorded"
           : tally < 0
@@ -8813,16 +8759,7 @@ function accountsHtml() {
             : "money came in — income not recorded?"}</small></span>
       <span class="account-bal ${tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
 mnySigned(tally, " SAR")}</span></div>
-    <p class="hint" style="margin:6px 0 0">Tap a bank name to rename it,
-      🗑️ deletes the account (confirm first, transfer history kept,
-      ↩ Undo restores). Tap a balance to set it.
-      Transfers update both accounts automatically — an SL
-      transfer deducts SAR sent + charges from the Saudi account
-      you choose and adds the LKR to SL Bank. Splitwise
-      balance updates Loan → Short Term (Splitwise) in the current
-      month (actual + budget) and next month budget automatically,
-      exactly as your sheet equation. Splitwise is not counted in
-      Total in hand (sheet BQ8).</p>
+    
   </div>`;
 }
 
@@ -9089,7 +9026,7 @@ async function handleAccountsResetFile(file) {
   if (!await confirmDialog(
       "Reset bank account balances from your Excel import file? " +
       "Only bank accounts change — months and templates stay. " +
-      "You can undo with ↩ Undo / Ctrl+Z.", "Reset accounts")) return;
+      "↩ Undo available.", "Reset accounts")) return;
   try {
     const data = JSON.parse(await file.text());
     const accts = await importAccountsOnly(data);
@@ -9414,26 +9351,13 @@ function templatesEditorHtml(ym) {
       data-add-forecast-apply>
       ＋ Add new forecast month (${esc(monthLabel(nextNew))}) +
       apply ${which.toUpperCase()}</button>
-    <p class="hint" style="margin:0">Only future forecast months
-      change — past and current never change. Every apply
-      auto-saves and ↩ Undo / Ctrl+Z recalls it.</p>
+    
   </div>`;
   return `${corrupted ? `<div class="tpl-warning" role="alert">
       ⚠️ Template values look corrupted — Single and Family are
       identical on every row. Reset from your Excel import file
       below; your months and accounts will not change.</div>` : ""}
-    <p class="hint tpl-hint">Amounts exactly as your Excel
-      template table (Budget BW:BY). Edit, then Apply — only future
-      forecast months change, each by its Single/Family status.
-      Past and current months never change. “—” = blank in Excel
-      (applies as 0). Rows marked ref are in your Excel table but
-      have no forecast formula, so Apply does not overwrite them.
-      🇱🇰 SL items (To Selma, SLT, Sathka, To Home) show LKR +
-      SAR at 1 SAR = ${slRate()} LKR — tap to edit the LKR amount;
-      changing the rate updates template SAR and forecast.
-      The Food/Living Expense row becomes that month's shared
-      Groceries &amp; Dine Out budget. Edits auto-save (tap away / Enter); ↩ Undo /
-      Ctrl+Z recalls template edits and Apply.</p>
+    
     <form id="tpl-new-item-form" class="tpl-new-item">
       <div class="section-label" style="margin:0">＋ New template item</div>
       <div class="form-row">
@@ -9460,10 +9384,7 @@ function templatesEditorHtml(ym) {
       </div>
       <button type="submit" class="btn btn-primary btn-block">
         ＋ Add item to Template + Money</button>
-      <p class="hint" style="margin:0">The new item appears in the
-        Money dropdown list, search and its category straight away;
-        Apply sets its forecast budget (Single/Family). LKR amounts
-        stay linked to 1 SAR = ${slRate()} LKR.</p>
+      
     </form>
     ${applyPanel}
     <div class="tpl-row tpl-head"><span class="tpl-name">Item</span>
@@ -9479,13 +9400,8 @@ function templatesEditorHtml(ym) {
       ↺ Reset template from Excel import file
       <input type="file" accept=".json,application/json" hidden
         data-template-reset-file></label>
-    <p class="hint" style="margin:6px 0 0">Choose your private
-      budget-import.json — only the Single/Family template is
-      restored. Months, accounts and balances stay untouched.</p>
-    <p class="hint" style="margin:10px 0 0">Use the three
-      <strong>Apply template</strong> choices at the top:
-      selected month, ALL forecast months, or add a new forecast
-      month + apply.</p>`;
+    
+    `;
 }
 function moneyExtrasHtml(ym, s) {
   // Collapsed into ⚙️ More: chart, loan balances, export.
@@ -9593,7 +9509,7 @@ function bindTemplateControls(root, ymNow) {
     if (await confirmDialog(
       `Apply ${which.toUpperCase()} template to selected month ` +
       `${planLabel(selectedTarget)}? Only that month changes. ` +
-      "You can undo with ↩ Undo / Ctrl+Z.", "Apply to selected")) {
+      "↩ Undo available.", "Apply to selected")) {
       try {
         await applyTemplate(selectedTarget, which);
         renderTemplatePopup();
@@ -9604,7 +9520,7 @@ function bindTemplateControls(root, ymNow) {
     if (await confirmDialog(
       `Apply ${which.toUpperCase()} template to ALL ` +
       `${futureMonths.length} forecast months? Past and current ` +
-      "months will not change. You can undo with ↩ Undo / Ctrl+Z.",
+      "months will not change. ↩ Undo available.",
       "Apply to ALL forecast")) {
       try {
         await applyTemplatesToForecast(which);
@@ -9843,9 +9759,9 @@ function expenseWindowHtml(ym) {
       <span class="expense-cell">Bal</span></div>
     ${loanSection}
     <div class="expense-section"><div class="expense-section-head"><span>⚖️ End Balance — current & forecast</span></div>${endBalanceFullListHtml(allMonths, ym, "data-expense-month")}</div>
-    ${sections || `<p class="hint">No recorded expenses this month yet — add one below.</p>`}
+    ${sections || ``}
     ${frozen ? "" : `<div class="expense-add">
-      <div class="section-label">＋ Add expense item</div>
+      <div class="section-label">＋ Add item</div>
       <div class="form-row">
         <label class="field">Search item
           <input id="expense-add-search" autocomplete="off"
@@ -9975,7 +9891,7 @@ function bindExpenseWindowControls(root) {
       const box = root.querySelector("#expense-add-results");
       if (!box) return;
       if (!q) { box.innerHTML =
-        `<p class="hint">Type an item name, tap it, amounts above are added instantly.</p>`; return; }
+        ``; return; }
       const items = expenseWindowGroups(ym, moneySummary(ym))
         .flatMap((sec)=>sec.groups.flatMap((g)=>g.items))
         .filter((it)=>it.name.toLowerCase().includes(q) ||
@@ -9992,7 +9908,7 @@ function bindExpenseWindowControls(root) {
               customKey: it.kind ? null : (it.customKey || null) }))}</span>
           <span class="suggest-meta">Budget ${mny(it.budget)} · Actual ${mny(it.actual)}</span>
         </button>`;}).join("")
-        : `<p class="hint">No item matches — use ＋ New item in Money to create it.</p>`;
+        : ``;
       box.querySelectorAll("[data-expense-add]").forEach((b)=>
         b.onclick = async () => {
           const [kind,id,name] = b.dataset.expenseAdd.split("|");
@@ -10094,7 +10010,7 @@ function endBalanceHeroHtml(ym, s) {
     <button type="button" class="endbar-main endbar-click"
       data-end-balance-month="${esc(ym)}"
       title="Tap: Total Expenses breakdown — identify & edit instantly">
-      <span>${mainLabel} · ${esc(planLabel(ym))} · tap: expenses ›</span>
+      <span>${mainLabel} · ${esc(planLabel(ym))} ›</span>
       <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
     </button>
     ${future
@@ -10125,7 +10041,7 @@ function moneySummaryCardHtml(ym, s) {
             ? "✓ confirmed" : "Budget starting")
       : typeof v === "object"
         ? (future ? "Actual " + mny(v.actual) : "Budget " + mny(v.budget)) : "";
-    const inner = `<span>${label}${clickable ? " · tap: expenses ›" : ""}</span><strong class="${mainV<0?"neg":""}">${mny(mainV)}</strong><small>${small}</small>`;
+    const inner = `<span>${label}${clickable ? " ›" : ""}</span><strong class="${mainV<0?"neg":""}">${mny(mainV)}</strong><small>${small}</small>`;
     return clickable
       ? `<button type="button" class="summary-stat summary-stat-click" data-end-balance-month="${esc(ym)}" title="Tap: Total Expenses breakdown">${inner}</button>`
       : `<div class="summary-stat">${inner}</div>`;
@@ -10152,7 +10068,7 @@ function moneySummaryCardHtml(ym, s) {
     </button>`;
   return `<div class="card summary-prev">
     <div class="summary-prev-head"><span>📊 Money Summary — ${esc(planLabel(ym))}</span><span class="meta">${s.plan?.livingWith?"Living: "+esc(s.plan.livingWith):""}</span></div>
-    <button type="button" class="summary-hero summary-hero-click" data-end-balance-month="${esc(ym)}" title="Tap: Total Expenses breakdown — identify & edit instantly"><span>${future?"🔮 Projected End Balance":"⚖️ End Balance"} · tap: expenses ›</span>
+    <button type="button" class="summary-hero summary-hero-click" data-end-balance-month="${esc(ym)}" title="Tap: Total Expenses breakdown — identify & edit instantly"><span>${future?"🔮 Projected End Balance":"⚖️ End Balance"} ›</span>
       <strong class="${main<0?"neg":""}">${mny(main)}</strong>
       <small>Budget end ${mny(s.endBalance.budget)} · Actual end ${mny(s.endBalance.actual)}</small></button>
     <div class="summary-stats">
@@ -10232,7 +10148,7 @@ function forecastStripHtml(ym) {
             " ’$1").replace(/(\w{3})\w*/, "$1"))}</span>
         <span class="fc-delta">forecast</span>
       </button></div>
-    <p class="hint forecast-hint">12 months shown · scroll for more · tap a month: expenses</p>
+    
     ${list}
     ${state.showForecastList ? `<button type="button"
       class="forecast-list-row forecast-add-row" data-add-forecast>
@@ -10486,7 +10402,7 @@ function bankTransferManualRecordsHtml(ym) {
       inMonth(e.date, ym) && isManualBankTransferEntry(e))
     .sort((a, b) => (b.date || 0) - (a.date || 0));
   if (!list.length)
-    return `<p class="hint" style="margin:6px 0 0">No manual Bank Transfer entries in ${esc(planLabel(ym))} yet.</p>`;
+    return ``;
   const rows = list.map((e) => {
     const contrib = manualBankTransferContribution(e, ym);
     const label = e.customKey === INTERNAL_CHARGE_KEY
@@ -10503,7 +10419,7 @@ function bankTransferManualRecordsHtml(ym) {
         : mny(contrib)} SAR</span>
       ${frozen ? "" : `<button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete manual entry">🗑️</button>`}</div>`;
   }).join("");
-  return `<div class="section-label" style="margin:10px 0 2px">🧾 Manual records — ${esc(planLabel(ym))} (${list.length})</div>${rows}`;
+  return `<div class="section-label" style="margin:10px 0 2px">🧾 Records (${list.length})</div>${rows}`;
 }
 function bankTransferManualHtml(ym) {
   if (state.bankTransferOpenYm !== ym) return "";
@@ -10513,16 +10429,16 @@ function bankTransferManualHtml(ym) {
   const frozen = isMonthFrozen(ym);
   return `<div id="bank-transfer-panel" class="bank-transfer-panel">
     <form id="bank-transfer-form" class="form-grid">
-      <div class="section-label" style="margin:0">🏦 Bank Transfer (Manual) — ${esc(planLabel(ym))}</div>
-      <p class="hint" style="margin:0">Manual expense in Money only — bank accounts / Bank ledger do not move. For an account transfer use ＋ on the Linked line.</p>
-      ${frozen ? `<p class="hint" style="margin:0">🔒 ${esc(planLabel(ym))} frozen — unfreeze in Money to add/edit.</p>` : ""}
+      <div class="section-label" style="margin:0">🏦 Bank Transfer (Manual)</div>
+      
+      ${frozen ? `<p class="hint" style="margin:0">🔒 Frozen — unfreeze in Money.</p>` : ""}
       <div class="form-row">
         <label class="field">Amount (SAR)
           <input id="bank-transfer-amount" type="text" data-amount-input inputmode="decimal" placeholder="0.00" value="${esc(d.amount)}" ${frozen ? "disabled" : ""}></label>
         <label class="field">Date
           <input id="bank-transfer-date" type="date" value="${esc(d.date)}" ${frozen ? "disabled" : ""}></label>
       </div>
-      <label class="field">Note (optional)
+      <label class="field">Note
         <input id="bank-transfer-note" autocomplete="off" value="${esc(d.note)}" ${frozen ? "disabled" : ""}></label>
       <div class="confirm-actions">
         <button type="button" class="btn btn-ghost" data-bank-transfer-close>Close</button>
@@ -10581,7 +10497,7 @@ function loanDetailEditHtml(e) {
   const sel = (name, opts, val) => `<select data-loan-field="${name}" ${frozen ? "disabled" : ""}>${opts.map(([v, l]) =>
     `<option value="${esc(v)}" ${v === val ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
   return `<div class="loan-edit" data-loan-edit-row="${esc(e.id)}">
-    ${frozen ? `<p class="hint" style="margin:0">🔒 Frozen month — unfreeze in Money to edit.</p>` : ""}
+    ${frozen ? `<p class="hint" style="margin:0">🔒 Frozen — unfreeze in Money.</p>` : ""}
     <div class="form-row">
       <label class="field">Person ${sel("person",
         [...persons.map((p) => [p, p]), ["__new__", "＋ New person…"]],
@@ -10656,7 +10572,7 @@ function loanRecordRowHtml(e) {
             value="${esc(e.amountOriginal ?? Math.abs(e.amountSar || 0))}"
             data-loan-quick-amt="${esc(e.id)}"
             aria-label="Edit ${esc(e.person || e.sub)} loan amount (${esc(e.kind === "rate-change" ? "LKR" : (e.currency || "SAR"))})"
-            title="Tap amount to edit instantly — tap row for every field"><small>${esc(e.kind === "rate-change" ? "LKR" : (e.currency || "SAR"))}</small>`}</div>
+            title="Edit"><small>${esc(e.kind === "rate-change" ? "LKR" : (e.currency || "SAR"))}</small>`}</div>
     <button type="button" class="loan-delete-btn"
       data-del-loan-detail="${esc(e.id)}" ${frozen ? "disabled" : ""}
       aria-label="Delete loan record ${esc(e.person || e.sub)}"
@@ -10991,7 +10907,7 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
   const future = isFutureMonth(ym);
   const budget = budgetOnly || future;
   return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form" data-loan-instant-ym="${esc(ym)}"${budgetOnly ? ` data-loan-budget-only="1"` : ""}>
-      <div class="section-label loan-add-label">＋ Add loan — ${esc(planLabel(ym))}${budgetOnly ? " · Budget only" : ""}</div>
+      <div class="section-label loan-add-label">＋ Loan${budgetOnly ? " · Budget" : ""}</div>
       <div class="loan-instant-row">
         <label class="field">Person
           <input name="person" list="loan-persons-${esc(suffix)}" autocomplete="off"
@@ -11598,8 +11514,8 @@ function bankChargesHtml(ym) {
       <button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete charge">🗑️</button></div>`;
   }).join("");
   return `<div class="card accounts-card"><div class="budget-head"><span>🧾 Bank Charges — ${esc(planLabel(ym))}</span></div>
-    ${rows || `<p class="hint">No bank charges this month — enter the charge amount manually in Record Transfer above.</p>`}
-    <p class="hint" style="margin:4px 0 0">Charges count in Money → Expenses → Bank Transfer (Linked; Internal Bank Charge typed in Money counts in Manual) — detail lives here in Bank.</p></div>`;
+    ${rows || ``}
+    </div>`;
 }
 function transferBudgetHtml(ym) {
   const s = moneySummary(ym);
@@ -11609,9 +11525,9 @@ function transferBudgetHtml(ym) {
     <span class="meta">Money: Expenses → Bank Transfer</span></div>
     <div class="account-row"><span class="account-name">To SL budget</span><span class="account-bal">${frozen?mny(s.comp[135]?.budget||0):cell(135)}</span></div>
     <div class="account-row"><span class="account-name">SL Bank Charge budget</span><span class="account-bal">${frozen?mny(s.comp[136]?.budget||0):cell(136)}</span></div>
-    <div class="account-row"><span class="account-name">🏦 Bank Transfer (Manual) — Money only</span><span class="account-bal">Budget ${mny(s.bankTransferManual?.budget||0)} · Actual ${mny(s.bankTransferManual?.actual||0)}</span></div>
-    <div class="account-row"><span class="account-name">🔗 Bank Transfer (Linked) — this Bank section</span><span class="account-bal">Budget ${mny(s.bankTransferLinked?.budget||0)} · Actual ${mny(s.bankTransferLinked?.actual||0)}</span></div>
-    <div class="account-row account-total"><span class="account-name">Bank Transfer total (Money → Expenses)</span><span class="account-bal">Budget ${mny(s.comp[141]?.budget||0)} · Actual ${mny(s.comp[141]?.actual||0)}</span></div></div>`;
+    <div class="account-row"><span class="account-name">🏦 Manual</span><span class="account-bal">Budget ${mny(s.bankTransferManual?.budget||0)} · Actual ${mny(s.bankTransferManual?.actual||0)}</span></div>
+    <div class="account-row"><span class="account-name">🔗 Linked</span><span class="account-bal">Budget ${mny(s.bankTransferLinked?.budget||0)} · Actual ${mny(s.bankTransferLinked?.actual||0)}</span></div>
+    <div class="account-row account-total"><span class="account-name">Total</span><span class="account-bal">Budget ${mny(s.comp[141]?.budget||0)} · Actual ${mny(s.comp[141]?.actual||0)}</span></div></div>`;
 }
 function bankView() {
   const ym = state.moneyMonth || currentMonthKey();
@@ -11664,8 +11580,7 @@ function bankView() {
         <span class="account-bal"><input class="sl-rate-input"
           data-sl-rate type="text" data-amount-input inputmode="decimal"
           value="${slRate()}" aria-label="LKR per 1 SAR"> LKR</span></div>
-      <p class="hint" style="margin:4px 0 0">Manual rate links forecast
-        SL items, template and SL Bank SAR. Past actual stays fixed.</p>
+      
     </div>
     <form id="money-form" class="card form-grid">
       <div class="section-label" style="margin:0">🔁 Record Transfer</div>
@@ -11686,27 +11601,27 @@ function bankView() {
                  value="${dateInputValue(Date.now())}"></label>
       </div>
       ${cross ? `<div class="form-row">
-        <label class="field">🇱🇰 Exchange rate (1 SAR = ? LKR)
+        <label class="field">🇱🇰 Rate (1 SAR = ? LKR)
           <input id="money-rate" type="text" data-amount-input
                  inputmode="decimal" value="${slRate()}"
                  aria-label="Exchange rate, LKR per 1 SAR"></label>
         <label class="field">${toAcct.id === "sl-bank"
-            ? "SL Bank Charge" : "Bank charges"} (${esc(fromAcct.currency)}, optional)
+            ? "SL Bank Charge" : "Bank charges"} (${esc(fromAcct.currency)})
           <input id="money-charges" type="text" data-amount-input
                  inputmode="decimal" placeholder="0.00"></label>
       </div>
       <p class="hint" id="transfer-preview" style="margin:0">${toAcct.id === "sl-bank"
-        ? `Enter SAR amount — rate 1 SAR = ${slRate()} LKR. Automatic: ${esc(fromAcct.name)} deducted SAR sent + charges, SL Bank credited LKR received, charge records in Money → SL Bank Charge.`
-        : `Enter LKR amount — rate 1 SAR = ${slRate()} LKR, SAR received = LKR ÷ rate. Automatic: SL Bank deducted LKR sent + charges, ${esc(toAcct.name)} credited SAR received.`}</p>`
+        ? `1 SAR = ${slRate()} LKR`
+        : `1 SAR = ${slRate()} LKR`}</p>`
       : `<label class="field">Bank charges (${esc(fromAcct.currency)},
-          optional — Internal Bank Charge)
-          <span class="hint">Both accounts adjust automatically.</span>
+          Internal Bank Charge)
+          
           <input id="money-charges" type="text" data-amount-input
                  inputmode="decimal" placeholder="0.00"></label>`}
-      <label class="field">Note (optional)
+      <label class="field">Note
         <input id="money-note" autocomplete="off"></label>
       <button class="btn btn-primary btn-block" type="submit">
-        🔁 Record transfer</button>
+        🔁 Transfer</button>
     </form>
     ${slTransferLedgerHtml(ym)}
     ${bankChargesHtml(ym)}
@@ -11835,13 +11750,11 @@ function moneyView() {
           <input name="charges" type="text" data-amount-input inputmode="decimal"
                  value="${esc(e.charges ?? "")}" placeholder="0.00"></label>
       </div>
-      <p class="hint" style="margin:0">Editing adjusts both bank
-        accounts, Money Transfer rows and the SL ledger
-        automatically. Delete reverses them; ↩ Undo restores.</p>` : ""}
+      ` : ""}
       <div class="form-row">
         <label class="field">Date
           <input name="date" type="date" value="${esc(dateInputValue(e.date))}"></label>
-        <label class="field">Note (optional)
+        <label class="field">Note
           <input name="note" value="${esc(e.note || "")}"></label>
       </div>
       ${autoSaveHintHtml}
@@ -11947,7 +11860,7 @@ function moneyView() {
     ${moneySummaryCardHtml(ym, s)}
     ${forecastStripHtml(ym)}
     ${state.showMoneyMore ? `<div class="card form-grid money-more">
-      <div class="section-label" style="margin:0">⚙️ Money Tools</div>
+      <div class="section-label" style="margin:0">⚙️ Tools</div>
       <div class="form-row">
         <label class="btn btn-small" style="text-align:center">📥 Import budget file
           <input id="budget-import-file" type="file" accept=".json,application/json" hidden></label>
@@ -11962,10 +11875,7 @@ function moneyView() {
       ${moneyExtrasHtml(ym, s)}
       <button type="button" class="btn btn-primary btn-block"
         data-new-item="daily-living">＋ New item in Money</button>
-      <p class="hint" style="margin:0">Add a custom item to any
-        group (name, budget, actual). It auto-saves and counts in
-        the group subtotal, Total Expenses and End Balance.
-        ↩ Undo / Ctrl+Z recalls any Money change.</p>
+      
     </div>` : ""}
     <button type="button" class="btn btn-primary btn-block add-entry-toggle"
       data-toggle-add-entry aria-expanded="${state.showAddEntry}">
@@ -12019,31 +11929,31 @@ function moneyView() {
           <input id="money-date" type="date" value="${todayStr}"></label>
       </div>
       ${f.type === "transfer" && crossCurrency ? `<div class="form-row">
-        <label class="field">🇱🇰 Exchange rate (1 SAR = ? LKR)
+        <label class="field">🇱🇰 Rate (1 SAR = ? LKR)
           <input id="money-rate" type="text" data-amount-input
                  inputmode="decimal" value="${slRate()}"
                  aria-label="Exchange rate, LKR per 1 SAR"></label>
         <label class="field">${toAcct.id === "sl-bank"
-            ? "SL Bank Charge" : "Bank charges"} (${esc(fromAcct.currency)}, optional)
+            ? "SL Bank Charge" : "Bank charges"} (${esc(fromAcct.currency)})
           <input id="money-charges" type="text" data-amount-input
                  inputmode="decimal" placeholder="0.00"></label>
       </div>
       <p class="hint" id="transfer-preview" style="margin:0">${toAcct.id === "sl-bank"
-        ? `Enter SAR amount — rate 1 SAR = ${slRate()} LKR. Automatic: ${esc(fromAcct.name)} is deducted SAR sent + charges, SL Bank is credited the LKR received, and the charge records in Money → SL Bank Charge.`
-        : `Enter LKR amount — rate 1 SAR = ${slRate()} LKR, SAR received = LKR ÷ rate. Automatic: SL Bank is deducted LKR sent + charges and ${esc(toAcct.name)} is credited the SAR received.`}</p>` : ""}
+        ? `1 SAR = ${slRate()} LKR`
+        : `1 SAR = ${slRate()} LKR`}</p>` : ""}
       ${f.type === "transfer" && !crossCurrency ? `<label class="field">
-        Bank charges (${esc(fromAcct.currency)}, optional — Internal Bank Charge)
-        <span class="hint">Both accounts adjust automatically.</span>
+        Bank charges (${esc(fromAcct.currency)})
+        
         <input id="money-charges" type="text" data-amount-input
                inputmode="decimal" placeholder="0.00"></label>` : ""}
-      <label class="field">Note (optional)
+      <label class="field">Note
         <input id="money-note" autocomplete="off" placeholder="e.g. June rent"></label>
       <button class="btn btn-primary btn-block" type="submit">${
-        f.type === "transfer" ? "🔁 Record transfer" : "Add entry"}</button>
+        f.type === "transfer" ? "🔁 Transfer" : "Add entry"}</button>
     </form>` : ""}
-    ${typeSections ? `<div class="section-label">🧾 Money Entries — ${esc(planLabel(ym))}</div>
+    ${typeSections ? `<div class="section-label">🧾 Entries</div>
       ${typeSections}` : ""}
-    <div class="section-label">📊 Budget vs Actual — ${esc(planLabel(ym))}</div>
+    <div class="section-label">📊 Budget / Actual</div>
     ${moneyCatTabsHtml(ym, s, "summary")}
     ${budgetVsActualHtml(ym, s)}</div>`;
 }
@@ -12467,7 +12377,7 @@ function bindMoney() {
         `Import ${data.months.length} months (${first.label || first.month} → ` +
         `${last.label || last.month}), ${lines} budget/actual lines? ` +
         `Existing plan months with the same month will be replaced. ` +
-        `You can undo this afterwards with ↩ Undo / Ctrl+Z.`,
+        `↩ Undo available.`,
         "Import");
       if (!ok) return;
       const n = await importBudgetData(data);
@@ -12691,7 +12601,7 @@ function bindMoney() {
     const plan = state.monthPlans[ym];
     if (plan && await confirmDialog(
         `Remove “${sub}” from ${planLabel(ym)}? ` +
-        "You can undo with ↩ Undo / Ctrl+Z.", "Remove")) {
+        "↩ Undo available.", "Remove")) {
       const before = captureUndoPatch({ plans: [ym] });
       plan.lines = plan.lines.filter((l) => !(l.group === group && l.sub === sub));
       await saveMonthPlan(ym);
@@ -13020,7 +12930,7 @@ function bindMoney() {
     if (e && !guardMonthOpen(monthKeyOf(e.date))) return;
     if (e && await confirmDialog(
       `Delete ${MONEY_TYPES[e.type] || ""} entry “${e.sub}” (${money(e.amount)})? ` +
-      "You can undo with ↩ Undo / Ctrl+Z.",
+      "↩ Undo available.",
       "Delete")) {
       const before = captureUndoPatch({ docs: { money: [e.id] } });
       await deleteDocById("money", e.id);
@@ -13479,7 +13389,7 @@ async function boot() {
     $("#login-button").textContent = signup ? "Create account" : "Sign in";
     authToggle.textContent = signup
       ? "Already have an account? Sign in"
-      : "New here? Create account";
+      : "Create account";
     const sub = $("#login-mode-sub");
     if (sub) sub.textContent = signup
       ? "Create your account — you get your own fresh workspace"

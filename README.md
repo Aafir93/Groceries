@@ -1121,3 +1121,15 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
   white selected text over bright green/teal/yellow gradient
   ends. Contrast-audited (unselected 14.71:1 light / 12.95:1
   dark; selected white-on-green >= 5.36:1).
+
+## v83
+- Clear UI redesign: the full green background is removed.
+  Neutral page background, white/light cards, dark text, visible
+  borders and section headings identify tabs, cards and forms.
+  Green is now only an accent for selected tabs, primary actions,
+  progress and focus. Dark mode uses neutral charcoal surfaces
+  with lighter cards and light text. Layout and functions are
+  unchanged.
+
+## v84
+- Less text: helper/description paragraphs removed across tabs; short labels/headings/empty states only. Necessary warnings kept short (frozen, missing balances).
