@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v88";
+const APP_VERSION = "v89";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -1063,6 +1063,106 @@ function subscribeAll() {
 // the role (previously checked once at subscribe time, before the
 // role was known, so Money could silently never load / editors
 // could keep a stale listener after a workspace switch).
+// v89: Bank balances must come from the SERVER, not a stale
+// phone cache. A cached money snapshot can carry __accounts__
+// with accounts:null (old-version write) or no accounts doc at
+// all, and the card then wrongly said "Set balance" for every
+// account while the server balances were correct. Fetch
+// families/{fid}/money/__accounts__ with getDocFromServer
+// (bypasses the persistent cache + pending local writes),
+// retry with backoff, and only declare balances missing after
+// repeated definitive server answers. NEVER writes accounts:
+// a missing/empty server doc is only healed from this phone's
+// backup anchors (merge-only), server anchors are never
+// overwritten by this fetch.
+let accountsServerMissingFor = null; // fid confirmed missing on server
+let accountsFetchInFlightFor = null;
+let accountsFetchTimer = null;
+function clearStaleAccountsCache(fid) {
+  // Drop the in-memory snapshot signature so the next money
+  // snapshot always re-applies, and drop a stale on-phone
+  // backup for this workspace (rewritten fresh from the
+  // server anchors below). The server doc is untouched.
+  delete snapSigs["money:" + fid];
+  try { localStorage.removeItem(accountsBackupKey(fid)); }
+  catch (e) {}
+}
+async function fetchAccountsFromServer(fid, attempt = 0) {
+  if (DEMO_MODE || !fb || !fid || fid !== state.familyId ||
+      !isOwner()) return;
+  if (attempt === 0 && accountsFetchInFlightFor === fid) return;
+  accountsFetchInFlightFor = fid;
+  const retry = (delay) => {
+    accountsFetchInFlightFor = null;
+    clearTimeout(accountsFetchTimer);
+    accountsFetchTimer = setTimeout(() => {
+      if (fid === state.familyId && isOwner())
+        void fetchAccountsFromServer(fid, attempt + 1);
+    }, delay);
+  };
+  try {
+    const getServer = fb.fsMod.getDocFromServer || fb.fsMod.getDoc;
+    const snap = await withTimeout(getServer(
+      fb.fsMod.doc(fb.db, "families", fid, "money", "__accounts__")),
+      6000, "accounts server fetch");
+    if (fid !== state.familyId || !isOwner()) {
+      accountsFetchInFlightFor = null; return;
+    }
+    const data = snap.exists() ? snap.data() : null;
+    if (data && hasAccountAnchors(data.accounts)) {
+      // Server anchors win. Backup only fills a missing anchor.
+      const merged = mergeAccountsWithBackup(data.accounts,
+        readAccountsBackupFor(fid)?.accounts);
+      state.accounts = merged.accounts;
+      if (Number(data.slBaseRate) > 0)
+        state.slBaseRate = Number(data.slBaseRate);
+      if (data.splitwiseRolloverMonth)
+        state.splitwiseRolloverMonth = data.splitwiseRolloverMonth;
+      accountsServerMissingFor = null;
+      state.accountsLoaded = true;
+      accountsFetchInFlightFor = null;
+      clearStaleAccountsCache(fid); // stale backup/sig gone…
+      backupAccounts();             // …rewritten from server
+      // filled anchors display only; never overwrite server
+      scheduleRender();
+      return;
+    }
+    // Definitive server answer: doc missing or no anchors.
+    // Retry a few times first (import/other phone may be
+    // mid-sync) before ever showing "Set balance".
+    if (attempt < 3) { retry([1200, 3000, 6000][attempt]); return; }
+    accountsFetchInFlightFor = null;
+    const bak = readAccountsBackupFor(fid);
+    if (bak) {
+      state.accounts = bak.accounts;
+      if (Number(bak.slBaseRate) > 0)
+        state.slBaseRate = Number(bak.slBaseRate);
+      if (!state.splitwiseRolloverMonth &&
+          bak.splitwiseRolloverMonth)
+        state.splitwiseRolloverMonth = bak.splitwiseRolloverMonth;
+      state.accountsLoaded = true;
+      // display only; never overwrite the server doc
+    } else {
+      accountsServerMissingFor = fid;
+      state.accountsLoaded = true; // truly missing: Set balance
+    }
+    scheduleRender();
+  } catch (e) {
+    console.warn("accounts server fetch", e);
+    // Offline/denied: keep Loading… (never false "missing")
+    // and keep retrying; a backup, if any, shows meanwhile.
+    if (attempt < 5) { retry([1500, 3000, 6000, 12000, 30000][attempt]); return; }
+    accountsFetchInFlightFor = null;
+    const bak = readAccountsBackupFor(fid);
+    if (bak && !hasAccountAnchors(state.accounts)) {
+      state.accounts = bak.accounts;
+      state.accountsLoaded = true;
+      scheduleRender();
+    } else if (!hasAccountAnchors(state.accounts)) {
+      retry(30000); // still unknown: retry, do not declare missing
+    }
+  }
+}
 function ensureMoneySubscription() {
   if (DEMO_MODE || !fb) return;
   if (!isOwner()) {
@@ -1079,6 +1179,11 @@ function ensureMoneySubscription() {
     state.moneyLoaded = false; state.accountsLoaded = false;
     state.accounts = null; state.moneyTemplates = null;
     state.splitwiseRolloverMonth = null;
+    delete snapSigs["money:" + fid];
+    if (accountsServerMissingFor !== fid)
+      accountsServerMissingFor = null;
+    clearTimeout(accountsFetchTimer);
+    accountsFetchInFlightFor = null;
   }
   moneyFamilyId = fid;
   const { onSnapshot } = fb.fsMod;
@@ -1117,12 +1222,12 @@ function ensureMoneySubscription() {
       state.accounts = merged.accounts;
       if (Number(acct.slBaseRate) > 0) state.slBaseRate = Number(acct.slBaseRate);
       backupAccounts();
-      if (merged.filled) void maybeHealAccounts();
+      // filled anchors display only; never overwrite server
     } else if (hasAccountAnchors(state.accounts)) {
       // Server doc arrived empty/null (an old app version on
       // another phone can still stamp accounts:null): keep the
-      // real anchors in memory and self-heal the doc merge-only.
-      void maybeHealAccounts();
+      // real anchors in memory; server fetch below confirms
+      // the true server doc — never overwrite it from cache.
     } else if (acct || !snap.metadata?.fromCache) {
       // Reload after a wipe: restore anchors from this phone's
       // backup (same device that imported/set them) and heal.
@@ -1136,16 +1241,24 @@ function ensureMoneySubscription() {
           state.slBaseRate = Number(bak.slBaseRate);
         if (!state.splitwiseRolloverMonth && bak.splitwiseRolloverMonth)
           state.splitwiseRolloverMonth = bak.splitwiseRolloverMonth;
-        void maybeHealAccounts();
+        // display only until server fetch confirms; no write
       }
     }
     if (acct && acct.splitwiseRolloverMonth)
       state.splitwiseRolloverMonth = acct.splitwiseRolloverMonth;
-    // Accounts are confirmed when the doc is present (cache or
-    // server), or when a SERVER snapshot proves it does not exist
-    // yet. A cache snapshot without it proves nothing — the card
-    // stays Loading… instead of "Set balance" + a false variance.
-    if (acct || !snap.metadata?.fromCache) state.accountsLoaded = true;
+    // v89: accounts are confirmed ONLY by real anchors or by
+    // repeated getDocFromServer answers proving the doc is
+    // missing/empty. A cached (or pending-write) snapshot with
+    // accounts:null / no doc proves nothing — the card stays
+    // Loading… and a server fetch + retry runs instead of
+    // wrongly showing "Set balance" for every account.
+    if (hasAccountAnchors(state.accounts) ||
+        accountsServerMissingFor === fid) {
+      state.accountsLoaded = true;
+    } else {
+      state.accountsLoaded = false;
+      void fetchAccountsFromServer(fid);
+    }
     state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID &&
         d.id !== "__templates__" && d.id !== "__accounts__" &&
         !d.id.startsWith(PLAN_DOC_PREFIX))
@@ -1164,6 +1277,9 @@ function ensureMoneySubscription() {
     setTimeout(() => ensureMoneySubscription(), 3000);
     toast("Could not load Money — publish the updated Firestore rules.");
   });
+  // v89: do not wait for a possibly-stale cached snapshot —
+  // fetch the accounts doc straight from the server now.
+  void fetchAccountsFromServer(fid);
 }
 
 function stopSubscriptions() {
@@ -1573,9 +1689,16 @@ async function adoptFamily(familyId, data, user, options = {}) {
 // non-members, got no live data, and join said "already in this
 // workspace" without adding them.
 async function probeFamily(fid, user,
-    timeoutMs = WORKSPACE_PROBE_TIMEOUT_MS) {
+    timeoutMs = WORKSPACE_PROBE_TIMEOUT_MS, options = {}) {
   try {
-    const snap = await withTimeout(fb.fsMod.getDoc(
+    // v89: the owner workspace is probed from the SERVER
+    // (getDocFromServer bypasses the persistent cache, whose
+    // stale/missing family doc could strand the owner in an
+    // empty personal workspace with no Bank balances).
+    const getter = options.server
+      ? (fb.fsMod.getDocFromServer || fb.fsMod.getDoc)
+      : fb.fsMod.getDoc;
+    const snap = await withTimeout(getter(
       fb.fsMod.doc(fb.db, "families", fid)), timeoutMs,
       "workspace probe");
     if (snap.exists() &&
@@ -1703,7 +1826,13 @@ function fallbackWorkspaceChoice(ctx) {
   // (only the owner's Money subscription ever writes it).
   if (ctx.candidate === DEFAULT_FAMILY_ID ||
       byId.get(DEFAULT_FAMILY_ID)?.role === "owner" ||
-      ctx.hasDefaultAccountsBackup)
+      ctx.hasDefaultAccountsBackup ||
+      // v89: sitting in an empty personal workspace while the
+      // owner workspace probe never answered (and this is not a
+      // brand-new sign-up) must not strand the owner without
+      // Money/Bank — adopt our-family tentatively; the family
+      // snapshot confirms role or shows retry, never writes.
+      (ctx.explicit === ctx.user.uid && !ctx.justSignedUp))
     push(DEFAULT_FAMILY_ID, "owner");
   if (ctx.explicit) push(ctx.explicit, roleFor(ctx.explicit));
   if (ctx.candidate) push(ctx.candidate, roleFor(ctx.candidate));
@@ -1764,15 +1893,32 @@ async function resolveFamily(user, options = {}) {
     if (fid && !probePromises.has(fid))
       probePromises.set(fid, probeFamily(fid, user, timeoutMs));
   };
+  // v89: force the owner workspace — probe our-family from the
+  // server, retrying once on timeout/error, in parallel with
+  // everything else. If this user owns it, it wins over an
+  // empty personal workspace / stale pointer (chooseProbed).
+  const startOwnerProbe = () => {
+    if (probePromises.has(DEFAULT_FAMILY_ID)) return;
+    probePromises.set(DEFAULT_FAMILY_ID, (async () => {
+      let probe = await probeFamily(DEFAULT_FAMILY_ID, user,
+        probeTimeoutMs, { server: true });
+      if (probe.status === "timeout" || probe.status === "error")
+        probe = await probeFamily(DEFAULT_FAMILY_ID, user,
+          Math.max(1500, Math.min(probeTimeoutMs,
+            deadline - Date.now())), { server: true });
+      return probe;
+    })());
+  };
   startProbe(explicit);
-  startProbe(DEFAULT_FAMILY_ID);
+  startOwnerProbe();
   startProbe(user.uid);
   startProbe(candidate);
   for (const m of state.memberships) startProbe(m.familyId);
 
   try {
-    const u = await withTimeout(fb.fsMod.getDoc(
-      fb.fsMod.doc(fb.db, "users", user.uid)), userTimeoutMs,
+    const u = await withTimeout(
+      (fb.fsMod.getDocFromServer || fb.fsMod.getDoc)(
+        fb.fsMod.doc(fb.db, "users", user.uid)), userTimeoutMs,
       "users doc");
     if (stale()) return false;
     usersKnown = true;
@@ -1833,7 +1979,10 @@ async function resolveFamily(user, options = {}) {
     { explicit, candidate, memberships: state.memberships,
       user, unknown,
       hasDefaultAccountsBackup:
-        hasAccountsBackupFor(DEFAULT_FAMILY_ID) });
+        hasAccountsBackupFor(DEFAULT_FAMILY_ID),
+      justSignedUp: (() => { try { return !!sessionStorage
+        .getItem("fgJustSignedUp:" + user.uid); }
+        catch (e) { return false; } })() });
   // Owner-first even when the owner doc itself timed out: a
   // found Editor/personal workspace must not strand the owner
   // without Money if stored evidence says they own a workspace
@@ -1924,6 +2073,18 @@ async function createInvite() {
 }
 async function switchWorkspace(fid) {
   if (!fid) return;
+  // v89: "My workspace" for the owner of our-family IS
+  // our-family (Money/Bank live there) — never the empty
+  // personal uid workspace, which showed every Bank balance
+  // as "Set balance". Server-probe before allowing uid.
+  if (fid === state.user?.uid && fid !== DEFAULT_FAMILY_ID &&
+      !DEMO_MODE && fb) {
+    const probe = await probeFamily(DEFAULT_FAMILY_ID,
+      state.user, WORKSPACE_PROBE_TIMEOUT_MS, { server: true });
+    if (probe.status === "found" &&
+        roleForFamilyData(probe.data, state.user) === "owner")
+      fid = DEFAULT_FAMILY_ID;
+  }
   // A user tap is the ONLY thing that records an explicit
   // session choice; automatic resolution never does.
   if (state.user) setExplicitWorkspace(state.user.uid, fid);
@@ -2032,7 +2193,16 @@ function sharePanelHtml() {
   const known = (state.memberships || []).map((m) =>
     m.familyId === state.familyId && state.role
       ? { ...m, role: state.role, label: workspaceLabel() } : m);
-  if (state.user && !known.some((m) => m.familyId === state.user.uid))
+  // v89: only offer the personal uid workspace when the user
+  // does not already own a real (non-uid) workspace — offering
+  // both as "My workspace" let the owner land in the empty
+  // one with no Bank balances.
+  const ownsRealWorkspace = known.some((m) =>
+    m.role === "owner" && m.familyId !== state.user?.uid) ||
+    (isOwner() && state.familyId &&
+     state.familyId !== state.user?.uid);
+  if (state.user && !ownsRealWorkspace &&
+      !known.some((m) => m.familyId === state.user.uid))
     known.push({ familyId: state.user.uid, label: "My workspace",
                  role: "owner" });
   const switcher = known.length > 1 ? `<div class="form-row"
@@ -2318,8 +2488,11 @@ async function handleLogin(event) {
         fb.auth, email, password);
       // v86: a new sign-up opens THEIR OWN new empty budget /
       // workspace (families/{their uid}), never the owner's.
-      if (cred?.user?.uid)
+      if (cred?.user?.uid) {
         setExplicitWorkspace(cred.user.uid, cred.user.uid);
+        try { sessionStorage.setItem(
+          "fgJustSignedUp:" + cred.user.uid, "1"); } catch (e) {}
+      }
       toast("Account created — your own new budget is ready");
     } else {
       await fb.authMod.signInWithEmailAndPassword(fb.auth, email, password);
@@ -8879,7 +9052,8 @@ function accountsHtml() {
     return `<div class="card accounts-card">
     <div class="budget-head"><span>Accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
     <div class="account-row"><span class="account-name">Loading…</span>
-      <span class="account-bal">—</span></div>
+      <span class="account-bal"><button type="button"
+        class="btn btn-small btn-ghost" data-accounts-retry>↻ Retry</button></span></div>
     <div class="account-row account-total inhand-total">
       <span class="account-name">💵 In hand</span>
       <span class="account-bal">—</span></div>
@@ -8913,7 +9087,9 @@ function accountsHtml() {
     return `<div class="card accounts-card">
     <div class="budget-head"><span>Accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
     <p class="hint" style="margin:4px 0 8px">⚠️ Balances missing: ${
-      esc(missing.map((a) => a.name).join(", ") || "—")}</p>
+      esc(missing.map((a) => a.name).join(", ") || "—")}
+      <button type="button" class="btn btn-small btn-ghost"
+        data-accounts-retry>↻ Retry</button></p>
     ${accts0.map(row0).join("")}
     <div class="account-row account-total inhand-total">
       <span class="account-name">💵 In hand</span>
@@ -13583,6 +13759,31 @@ async function boot() {
   document.addEventListener("click", async (e) => {
     if (e.target.closest("[data-dismiss-workspace-notice]")) {
       state.workspaceNotice = null; render(); return;
+    }
+    if (e.target.closest("[data-accounts-retry]")) {
+      // v89: re-check the owner workspace + accounts from the
+      // server; never writes balances.
+      accountsServerMissingFor = null;
+      accountsFetchInFlightFor = null;
+      clearTimeout(accountsFetchTimer);
+      if (state.familyId) delete snapSigs["money:" + state.familyId];
+      state.accountsLoaded = hasAccountAnchors(state.accounts);
+      render();
+      if (state.user && !DEMO_MODE) {
+        const probe = await probeFamily(DEFAULT_FAMILY_ID,
+          state.user, WORKSPACE_PROBE_TIMEOUT_MS,
+          { server: true });
+        if (probe.status === "found" &&
+            roleForFamilyData(probe.data, state.user) ===
+              "owner" &&
+            state.familyId !== DEFAULT_FAMILY_ID) {
+          await switchWorkspace(DEFAULT_FAMILY_ID);
+          return;
+        }
+      }
+      if (state.familyId)
+        void fetchAccountsFromServer(state.familyId);
+      return;
     }
     const rb = e.target.closest("[data-refresh-sync]");
     if (!rb) return;

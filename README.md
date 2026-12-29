@@ -1142,6 +1142,9 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Settings (⚙️): Theme Dark / White / System, saved on the device.
 - Change password: previous password + new password twice, with Firebase re-authentication.
 
+## v89
+- Bank balances missing on phone fix: owner workspace (our-family) is probed from the server with retry and wins over an empty personal workspace; "My workspace" no longer offers the empty personal workspace to the owner. Accounts are fetched with getDocFromServer (bypasses stale phone cache) with backoff retry; "Set balance" shows only after repeated definitive server answers, with a ↻ Retry button. Stale accounts backup/snapshot signature are cleared and rewritten from server anchors. Server balances are never overwritten from cache/backup.
+
 ## v88
 - Bank balances: blank/invalid anchors are missing (never false 0.00); a real 0 still shows. Totals/Tally stay — until every live account has a balance, and missing accounts are named while real balances still show.
 - Backup restore: anchors restore from this phone's backup even before month plans arrive, partial missing anchors are filled from backup, and a partial list never downgrades the backup.
