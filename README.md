@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v94:** Bank Restore/save accounts writes sanitized — no undefined fields can fail Firestore with invalid-argument (whitelist account fields, finite rate/marker only, `ignoreUndefinedProperties`); Restore falls back to a direct server read if the local cache read fails.
+>
 > **v93:** Bank Restore balances (owner only, confirm first) writes known balances to our-family only and forces that workspace; small workspace diagnostic on Accounts. Excel accounts reset also writes our-family only for the owner.
 >
 > **v79:** Loan person — Borrow/Settle plan and Balance · Received · Paid totals show under each name (Loan tab + End Balance window). ＋ beside Budget/Actual adds an amount to the current total (increment record, delete/Undo reverses); typing in the amount box still edits the full total. Add forms say “Add +500 / −500”.

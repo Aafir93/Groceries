@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v93";
+const APP_VERSION = "v94";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -655,8 +655,8 @@ async function applyUndoPatch(patch) {
              ops.push(["set", docRef(col, id), rest]); }
     }
   if (patch.accounts) ops.push(["set", docRef("money", "__accounts__"),
-    { accounts: state.accounts, slBaseRate: state.slBaseRate,
-      splitwiseRolloverMonth: state.splitwiseRolloverMonth || null },
+    sanitizeAccountsPayload(state.accounts, state.slBaseRate,
+      state.splitwiseRolloverMonth || null),
     { merge: true }]);
   if ("templates" in patch) ops.push(["set",
     docRef("money", "__templates__"),
@@ -829,6 +829,10 @@ async function initFirebase() {
   try {
     // Persistent local cache: lists load offline, edits queue & sync.
     db = fsMod.initializeFirestore(app, {
+      // v94: never let an undefined field (e.g. in an account
+      // entry spread from defaults/backup) fail a whole write
+      // with invalid-argument. Writes are also sanitized below.
+      ignoreUndefinedProperties: true,
       localCache: fsMod.persistentLocalCache({
         tabManager: fsMod.persistentMultipleTabManager()
       })
@@ -7097,11 +7101,8 @@ async function importBudgetData(data) {
       if (!DEMO_MODE) {
         // Merge-only, and omit a null marker so an existing
         // rollover marker is never cleared by an import.
-        const payload = { accounts: state.accounts,
-          slBaseRate: state.slBaseRate };
-        if (state.splitwiseRolloverMonth)
-          payload.splitwiseRolloverMonth =
-            state.splitwiseRolloverMonth;
+        const payload = sanitizeAccountsPayload(state.accounts,
+          state.slBaseRate, state.splitwiseRolloverMonth);
         await fb.fsMod.setDoc(docRef("money", "__accounts__"),
           payload, { merge: true });
       }
@@ -8502,6 +8503,54 @@ function accountsReady() {
   const live = accountList();
   return live.length > 0 && live.every((a) => a.hasAnchor);
 }
+// v94: Firestore rejects ANY undefined field value with
+// invalid-argument ("Unsupported field value: undefined").
+// Account entries are built by spreading defaults/saved/backup
+// objects, so a missing anchorDate/emoji/slBaseRate could ride
+// along as undefined and kill Restore/saveAccounts. Every
+// __accounts__ write now goes through this whitelist sanitizer:
+// only known fields, only defined finite values, no hasAnchor
+// or other in-memory-only keys.
+function sanitizeAccountForWrite(a) {
+  if (!a || !a.id) return null;
+  const out = {
+    id: String(a.id),
+    name: String(a.name || a.id),
+    currency: String(a.currency || "SAR"),
+    emoji: String(a.emoji || "🏦")
+  };
+  if (validAnchorValue(a.anchorBalance))
+    out.anchorBalance = anchorNumber(a.anchorBalance);
+  const anchorDate = Number(a.anchorDate);
+  if (Number.isFinite(anchorDate) && anchorDate > 0)
+    out.anchorDate = anchorDate;
+  if (a.deleted) {
+    out.deleted = true;
+    const deletedAt = Number(a.deletedAt);
+    if (Number.isFinite(deletedAt) && deletedAt > 0)
+      out.deletedAt = deletedAt;
+  }
+  return out;
+}
+function sanitizeAccountsForWrite(list) {
+  const byId = new Map();
+  for (const a of Array.isArray(list) ? list : []) {
+    const clean = sanitizeAccountForWrite(a);
+    if (clean) byId.set(clean.id, clean);
+  }
+  return [...byId.values()];
+}
+function sanitizeAccountsPayload(accounts, slBaseRate, marker) {
+  const payload = { accounts: sanitizeAccountsForWrite(accounts) };
+  const rate = Number(slBaseRate);
+  if (Number.isFinite(rate) && rate > 0) payload.slBaseRate = rate;
+  // Explicit null clears the marker (Undo); undefined omits it
+  // so a merge write can never fail or clear it by accident.
+  if (marker === null) payload.splitwiseRolloverMonth = null;
+  else if (typeof marker === "string" && marker)
+    payload.splitwiseRolloverMonth = marker;
+  return payload;
+}
 // Fill missing/invalid anchors from a backup list. Server names,
 // currencies and deleted tombstones always win; only the anchor
 // (and its date) is restored where the server value is missing.
@@ -8567,7 +8616,9 @@ function backupAccounts() {
     const merged = mergeAccountsWithBackup(state.accounts,
       prev?.accounts).accounts;
     localStorage.setItem(accountsBackupKey(), JSON.stringify({
-      accounts: merged, slBaseRate: state.slBaseRate,
+      accounts: sanitizeAccountsForWrite(merged),
+      slBaseRate: Number(state.slBaseRate) > 0
+        ? Number(state.slBaseRate) : 80,
       splitwiseRolloverMonth: state.splitwiseRolloverMonth ||
         prev?.splitwiseRolloverMonth || null,
       savedAt: Date.now() }));
@@ -8584,10 +8635,8 @@ async function maybeHealAccounts() {
   if (accountsHealKey === key) return; // once per session/anchors
   accountsHealKey = key;
   try {
-    const payload = { accounts: state.accounts,
-      slBaseRate: state.slBaseRate };
-    if (state.splitwiseRolloverMonth)
-      payload.splitwiseRolloverMonth = state.splitwiseRolloverMonth;
+    const payload = sanitizeAccountsPayload(state.accounts,
+      state.slBaseRate, state.splitwiseRolloverMonth);
     await fb.fsMod.setDoc(docRef("money", "__accounts__"),
       payload, { merge: true });
     console.warn("accounts doc was empty — healed from backup");
@@ -8916,13 +8965,14 @@ async function saveAccounts() {
   // balances with accounts:null — card showed "Set balance"
   // everywhere and Variance = -End Balance tally.
   if (!hasAccountAnchors(state.accounts)) return;
+  // Keep in-memory entries clean too, so undefined fields can
+  // never re-enter a later write/backup/undo snapshot.
+  state.accounts = sanitizeAccountsForWrite(state.accounts);
   backupAccounts();
   beginSave();
   try {
-    const payload = { accounts: state.accounts,
-      slBaseRate: state.slBaseRate };
-    if (state.splitwiseRolloverMonth)
-      payload.splitwiseRolloverMonth = state.splitwiseRolloverMonth;
+    const payload = sanitizeAccountsPayload(state.accounts,
+      state.slBaseRate, state.splitwiseRolloverMonth);
     await fb.fsMod.setDoc(docRef("money", "__accounts__"),
       payload, { merge: true });
     endSave(true);
@@ -9272,6 +9322,21 @@ async function restoreKnownBalances() {
   } catch (e) {
     readError = (e && e.code) || "read-failed";
     console.warn("restore balances read", e);
+    // v94: a pending/corrupt local cache entry can make the
+    // normal getDoc throw invalid-argument even though the
+    // server doc is fine. One direct server read as fallback
+    // (Restore is an explicit owner tap, not the load path).
+    if (fb.fsMod.getDocFromServer) {
+      try {
+        const snap = await withTimeout(
+          fb.fsMod.getDocFromServer(ref), 9000,
+          "restore balances server read");
+        if (snap.exists()) { server = snap.data(); readError = null; }
+      } catch (e2) {
+        readError = (e2 && e2.code) || readError;
+        console.warn("restore balances server read", e2);
+      }
+    }
   }
   const backup = readAccountsBackupFor(DEFAULT_FAMILY_ID);
   const source = hasAccountAnchors(server?.accounts)
@@ -9285,14 +9350,14 @@ async function restoreKnownBalances() {
     await forceOurFamilyWorkspace();
     return;
   }
-  const merged = mergeAccountsWithBackup(source.accounts,
-    backup?.accounts).accounts;
-  const payload = { accounts: merged,
-    slBaseRate: Number(source.slBaseRate) > 0
-      ? Number(source.slBaseRate) : 80 };
+  const merged = sanitizeAccountsForWrite(
+    mergeAccountsWithBackup(source.accounts,
+      backup?.accounts).accounts);
   const marker = source.splitwiseRolloverMonth ||
     backup?.splitwiseRolloverMonth;
-  if (marker) payload.splitwiseRolloverMonth = marker;
+  const payload = sanitizeAccountsPayload(merged,
+    Number(source.slBaseRate) > 0
+      ? Number(source.slBaseRate) : 80, marker);
   try {
     await withTimeout(fb.fsMod.setDoc(ref, payload,
       { merge: true }), 9000, "restore balances write");
@@ -9686,11 +9751,9 @@ async function importAccountsOnly(data) {
       { accounts: true },
       () => withSaveIndicator(() => importAccountsOnly(data)));
   const { accounts, slRate } = extractAccountsFromImport(data);
-  const payload = { accounts,
-    slBaseRate: slRate > 0 ? slRate : state.slBaseRate };
-  if (state.splitwiseRolloverMonth)
-    payload.splitwiseRolloverMonth =
-      state.splitwiseRolloverMonth;
+  const payload = sanitizeAccountsPayload(accounts,
+    slRate > 0 ? slRate : state.slBaseRate,
+    state.splitwiseRolloverMonth);
   if (DEMO_MODE) {
     state.accounts = accounts; state.accountsLoaded = true;
     if (slRate > 0) state.slBaseRate = slRate;
@@ -9710,9 +9773,9 @@ async function importAccountsOnly(data) {
     state.accountsLoadError = null;
     await forceOurFamilyWorkspace();
     if (state.familyId === DEFAULT_FAMILY_ID) {
-      state.accounts = accounts;
+      state.accounts = payload.accounts;
       state.accountsLoaded = true;
-      state.slBaseRate = payload.slBaseRate;
+      if (payload.slBaseRate) state.slBaseRate = payload.slBaseRate;
       backupAccounts();
     }
   } else {
