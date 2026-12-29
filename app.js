@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v77";
+const APP_VERSION = "v78";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -9744,7 +9744,7 @@ function expenseWindowHtml(ym) {
   // v65: loan edits instantly here too — person Budget/Actual
   // inputs, tap a record for every field, ＋ Add loan below.
   const loanCell = (person, field, v) =>
-    (frozen || /splitwise/i.test(person))
+    (frozen || isPastLoanMonth(ym) || /splitwise/i.test(person))
       ? `<span class="expense-ro ${v < 0 ? "neg" : ""}">${mny(v)}</span>`
       : `<input class="expense-amt" type="text" data-amount-input
           inputmode="decimal" value="${money(v).replace(/,/g, "")}"
@@ -9764,7 +9764,7 @@ function expenseWindowHtml(ym) {
       <span class="expense-cell ${monthEnd < 0 ? "neg" : ""}">${mny(monthEnd)}</span>
       <button type="button" class="loan-delete-btn"
         data-del-loan-sched="${esc(ym)}|${esc(pp.person)}"
-        ${frozen || sw ? "disabled" : ""}
+        ${frozen || isPastLoanMonth(ym) || sw ? "disabled" : ""}
         aria-label="Delete ${esc(pp.person)} loan item ${esc(planLabel(ym))}"
         title="${sw ? "Splitwise follows its bank-account balance in 🏦 Bank" : frozen ? "🔒 Frozen month" : "🗑️ Delete (Money reversed, ↩ Undo recalls)"}">🗑️</button></div>`;
   }).join("");
@@ -9782,7 +9782,7 @@ function expenseWindowHtml(ym) {
       <span class="${monthEnd < 0 ? "neg" : ""}">${mny(monthEnd)}</span><span></span></div>
     ${loanDetails.length ? `<div class="section-label" style="margin:8px 0 2px">🧾 Records</div>
       ${loanDetails.slice().reverse().map(loanRecordRowHtml).join("")}` : ""}
-    ${frozen ? "" : loanInstantAddHtml(ym)}
+    ${frozen || isPastLoanMonth(ym) ? "" : loanInstantAddHtml(ym)}
     </div>`;
   return `
     <div class="expense-top">
@@ -9803,7 +9803,7 @@ function expenseWindowHtml(ym) {
       <span class="expense-cell">Actual</span>
       <span class="expense-cell">Bal</span></div>
     ${loanSection}
-    <div class="expense-section"><div class="expense-section-head"><span>⚖️ End Balance — full list</span></div>${endBalanceFullListHtml(allMonths, ym, "data-expense-month")}</div>
+    <div class="expense-section"><div class="expense-section-head"><span>⚖️ End Balance — current & forecast</span></div>${endBalanceFullListHtml(allMonths, ym, "data-expense-month")}</div>
     ${sections || `<p class="hint">No recorded expenses this month yet — add one below.</p>`}
     ${frozen ? "" : `<div class="expense-add">
       <div class="section-label">＋ Add expense item</div>
@@ -10307,10 +10307,21 @@ function loanMonthEndBalance(all, ym) {
   const c = all?.[ym]?.comp[5] || { budget: 0, actual: 0 };
   return isFutureMonth(ym) ? c.budget : c.actual;
 }
-// v72: End Balance FULL list — every month, narrow rows,
-// scrollable; tap a month to select it (window / Loan tab).
+// v78: Loan / End Balance display is current + forecast ONLY.
+// Past months are frozen history — never shown here, never
+// updated from Loan. (Money history itself is untouched.)
+function isPastLoanMonth(ym) {
+  return /^\d{4}-\d{2}$/.test(ym || "") && ym < currentMonthKey();
+}
+function currentForecastMonths() {
+  const cur = currentMonthKey();
+  return availableMoneyMonths()
+    .filter((k) => /^\d{4}-\d{2}$/.test(k) && k >= cur);
+}
+// v72: End Balance list — narrow rows, scrollable; tap a month
+// to select it. v78: current + forecast months only, no past.
 function endBalanceFullListHtml(all, selected, attr) {
-  const rows = availableMoneyMonths().map((k) => {
+  const rows = currentForecastMonths().map((k) => {
     const c = all?.[k]?.comp[5] || { budget: 0, actual: 0 };
     const endV = loanMonthEndBalance(all, k);
     return `<button type="button" class="end-full-row ${k === selected ? "selected" : ""}"
@@ -10487,7 +10498,8 @@ function loanRateGain(lkr, borrowRate, returnRate) {
 // reversed and re-posted from the edited values, one Undo covers
 // detail + linked entry + forecast plan(s).
 function loanDetailEditHtml(e) {
-  const frozen = isMonthFrozen(e.month || monthKeyOf(e.date || Date.now()));
+  const frozen = isMonthFrozen(e.month || monthKeyOf(e.date || Date.now())) ||
+    isPastLoanMonth(e.month || monthKeyOf(e.date || Date.now()));
   const persons = loanPersons();
   const cur = e.person || e.sub || "";
   const sel = (name, opts, val) => `<select data-loan-field="${name}" ${frozen ? "disabled" : ""}>${opts.map(([v, l]) =>
@@ -10547,7 +10559,8 @@ function loanRecordRowHtml(e) {
   const kindLabel = e.kind === "rate-change" ? "⚖️ Rate change"
     : e.kind === "repayment" ? "↩️ Repay" : "🤝 Borrow";
   const open = state.expandedLoanDetailId === e.id;
-  const frozen = isMonthFrozen(e.month || monthKeyOf(e.date || Date.now()));
+  const frozen = isMonthFrozen(e.month || monthKeyOf(e.date || Date.now())) ||
+    isPastLoanMonth(e.month || monthKeyOf(e.date || Date.now()));
   return `<div class="row loan-detail-row" data-loan-toggle="${esc(e.id)}"
       role="button" tabindex="0" aria-expanded="${open}"
       title="Tap to edit instantly">
@@ -10721,6 +10734,7 @@ async function updateLoanDetail(id, vals) {
 // (End Balance window rows + Loan tab schedule). Actual edits
 // adjust the sheet base so recorded entries never double-count.
 async function setLoanPersonAmount(ym, person, field, value) {
+  if (isPastLoanMonth(ym)) { toast("🔒 Past month — frozen, no update"); render(); return; }
   if (!guardMonthOpen(ym)) return;
   if (/splitwise/i.test(person)) {
     toast("Splitwise follows its bank-account balance in 🏦 Bank");
@@ -10877,6 +10891,7 @@ function bindLoanInstantAdd(root, ymOf) {
         form.querySelector('[name="person"]')?.value || "").trim();
       const signed = parseAmountInput(
         form.querySelector('[name="amount"]')?.value);
+      if (isPastLoanMonth(ym)) { toast("🔒 Past month — frozen, no update"); return; }
       if (!rawPerson) { toast("Enter the person name"); return; }
       if (/splitwise/i.test(rawPerson)) {
         toast("Splitwise follows its bank-account balance in 🏦 Bank");
@@ -11035,20 +11050,19 @@ function bindLoanDrag(root) {
 // All loan data/postings/deletes are the existing ones.
 function loanView() {
   const cur = currentMonthKey();
+  // v78: Loan is designed for current + forecast months only.
+  // A saved past month is dropped back to today; past is
+  // frozen and is never shown or updated here.
+  if (!/^\d{4}-\d{2}$/.test(state.loanMonth || "") ||
+      state.loanMonth < cur) state.loanMonth = null;
   const ym = state.loanMonth || cur;
   const all = computeAllMonths();
   const t = loanTotals(all, ym);
   const endV = loanMonthEndBalance(all, ym);
   const frozenMonth = isMonthFrozen(ym);
-  // End strip: today/current month FIRST, then coming months,
-  // then past months — current month comes fast, no hunting.
-  const months = availableMoneyMonths();
-  const dated = months.filter((k) => /^\d{4}-\d{2}$/.test(k));
-  const stripMonths = [cur,
-    ...dated.filter((k) => k > cur),
-    ...dated.filter((k) => k < cur).reverse(),
-    ...months.filter((k) => !/^\d{4}-\d{2}$/.test(k))]
-    .filter((k, i, a) => a.indexOf(k) === i);
+  // End strip, separate display: current month FIRST, then
+  // forecast months only — no past months.
+  const stripMonths = currentForecastMonths();
   const shortLabel = (k) => /^\d{4}-\d{2}$/.test(k)
     ? new Date(Number(k.slice(0, 4)), Number(k.slice(5)) - 1, 1)
         .toLocaleDateString(undefined,
@@ -11105,7 +11119,9 @@ function loanView() {
     <div class="loan-simple-head">
       <h2>🤝 Loan</h2>
       <div class="loan-simple-month">
-        <button type="button" class="month-arrow" data-loan-month="-1" aria-label="Previous month">‹</button>
+        <button type="button" class="month-arrow" data-loan-month="-1"
+          ${ym <= cur ? "disabled" : ""}
+          aria-label="Previous month" title="${ym <= cur ? "Past months are frozen — not shown in Loan" : "Previous month"}">‹</button>
         <strong>${ym === cur ? "📍 " : ""}${esc(planLabel(ym))}</strong>
         <button type="button" class="month-arrow" data-loan-month="1" aria-label="Next month">›</button>
         ${ym !== cur ? `<button type="button" class="btn btn-small" data-loan-today>📍 Today</button>` : ""}
@@ -11408,6 +11424,8 @@ function bindLoan() {
   $$("[data-loan-month]").forEach((b) => b.onclick = () => {
     const cur = state.loanMonth || currentMonthKey();
     const next = shiftMonth(cur, Number(b.dataset.loanMonth));
+    // v78: never step back into a past (frozen) month.
+    if (next < currentMonthKey()) return;
     state.loanMonth = next === currentMonthKey() ? null : next;
     state.loanExpandedPerson = null;
     render();
@@ -11418,6 +11436,7 @@ function bindLoan() {
   });
   $$("[data-loan-end-month]").forEach((b) => b.onclick = () => {
     const k = b.dataset.loanEndMonth;
+    if (!/^\d{4}-\d{2}$/.test(k) || k < currentMonthKey()) return;
     state.loanMonth = k === currentMonthKey() ? null : k;
     state.loanExpandedPerson = null;
     render();

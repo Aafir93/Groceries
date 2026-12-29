@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v78:** Loan tab is designed for current + forecast months only — End Balance strip/list shows current & forecast, no past months; past stays frozen and is never updated from Loan (‹ stops at the current month).
+>
 > **v77:** Loan tab SIMPLE — opens on today/current month first, End Balances strip (current first), person + amount add, ONE list Person · Budget · Actual · End (tap amount to edit, 🗑️ deletes, tap person for that month's records). Complicated sections/cards/descriptions removed; loan data unchanged.
 >
 > **v76:** Loan tab proper — Budget cashflow first (every Budget entry, inline-editable, month End Balance), all End Balances in a draggable strip + full list, flexible inline entries; deleting a loan record also deletes its main Money entry / Budget posting (no orphan), ↩ Undo recalls all.
