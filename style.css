@@ -1743,7 +1743,9 @@ button.end-full-row:active{transform:none}
 
 /* v73: Bank + Money names are plain text — click to edit,
    no pencil, no highlight/box/underline. */
-.plain-text-edit{background:none!important;border:0!important;box-shadow:none!important;padding:0!important;cursor:pointer;text-decoration:none!important}
+.plain-text-edit{background:none!important;border:0!important;box-shadow:none!important;padding:0!important;cursor:text;text-decoration:none!important}
+.plain-text-edit:focus{outline:none!important;background:none!important}
+.loan-one-line-go{background:none;border:0;padding:0;font:inherit;font-weight:800;color:inherit;cursor:pointer}
 .plain-text-edit:hover{background:none!important;border:0!important;text-decoration:none!important}
 .account-bal.plain-text-edit{font-weight:700}
 

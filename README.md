@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v75:** Money item names — plain click-to-edit everywhere (Money table, search, End Balance window, Template; no pencil/highlight), alias persists in search/End/Template; duplicate Loan item removed — Money keeps one Loan line, loan persons only in Loan tab.
+>
 > **v74:** Loan tab — top person + amount + month one-line add, narrow people list (tap to expand Budget/Actual/End + records), records inline edit/delete, no descriptions.
 
 ## Part 1 — Create your Firebase project (the shared database + login)

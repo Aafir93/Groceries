@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v74";
+const APP_VERSION = "v75";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -6652,6 +6652,8 @@ async function importBudgetData(data) {
   if (data.parameters?.templates) {
     const tpl = normalizeTemplates(data.parameters.templates);
     if (tpl) {
+      if (!tpl.aliases && state.moneyTemplates?.aliases)
+        tpl.aliases = state.moneyTemplates.aliases;
       state.moneyTemplates = tpl;
       if (!DEMO_MODE) {
         try { await fb.fsMod.setDoc(docRef("money", "__templates__"),
@@ -6732,14 +6734,14 @@ function budgetAdjustmentHtml(ym, s) {
     const from = s.adjustmentFromPrev;
     if (!from) return "";
     return `<div class="bva-row bva-adjustment">
-      <span class="bva-name">⚖️ Budget Adjustment</span>
+      <span class="bva-name">⚖️ ${moneyNameHtml("Budget Adjustment", { row: 148, ym })}</span>
       <span class="bva-cell"></span>
       <span class="bva-cell">${from.confirmed ? "✓ confirmed" : "⏳ pending"}</span>
       <span class="bva-cell"></span></div>
 `;
   }
   return `<div class="bva-row bva-adjustment">
-      <span class="bva-name">⚖️ Budget Adjustment
+      <span class="bva-name">⚖️ ${moneyNameHtml("Budget Adjustment", { row: 148, ym })}
         <small class="money-area">${a.confirmed ? "✓ confirmed" : "⏳ pending"}</small></span>
       <span class="bva-cell">${mny(a.sheet148 || 0)}</span>
       <span class="bva-cell ${carry < 0 ? "money-over" : ""}">
@@ -6769,6 +6771,171 @@ function findCustomLine(ym, key) {
   return (plan?.lines || []).find(
     (l) => l.custom && customLineKey(l) === key) || null;
 }
+// v75: Money item names — plain click-to-edit everywhere (Money
+// table, search, End Balance window, Template). Sheet/custom
+// names stay the stored truth (equations, entries, template
+// Apply never break); the edited name is a persistent alias in
+// the templates doc (undoable), shown in search / End / Template.
+// Custom/template items also rename their plan lines (non-frozen).
+// --- v75 money name aliases start ---
+function moneyNameAliases() {
+  const a = state.moneyTemplates?.aliases;
+  return a && typeof a === "object" && !Array.isArray(a) ? a : {};
+}
+function templateLabelRow(label) {
+  for (const [row, l] of Object.entries(
+      typeof TEMPLATE_ROWS !== "undefined" ? TEMPLATE_ROWS : {}))
+    if (l === label) return Number(row);
+  if (label === "Family Visit renewel") return 85;
+  if (label === "Family Medicle") return 86;
+  const sub = typeof templateLabelToSub === "function"
+    ? templateLabelToSub(label) : label;
+  return SUB_ROW[sub] || null;
+}
+function moneyDisplayName(name, opts = {}) {
+  const a = moneyNameAliases();
+  if (opts.customKey && a["custom:" + opts.customKey])
+    return a["custom:" + opts.customKey];
+  if (opts.row && a["row:" + opts.row]) return a["row:" + opts.row];
+  if (opts.template) {
+    if (a["label:" + name]) return a["label:" + name];
+    const row = templateLabelRow(name);
+    if (row && a["row:" + row]) return a["row:" + row];
+  }
+  if (a["name:" + name]) return a["name:" + name];
+  // A template-label alias also shows on the Money row it maps to.
+  for (const [k, v] of Object.entries(a)) {
+    if (!k.startsWith("label:")) continue;
+    const label = k.slice(6);
+    const sub = typeof templateLabelToSub === "function"
+      ? templateLabelToSub(label) : label;
+    if (sub === name) return v;
+    if (opts.row && templateLabelRow(label) === opts.row) return v;
+  }
+  return name;
+}
+function moneyNameHtml(name, opts = {}) {
+  const spec = { name, row: opts.row || null,
+    customKey: opts.customKey || null,
+    template: !!opts.template, ym: opts.ym || null };
+  return `<span class="plain-text-edit" data-money-name="${
+    esc(encodeURIComponent(JSON.stringify(spec)))}"
+    title="Tap to edit name" role="button" tabindex="0">${
+    esc(moneyDisplayName(name, opts))}</span>`;
+}
+async function renameMoneyItem(spec, rawName) {
+  const clean = String(rawName || "").trim().replace(/\s+/g, " ");
+  if (!clean) { toast("Name can't be empty"); return false; }
+  if (!state.moneyLoaded && !DEMO_MODE) {
+    toast("Money still loading — try again in a moment"); return false;
+  }
+  const tpl0 = ensureTemplates();
+  // Template-added item (by custom key or template label): the
+  // template label itself renames; the stable customKey is kept
+  // so recorded entries stay attached.
+  let tplLabel = null;
+  if (spec.customKey && String(spec.customKey).startsWith("tpl:")) {
+    const hit = Object.entries(tpl0.items || {}).find(([label, meta]) =>
+      (meta.key || templateItemKey(meta.group, label)) ===
+        spec.customKey ||
+      moneyNameAliases()["custom:" + spec.customKey] === label);
+    if (hit) tplLabel = hit[0];
+  }
+  if (spec.template && tpl0.items?.[spec.name]) tplLabel = spec.name;
+  if (tplLabel && clean.toLowerCase() !== tplLabel.toLowerCase()) {
+    const clash = [tpl0.single, tpl0.family].some((col) =>
+      Object.keys(col || {}).some((l) =>
+        l.toLowerCase() === clean.toLowerCase())) ||
+      (typeof TEMPLATE_ORDER !== "undefined" &&
+        TEMPLATE_ORDER.some((l) =>
+          l.toLowerCase() === clean.toLowerCase()));
+    if (clash) {
+      toast("“" + clean + "” is already in the template — " +
+            "choose another name."); return false;
+    }
+  }
+  const touchedPlans = [];
+  if (spec.customKey)
+    for (const [ym, plan] of Object.entries(state.monthPlans || {}))
+      if (!isMonthFrozen(ym) && (plan?.lines || []).some((l) =>
+          l.custom && customLineKey(l) === spec.customKey))
+        touchedPlans.push(ym);
+  await withMoneyUndo(
+    `Rename item — ${spec.name} → ${clean}`,
+    { templates: true, plans: touchedPlans }, async () => {
+      const tpl = ensureTemplates();
+      tpl.aliases = { ...(tpl.aliases || {}) };
+      const a = tpl.aliases;
+      if (tplLabel && clean !== tplLabel) {
+        for (const col of [tpl.single, tpl.family,
+                           tpl.lkr?.single, tpl.lkr?.family])
+          if (col && tplLabel in col) {
+            col[clean] = col[tplLabel]; delete col[tplLabel];
+          }
+        if (tpl.items?.[tplLabel]) {
+          tpl.items[clean] = { ...tpl.items[tplLabel],
+            key: tpl.items[tplLabel].key || spec.customKey ||
+              templateItemKey(tpl.items[tplLabel].group, tplLabel) };
+          delete tpl.items[tplLabel];
+        }
+        delete a["label:" + tplLabel];
+      }
+      if (spec.customKey) a["custom:" + spec.customKey] = clean;
+      else if (spec.template) {
+        a["label:" + spec.name] = clean;
+        const row = templateLabelRow(spec.name);
+        if (row) a["row:" + row] = clean;
+      }
+      else if (spec.row) a["row:" + spec.row] = clean;
+      else a["name:" + spec.name] = clean;
+      // Typing the original name back clears the alias.
+      if (clean === spec.name && !tplLabel) {
+        if (spec.customKey) delete a["custom:" + spec.customKey];
+        if (spec.row) delete a["row:" + spec.row];
+        if (spec.template) delete a["label:" + spec.name];
+        delete a["name:" + spec.name];
+      }
+      state.moneyTemplates = tpl;
+      await saveTemplatesWhole();
+      for (const ym of touchedPlans) {
+        for (const l of state.monthPlans[ym].lines || [])
+          if (l.custom && customLineKey(l) === spec.customKey)
+            l.sub = clean;
+        state.monthPlans[ym].edited = true;
+        await saveMonthPlan(ym);
+      }
+    });
+  toast("✓ Name saved — " + clean + " (↩ Undo recalls it)");
+  return true;
+}
+function bindMoneyNameEdits(root) {
+  $$("[data-money-name]", root).forEach((el) => {
+    el.classList.add("plain-text-edit");
+    el.onclick = (e) => {
+      e.stopPropagation(); e.preventDefault();
+      let spec = null;
+      try { spec = JSON.parse(
+        decodeURIComponent(el.dataset.moneyName)); } catch (err) {}
+      if (!spec) return;
+      openInlineEditor(el,
+        moneyDisplayName(spec.name, spec), "text", async (raw) => {
+          await renameMoneyItem(spec, raw);
+          if (typeof expenseWindowSig !== "undefined")
+            expenseWindowSig = null;
+          if (state.showTemplatePopup) renderTemplatePopup();
+          render();
+        });
+    };
+    el.onkeydown = (e) => {
+      if (e.target !== el) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault(); el.click();
+      }
+    };
+  });
+}
+// --- v75 money name aliases end ---
+
 // Entries recorded against a custom item (quick-add) add on top
 // of the line's own actual — the displayed actual is the total.
 function customEntriesTotal(ym, key) {
@@ -6815,8 +6982,12 @@ async function commitNewItemDraft() {
     toast("Please enter valid amounts"); return false;
   }
   const g = moneyGroupByKey(d.group);
-  if (!g || g.type === "transfer") {
-    toast("Choose a category for the new item"); return false;
+  if (!g || g.type === "transfer" || g.key === "loan") {
+    // v75: loan persons live in the Loan tab only — a "new item"
+    // loan line in Money duplicated the one Loan line.
+    toast(g?.key === "loan"
+      ? "Loan persons are added in the 🤝 Loan tab — Money keeps one Loan line."
+      : "Choose a category for the new item"); return false;
   }
   const ym = d.ym;
   if (!guardMonthOpen(ym)) return false;
@@ -6891,7 +7062,7 @@ async function updateCustomLine(ym, key, field, value) {
     // no line yet creates the Money line there first.
     const entry = Object.entries(state.moneyTemplates?.items || {})
       .find(([label, meta]) =>
-        templateItemKey(meta.group, label) === key);
+        (meta.key || templateItemKey(meta.group, label)) === key);
     if (entry) {
       const plan = ensurePlanForCustom(ym);
       const which = /single/i.test(plan.livingWith || "")
@@ -6940,24 +7111,33 @@ async function deleteCustomLine(ym, key) {
 
 function moneyItemCatalogue() {
   const map = new Map();
-  const add = (name, groupKey) => {
+  const add = (name, groupKey, opts = {}) => {
     const g = moneyGroupByKey(groupKey);
-    if (!g || g.type === "transfer" || !name) return;
+    // v75: no loan persons/items here — Loan tab only, Money
+    // keeps one Loan line (no duplicate "new item" loan).
+    if (!g || g.type === "transfer" || g.key === "loan" || !name) return;
     const key = g.key + "|" + String(name).trim().toLowerCase();
     if (!map.has(key)) map.set(key,
-      { name: String(name).trim(), group: g.key, groupName: g.name,
+      { name: String(name).trim(),
+        displayName: moneyDisplayName(String(name).trim(),
+          { row: opts.row || SUB_ROW[String(name).trim()] || null,
+            customKey: opts.customKey || null }),
+        group: g.key, groupName: g.name,
         emoji: g.emoji, type: g.type });
   };
   for (const g of allMoneyGroups()) for (const sub of g.subs) add(sub, g.key);
   for (const plan of Object.values(state.monthPlans || {}))
     for (const l of plan.lines || [])
-      if (!l.isHeader && !l.isSubtotal) add(l.sub, l.group);
+      if (!l.isHeader && !l.isSubtotal)
+        add(l.sub, l.group, { row: l.row || null,
+          customKey: l.custom ? customLineKey(l) : null });
   for (const e of state.money || []) add(e.sub, e.group);
   // v65: items added in the Template appear in the Money
   // dropdown / Add Entry search even before a plan line exists.
   for (const [label, meta] of Object.entries(
       state.moneyTemplates?.items || {}))
-    if (meta?.group) add(label, meta.group);
+    if (meta?.group) add(label, meta.group,
+      { customKey: meta.key || templateItemKey(meta.group, label) });
   // v63: two Bank Transfer lines, both searchable in Add Entry.
   // Manual opens the Money manual-expense form; Linked opens
   // the Bank tab Record Transfer form.
@@ -6990,7 +7170,7 @@ function newItemDraftHtml(ym) {
     <div class="form-row">
       <label class="field">Category
         <select id="new-item-group">${allMoneyGroups()
-          .filter((g) => g.type !== "transfer").map((g) =>
+          .filter((g) => g.type !== "transfer" && g.key !== "loan").map((g) =>
           `<option value="${esc(g.key)}" ${
             g.key === d.group ? "selected" : ""}>${g.emoji} ${
             esc(g.name)}</option>`).join("")}</select></label>
@@ -7249,7 +7429,9 @@ function quickPanelHtml(ym, it, opts = {}) {
          title="Tap to edit — auto-saves">${mny(value)}</span>`
     : mny(value);
   const header = opts.header ? `<div class="bva-row search-result-row">
-      <span class="bva-name">${esc(it.name)}
+      <span class="bva-name">${moneyNameHtml(it.name,
+        { row: it.row || null, ym,
+          customKey: it.virtual ? null : (it.customKey || null) })}
         <small class="money-area">${esc(it.groupName)} · Budget / Actual / Bal — tap Budget to edit</small></span>
       <span class="bva-cell">${cell("budget", it.budget)}</span>
       <span class="bva-cell">${cell("actual", it.actual)}</span>
@@ -7327,7 +7509,11 @@ function moneySearchResultsHtml(ym, s) {
       if (l.isHeader || l.group === "sheet-header" || l.row >= 143)
         continue;
       if (!groupInMoneyTab(l.group)) continue;
+      if (l.group === "loan") continue; // one Loan line below
       if (!String(l.sub).toLowerCase().includes(q) &&
+          !moneyDisplayName(l.sub, { row: l.row || null,
+            customKey: l.custom ? customLineKey(l) : null })
+            .toLowerCase().includes(q) &&
           !String(l.groupName || "").toLowerCase().includes(q)) continue;
       if (l.custom && !l.row) {
         addItem({ name: l.sub, group: l.group, groupName: l.groupName,
@@ -7347,8 +7533,11 @@ function moneySearchResultsHtml(ym, s) {
     for (const g of allMoneyGroups()) {
       if (!groupInMoneyTab(g.key)) continue;
       for (const sub of g.subs) {
-        if (g.type === "transfer" || sub === "Internal Bank Charge") continue;
-        if (!sub.toLowerCase().includes(q)) continue;
+        if (g.type === "transfer" || g.key === "loan" ||
+            sub === "Internal Bank Charge") continue;
+        if (!sub.toLowerCase().includes(q) &&
+            !moneyDisplayName(sub, { row: SUB_ROW[sub] || null })
+              .toLowerCase().includes(q)) continue;
         const r = SUB_ROW[sub] ||
           (g.key === "loan" ? loanSheetRow(sub) : null);
         if (!r || seenRows.has(r)) continue;
@@ -7359,8 +7548,11 @@ function moneySearchResultsHtml(ym, s) {
       }
     }
     for (const l of (plan?.lines || [])) {
-      if (!l.custom || l.row || !groupInMoneyTab(l.group)) continue;
-      if (!String(l.sub).toLowerCase().includes(q)) continue;
+      if (!l.custom || l.row || l.group === "loan" ||
+          !groupInMoneyTab(l.group)) continue;
+      if (!String(l.sub).toLowerCase().includes(q) &&
+          !moneyDisplayName(l.sub, { customKey: customLineKey(l) })
+            .toLowerCase().includes(q)) continue;
       addItem({ name: l.sub, group: l.group,
         groupName: moneyGroupByKey(l.group)?.name || l.group,
         type: l.type, customKey: customLineKey(l),
@@ -7372,13 +7564,17 @@ function moneySearchResultsHtml(ym, s) {
   // even before Apply created the line there.
   for (const [label, meta] of Object.entries(
       state.moneyTemplates?.items || {})) {
-    if (!meta?.group || !groupInMoneyTab(meta.group)) continue;
-    if (!label.toLowerCase().includes(q)) continue;
+    if (!meta?.group || meta.group === "loan" ||
+        !groupInMoneyTab(meta.group)) continue;
+    if (!label.toLowerCase().includes(q) &&
+        !moneyDisplayName(label,
+          { customKey: meta.key || templateItemKey(meta.group, label) })
+          .toLowerCase().includes(q)) continue;
     if (items.some((it) => it.group === meta.group &&
         it.name.toLowerCase() === label.toLowerCase())) continue;
     const g = moneyGroupByKey(meta.group);
     if (!g) continue;
-    const key = templateItemKey(meta.group, label);
+    const key = meta.key || templateItemKey(meta.group, label);
     const which = /single/i.test(plan?.livingWith || "")
       ? "single" : "family";
     addItem({ name: label, group: meta.group, groupName: g.name,
@@ -7386,6 +7582,14 @@ function moneySearchResultsHtml(ym, s) {
       budget: templateEffectiveValue(ensureTemplates(), which, label),
       actual: customEntriesTotal(ym, key) });
   }
+  // v75: exactly one Loan line in Money search (persons are in
+  // the Loan tab; a loan "new item" must not duplicate it).
+  if (groupInMoneyTab("loan") &&
+      ("loan".includes(q) ||
+       moneyDisplayName("Loan", { row: 49 }).toLowerCase().includes(q)))
+    addItem({ name: "Loan", group: "loan", groupName: "Loan",
+      type: "loan", row: 49, isSubtotal: true,
+      budget: comp[49]?.budget || 0, actual: comp[49]?.actual || 0 });
   // v63: the two Bank Transfer lines are searchable too.
   if (groupInMoneyTab("transfer") &&
       ("bank transfer manual".includes(q) ||
@@ -7417,9 +7621,9 @@ function moneySearchResultsHtml(ym, s) {
     const log = "";
     return `<div class="search-result-item">
       <div class="bva-row search-result-row">
-        <span class="bva-name">${it.customKey && !it.virtual
-          ? `<span class="plain-text-edit" data-custom-name="${esc(ym)}|${esc(it.customKey)}" title="Tap to edit name">${esc(it.name)}</span>`
-          : esc(it.name)}
+        <span class="bva-name">${moneyNameHtml(it.name,
+          { row: it.row || null, ym,
+            customKey: it.virtual ? null : (it.customKey || null) })}
           <small class="money-area">${esc(it.groupName)}</small></span>
         <span class="bva-cell">${cell("budget", it.budget)}</span>
         <span class="bva-cell">${cell("actual", it.actual)}</span>
@@ -7479,13 +7683,13 @@ function budgetVsActualHtml(ym, s) {
           budget: v.budget, actual: v.actual }, ym) : null;
     const open = it && state.moneyQuickOpen === it.key;
     const nameHtml = it
-      ? `<span class="bva-name"><span class="bva-clickable"
-          ${quickOpenAttrs(ym, it)}>${esc(label)}</span>${
+      ? `<span class="bva-name">${moneyNameHtml(label, { row, ym })}${
           opts.extra || ""}<button type="button" class="quick-plus-btn"
           ${quickOpenAttrs(ym, it)}
           aria-label="Add expense to ${esc(label)}"
           title="＋ Add expense to ${esc(label)}">＋</button></span>`
-      : `<span class="bva-name">${esc(label)}${opts.extra || ""}</span>`;
+      : `<span class="bva-name">${moneyNameHtml(label, { row, ym })}${
+          opts.extra || ""}</span>`;
     const actualHtml = it
       ? `<span class="bva-cell bva-clickable" ${quickOpenAttrs(ym, it)}>${
           mny(v.actual)}</span>`
@@ -7517,9 +7721,8 @@ function budgetVsActualHtml(ym, s) {
       budget: Number(l.budget) || 0, actual: actualTotal }, ym);
     const open = state.moneyQuickOpen === it.key;
     return `<div class="bva-row bva-custom ${open ? "bva-open" : ""}">
-      <span class="bva-name"><span class="plain-text-edit"
-        data-custom-name="${esc(ym)}|${esc(key)}"
-        title="Tap to edit name">${esc(l.sub)}</span>
+      <span class="bva-name">${moneyNameHtml(l.sub,
+        { customKey: key, ym })}
         <button type="button" class="quick-plus-btn"
           ${quickOpenAttrs(ym, it)}
           aria-label="Add expense to ${esc(l.sub)}"
@@ -7536,9 +7739,12 @@ function budgetVsActualHtml(ym, s) {
       ? `<div class="direct-quick-panel">${quickPanelHtml(ym, it,
           { header: true, close: true })}</div>` : "");
   };
-  const customsFor = (groupKey) => (plan?.lines || []).filter(
+  const customsFor = (groupKey) => groupKey === "loan" ? []
+    : (plan?.lines || []).filter(
     (l) => l.custom && !l.row && l.group === groupKey &&
-      (!q || String(l.sub).toLowerCase().includes(q)));
+      (!q || String(l.sub).toLowerCase().includes(q) ||
+       moneyDisplayName(l.sub, { customKey: customLineKey(l) })
+         .toLowerCase().includes(q)));
   const groupFooter = (g) => {
     if (!g || g.type === "transfer") return "";
     const draftHere = state.newItemDraft?.ym === ym &&
@@ -7606,6 +7812,9 @@ function budgetVsActualHtml(ym, s) {
         continue;
       }
       if (q && !String(l.sub).toLowerCase().includes(q) &&
+          !moneyDisplayName(l.sub, { row: l.row || null,
+            customKey: l.custom ? customLineKey(l) : null })
+            .toLowerCase().includes(q) &&
           !String(l.groupName || "").toLowerCase().includes(q)) continue;
       const gName = l.groupName || l.group;
       if (false && l.row === 93 && currentKey === "misc" &&
@@ -7654,7 +7863,9 @@ function budgetVsActualHtml(ym, s) {
     // this month still get their card + ＋ New item button.
     for (const g of allMoneyGroups()) {
       if (!groupInMoneyTab(g.key)) continue;
-      if (g.type === "transfer" || shownGroups.has(g.key)) continue;
+      // v75: never a second Loan card from custom loan lines.
+      if (g.type === "transfer" || g.key === "loan" ||
+          shownGroups.has(g.key)) continue;
       if (customsFor(g.key).length ||
           (state.newItemDraft?.ym === ym &&
            state.newItemDraft?.group === g.key)) {
@@ -8640,6 +8851,13 @@ function normalizeTemplates(raw) {
   if (raw.lkr && (raw.lkr.single || raw.lkr.family))
     out.lkr = { single: cloneTemplateColumn(raw.lkr.single),
                 family: cloneTemplateColumn(raw.lkr.family) };
+  // v75: Money item name aliases (plain click-to-edit names).
+  if (raw.aliases && typeof raw.aliases === "object" &&
+      !Array.isArray(raw.aliases)) {
+    out.aliases = {};
+    for (const [k, v] of Object.entries(raw.aliases))
+      if (typeof v === "string" && v.trim()) out.aliases[k] = v.trim();
+  }
   // v65: user-added template items {label:{group,currency}}.
   if (raw.items && typeof raw.items === "object" &&
       !Array.isArray(raw.items)) {
@@ -8647,7 +8865,8 @@ function normalizeTemplates(raw) {
     for (const [label, meta] of Object.entries(raw.items))
       if (meta && typeof meta === "object" && meta.group)
         out.items[label] = { group: String(meta.group),
-          currency: meta.currency === "LKR" ? "LKR" : "SAR" };
+          currency: meta.currency === "LKR" ? "LKR" : "SAR",
+          ...(meta.key ? { key: String(meta.key) } : {}) };
   }
   return out;
 }
@@ -8686,7 +8905,9 @@ function ensureTemplates() {
     return col;
   };
   state.moneyTemplates = { single: derive("single"),
-                           family: derive("family") };
+                           family: derive("family"),
+    ...(state.moneyTemplates?.aliases
+      ? { aliases: state.moneyTemplates.aliases } : {}) };
   return state.moneyTemplates;
 }
 // Write ONLY the edited cell (templates.<which>.<label>), so an
@@ -8752,6 +8973,8 @@ async function importTemplatesOnly(data) {
       { templates: true },
       () => withSaveIndicator(() => importTemplatesOnly(data)));
   const tpl = extractTemplatesFromImport(data);
+  if (!tpl.aliases && state.moneyTemplates?.aliases)
+    tpl.aliases = state.moneyTemplates.aliases;
   state.moneyTemplates = tpl;
   if (DEMO_MODE) demoStore.save();
   else await fb.fsMod.setDoc(docRef("money", "__templates__"),
@@ -8872,9 +9095,9 @@ const templateItemKey = (group, label) =>
 function ensureTemplateItemLine(plan, label, meta, which, ym) {
   if (!plan || !meta?.group) return null;
   const g = moneyGroupByKey(meta.group);
-  if (!g || g.type === "transfer") return null;
+  if (!g || g.type === "transfer" || g.key === "loan") return null;
   if (!Array.isArray(plan.lines)) plan.lines = [];
-  const key = templateItemKey(g.key, label);
+  const key = meta.key || templateItemKey(g.key, label);
   let line = plan.lines.find((l) => l.custom &&
     customLineKey(l) === key) ||
     plan.lines.find((l) => l.custom && !l.row &&
@@ -8913,8 +9136,10 @@ async function addTemplateItem({ name, group, currency,
                                  single, family }) {
   const label = String(name || "").trim();
   const g = moneyGroupByKey(group);
-  if (!label || !g || g.type === "transfer") {
-    toast("Enter item name and choose a Money category"); return false;
+  if (!label || !g || g.type === "transfer" || g.key === "loan") {
+    toast(g?.key === "loan"
+      ? "Loan persons are added in the 🤝 Loan tab — Money keeps one Loan line."
+      : "Enter item name and choose a Money category"); return false;
   }
   const cur = currency === "LKR" ? "LKR" : "SAR";
   const vals = { single, family };
@@ -8942,7 +9167,8 @@ async function addTemplateItem({ name, group, currency,
     { templates: true, plans: months }, async () => {
       const tpl = ensureTemplates();
       tpl.items = tpl.items || {};
-      tpl.items[label] = { group: g.key, currency: cur };
+      tpl.items[label] = { group: g.key, currency: cur,
+        key: templateItemKey(g.key, label) };
       for (const which of ["single", "family"]) {
         const v = vals[which];
         tpl[which] = { ...tpl[which],
@@ -9173,7 +9399,7 @@ function templatesEditorHtml(ym) {
             placeholder="e.g. Gym, School fees…"></label>
         <label class="field">Money category
           <select id="tpl-new-group">${allMoneyGroups()
-            .filter((g) => g.type !== "transfer").map((g) =>
+            .filter((g) => g.type !== "transfer" && g.key !== "loan").map((g) =>
             `<option value="${esc(g.key)}">${g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>
         <label class="field">Currency
           <select id="tpl-new-currency">
@@ -9201,7 +9427,7 @@ function templatesEditorHtml(ym) {
       <span class="tpl-cell">Single</span>
       <span class="tpl-cell">Family</span></div>
     ${labels.map((label) => `<div class="tpl-row">
-      <span class="tpl-name">${esc(label)}${
+      <span class="tpl-name">${moneyNameHtml(label, { template: true })}${
         TEMPLATE_REFERENCE_ONLY.includes(label)
           ? ' <small class="tpl-ref">ref</small>' : ""}${
         tpl.items?.[label] ? ` <small class="tpl-ref">${esc(moneyGroupByKey(tpl.items[label].group)?.name || tpl.items[label].group)}${tpl.items[label].currency === "LKR" ? " · LKR" : ""}</small>` : ""}</span>
@@ -9260,6 +9486,7 @@ function closeTemplatePopup() {
   renderTemplatePopup();
 }
 function bindTemplateControls(root, ymNow) {
+  bindMoneyNameEdits(root);
   const newForm = root.querySelector("#tpl-new-item-form");
   if (newForm) newForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -9470,9 +9697,9 @@ function expenseWindowHtml(ym) {
   const rowHtml = (it) => {
     const bal = it.budget - it.actual;
     return `<div class="expense-row">
-      <span class="expense-name">${it.customKey && !it.internal && !it.kind && !frozen
-        ? `<span class="plain-text-edit" data-custom-name="${esc(ym)}|${esc(it.customKey)}" title="Tap to edit name">${esc(it.name)}</span>`
-        : esc(it.name)}${
+      <span class="expense-name">${moneyNameHtml(it.name,
+        { row: it.row || null, ym,
+          customKey: it.kind ? null : (it.customKey || null) })}${
         it.note ? ` <small class="money-area">${esc(it.note)}</small>` : ""}</span>
       <span class="expense-cell">${cell(it, "budget")}</span>
       <span class="expense-cell">${cell(it, "actual")}</span>
@@ -9693,21 +9920,7 @@ function renderExpenseWindow() {
 }
 function bindExpenseWindowControls(root) {
   bindLoanEditControls(root);
-  $$("[data-custom-name]", root).forEach((el) => {
-    el.classList.add("plain-text-edit");
-    el.onclick = (e) => {
-      e.stopPropagation();
-      const [ym, key] = el.dataset.customName.split("|");
-      const line = findCustomLine(ym, key);
-      if (!line) return;
-      openInlineEditor(el, line.sub, "text", async (raw) => {
-        if (!raw.trim()) { toast("Name can't be empty"); return; }
-        await updateCustomLine(ym, key, "sub", raw.trim());
-        toast("Saved ✓ auto-saved");
-        expenseWindowSig = null; render();
-      });
-    };
-  });
+  bindMoneyNameEdits(root);
   bindLoanInstantAdd(root, () => state.expenseWindowMonth);
   $$("[data-expense-month]", root).forEach((b) => b.onclick = () => {
     state.expenseWindowMonth = b.dataset.expenseMonth;
@@ -9726,13 +9939,18 @@ function bindExpenseWindowControls(root) {
         `<p class="hint">Type an item name, tap it, amounts above are added instantly.</p>`; return; }
       const items = expenseWindowGroups(ym, moneySummary(ym))
         .flatMap((sec)=>sec.groups.flatMap((g)=>g.items))
-        .filter((it)=>it.name.toLowerCase().includes(q)).slice(0,12);
+        .filter((it)=>it.name.toLowerCase().includes(q) ||
+          moneyDisplayName(it.name, { row: it.row || null,
+            customKey: it.kind ? null : (it.customKey || null) })
+            .toLowerCase().includes(q)).slice(0,12);
       box.innerHTML = items.length ? items.map((it)=>{
         const kind = it.kind || (it.internal ? "internal" : it.customKey ? "custom" : "row");
         const id = it.kind ? it.kind : it.internal ? INTERNAL_CHARGE_KEY : it.customKey || it.row;
         return `<button type="button" class="suggest-row"
           data-expense-add="${esc(kind)}|${esc(id)}|${esc(it.name)}">
-          <span class="suggest-name">＋ ${esc(it.name)}</span>
+          <span class="suggest-name">＋ ${esc(moneyDisplayName(it.name,
+            { row: it.row || null,
+              customKey: it.kind ? null : (it.customKey || null) }))}</span>
           <span class="suggest-meta">Budget ${mny(it.budget)} · Actual ${mny(it.actual)}</span>
         </button>`;}).join("")
         : `<p class="hint">No item matches — use ＋ New item in Money to create it.</p>`;
@@ -10235,14 +10453,14 @@ function transferOneLineHtml(ym, s) {
   const frozen = isMonthFrozen(ym);
   return `<div class="bank-transfer-line">
     <div class="loan-one-line bank-transfer-main" data-bank-transfer-add="${esc(ym)}" aria-expanded="${open}" role="button" tabindex="0"
-      title="Manual Bank Transfer expense — tap to add/edit in Money"><span>🏦 Bank Transfer (Manual)</span><span>Budget ${frozen ? mny(man.budget) : `<span class="bva-amt" data-bt-manual-budget="${esc(ym)}" title="Tap to edit Manual budget">${mny(man.budget)}</span>`} · Actual ${mny(man.actual)} SAR</span></div>
+      title="Manual Bank Transfer expense — tap to add/edit in Money"><span>🏦 ${moneyNameHtml("Bank Transfer (Manual)", { ym })}</span><span>Budget ${frozen ? mny(man.budget) : `<span class="bva-amt" data-bt-manual-budget="${esc(ym)}" title="Tap to edit Manual budget">${mny(man.budget)}</span>`} · Actual ${mny(man.actual)} SAR</span></div>
     <button type="button" class="quick-plus-btn bank-transfer-plus"
       data-bank-transfer-add="${esc(ym)}" aria-expanded="${open}"
       aria-label="Add Bank Transfer (Manual) expense"
       title="＋ Add manual Bank Transfer expense">＋</button>
   </div>` + bankTransferManualHtml(ym) + `<div class="bank-transfer-line">
     <button type="button" class="loan-one-line bank-transfer-main" data-goto-bank
-      title="Bank tab — linked transfer detail"><span>🔗 Bank Transfer (Linked)</span><span>Budget ${mny(lnk.budget)} · Actual ${mny(lnk.actual)} SAR ›</span></button>
+      title="Bank tab — linked transfer detail"><span>🔗 ${moneyNameHtml("Bank Transfer (Linked)", { ym })}</span><span>Budget ${mny(lnk.budget)} · Actual ${mny(lnk.actual)} SAR ›</span></button>
     <button type="button" class="quick-plus-btn bank-transfer-plus"
       data-bank-transfer-linked-add="${esc(ym)}"
       aria-label="Add linked Bank Transfer in Bank tab"
@@ -10253,8 +10471,10 @@ function loanOneLineHtml(ym, s) {
   const all = computeAllMonths();
   const t = loanTotals(all, ym);
   const bal = t.cumulative;
-  return `<button type="button" class="loan-one-line" data-goto-loan
-    title="Loan tab"><span>🤝 Loan</span><span>${mny(bal)} SAR ›</span></button>`;
+  return `<div class="loan-one-line"><span>🤝 ${
+    moneyNameHtml("Loan", { row: 49, ym })}</span><button type="button"
+    class="loan-one-line-go" data-goto-loan title="Loan tab">${
+    mny(bal)} SAR ›</button></div>`;
 }
 function loanRateGain(lkr, borrowRate, returnRate) {
   if (!(lkr > 0) || !(borrowRate > 0) || !(returnRate > 0)) return null;
@@ -11540,7 +11760,6 @@ function moneyView() {
     ${livingToggle}
     ${moneySummaryCardHtml(ym, s)}
     ${forecastStripHtml(ym)}
-    ${loanOneLineHtml(ym, s)}
     ${state.showMoneyMore ? `<div class="card form-grid money-more">
       <div class="section-label" style="margin:0">⚙️ Money Tools</div>
       <div class="form-row">
@@ -11591,7 +11810,9 @@ function moneyView() {
       : `<label class="field">Item
         <select id="money-sub">${groupSubs.map((sub) =>
           `<option value="${esc(sub)}" ${f.sub === sub ? "selected" : ""}>${
-            esc(sub)}</option>`).join("")}</select></label>`}
+            esc(f.type === "loan" ? sub
+              : moneyDisplayName(sub, { row: SUB_ROW[sub] || null }))
+            }</option>`).join("")}</select></label>`}
       ${f.type === "loan" ? `<label class="field">Direction
         <select id="money-direction">
           <option value="paid" ${f.direction === "paid" ? "selected" : ""}>
@@ -12321,10 +12542,10 @@ function bindMoney() {
       if (!sugBox || !nameInput) return;
       const q = nameInput.value.trim();
       const items = q ? rankSuggestions(moneyItemCatalogue(), q,
-        (x) => x.name, () => 0, 6) : [];
+        (x) => (x.displayName || x.name) + " " + x.name, () => 0, 6) : [];
       sugBox.innerHTML = suggestHtml(items,
         (it) => `data-item-suggest="${esc(it.name)}" data-item-group="${esc(it.group)}"`,
-        (it) => it.emoji + " " + it.name, (it) => it.groupName);
+        (it) => it.emoji + " " + (it.displayName || it.name), (it) => it.groupName);
       $$("[data-item-suggest]", sugBox).forEach((b) => b.onclick = () => {
         nameInput.value = b.dataset.itemSuggest;
         const sel = $("#new-item-group");
@@ -12412,20 +12633,7 @@ function bindMoney() {
       });
     };
   });
-  $$("[data-custom-name]").forEach((el) => {
-    el.classList.add("plain-text-edit");
-    el.onclick = (e) => {
-      e.stopPropagation();
-      const [ym, key] = el.dataset.customName.split("|");
-      const line = findCustomLine(ym, key);
-      if (!line) return;
-      openInlineEditor(el, line.sub, "text", async (raw) => {
-        if (!raw.trim()) { toast("Name can't be empty"); return; }
-        await updateCustomLine(ym, key, "sub", raw.trim());
-        toast("Saved ✓ auto-saved");
-      });
-    };
-  });
+  bindMoneyNameEdits();
   $$("[data-del-custom]").forEach((b) => b.onclick = () => {
     const [ym, key] = b.dataset.delCustom.split("|");
     deleteCustomLine(ym, key);
@@ -12501,10 +12709,10 @@ function bindMoney() {
     entrySearch.addEventListener("input", () => {
       const q = entrySearch.value.trim();
       const items = q ? rankSuggestions(moneyItemCatalogue(), q,
-        (x) => x.name, () => 0, 6) : [];
+        (x) => (x.displayName || x.name) + " " + x.name, () => 0, 6) : [];
       entrySug.innerHTML = suggestHtml(items,
         (it) => `data-entry-suggest="${esc(it.name)}" data-entry-group="${esc(it.group)}" data-entry-type="${esc(it.type)}"`,
-        (it) => it.emoji + " " + it.name, (it) => it.groupName);
+        (it) => it.emoji + " " + (it.displayName || it.name), (it) => it.groupName);
       $$("[data-entry-suggest]", entrySug).forEach((b) => b.onclick = () => {
         if (b.dataset.entryType === "bt-manual" ||
             b.dataset.entryType === "transfer") {
