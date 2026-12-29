@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v62";
+const APP_VERSION = "v63";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -119,8 +119,8 @@ const state = {
   slBaseRate: 80,          // sheet base rate: LKR per 1 SAR for SL value
   showMoneyMore: false,    // ⚙️ More tools panel open
   showAddEntry: false,     // Add entry form expanded
-  bankTransferOpenYm: null, // v61 manual Bank Transfer panel month
-  bankTransferDraft: null,  // {ym,from,to,amount,rate,charges,date,note}
+  bankTransferOpenYm: null, // v63 Bank Transfer (Manual) panel month
+  bankTransferDraft: null,  // {ym,amount,date,note} manual expense draft
   addSearch: "",
   addCategory: "all",
   showNewProduct: false,
@@ -3473,6 +3473,14 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
   // and charges on account-to-account transfers (previously
   // Misc). Moving them keeps Total Expenses unchanged.
   let bankTransferCharges = 0;
+  // v63: Bank Transfer split into two Money lines whose sum is
+  // exactly row 141 (no double count, tally unchanged):
+  //  (Manual) entries typed manually in Money — new manual
+  //    expense entries, existing manualMoneyRow/pending entries
+  //    and Internal Bank Charge entries;
+  //  (Linked) everything else derived from the Bank transfer
+  //    section (sheet row 141 net + linked transfer charges).
+  let bankTransferManualActual = 0;
   for (const e of entries) {
     // amount is SAR (converted at recording rate); amountOriginal
     // + currency + rateUsed keep the LKR record. Past = frozen.
@@ -3496,11 +3504,13 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
         comp[r] = comp[r] || { budget: 0, actual: 0 };
         comp[r].actual += v;
       };
+      let contribution141 = 0;
       if (toSl && !fromSl) {
         const lkr = Number(e.lkrReceived ?? e.receivedAmount) || 0;
         addRow(135, amt);
         addRow(136, chargesSar);
         addRow(139, -(lkr / manual));
+        contribution141 = amt + chargesSar - lkr / manual;
       } else if (fromSl && !toSl) {
         // Reverse: SAR received back from SL.
         const sar = Number(e.receivedAmount) || 0;
@@ -3508,9 +3518,16 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
         addRow(135, -sar);
         addRow(136, chargesSar);
         addRow(139, lkr / manual);
+        contribution141 = -sar + chargesSar + lkr / manual;
       } else if (chargesSar) {
         bankTransferCharges += chargesSar;
+        contribution141 = chargesSar;
       }
+      // Existing entries typed manually in Money (v56/v61
+      // manualMoneyRow / pending account link) classify Manual;
+      // account-linked Bank transfers classify Linked.
+      if (e.manualMoneyRow || e.pendingAccountLink)
+        bankTransferManualActual += contribution141;
       continue;
     }
     // Splitwise is driven by the bank-account balance (sheet
@@ -3523,8 +3540,11 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
     // sheet Petrol row). Older entries fall back to name lookup.
     if (e.customKey === INTERNAL_CHARGE_KEY) {
       bankTransferCharges += signed;
+      bankTransferManualActual += signed; // typed manually
       continue;
     }
+    if (e.customKey === BANK_TRANSFER_MANUAL_KEY)
+      bankTransferManualActual += signed;
     if (e.customKey) {
       customByGroup[e.group] = (customByGroup[e.group] || 0) + signed;
       continue;
@@ -3593,6 +3613,20 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
   // Expenses/End Balance shifted End by +0.00474 and made the
   // Variance tally show -0.01). Display (mny/money) rounds only.
   comp[141].actual = comp[141].actual + bankTransferCharges;
+  // v63 two lines: Manual budget is its own plan field; Linked
+  // budget is the sheet row-141 budget (To SL + charge + 139).
+  // Manual actual already reaches row 141 above (custom group
+  // "transfer" entries + internal/manual charges), so adding
+  // only the manual BUDGET here keeps Total Expenses = Manual
+  // + Linked exactly, with no double count.
+  const bankTransferManualBudget =
+    Number(plan?.bankTransferManualBudget) || 0;
+  comp[141].budget += bankTransferManualBudget;
+  const bankTransferManual = { budget: bankTransferManualBudget,
+    actual: bankTransferManualActual };
+  const bankTransferLinked = {
+    budget: comp[141].budget - bankTransferManualBudget,
+    actual: comp[141].actual - bankTransferManualActual };
   // Custom Wedding items feed row 97 directly (it is an item
   // row in Total Expenses, not a group subtotal).
   if (customByGroup.wedding || customByGroup["wedding:budget"]) {
@@ -3656,7 +3690,8 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
                   ? comp[145].budget : 0) - comp[7].actual,
                 actual: 0 };
   return { plan, lines, comp, lineByRow, entries, food, foodDetail,
-           autoFoodCounted, customByGroup, bankTransferCharges };
+           autoFoodCounted, customByGroup, bankTransferCharges,
+           bankTransferManual, bankTransferLinked };
 }
 // All months computed in order so the Starting chain is live:
 // editing a month moves every later month's starting/end.
@@ -3768,6 +3803,10 @@ function moneySummary(ym) {
     investment: comp[131]?.actual || 0,
     transferNet: comp[141]?.actual || 0,
     bankTransferExpense: comp[141]?.actual || 0,
+    bankTransferManual: c.bankTransferManual ||
+      { budget: 0, actual: 0 },
+    bankTransferLinked: c.bankTransferLinked ||
+      { budget: comp[141]?.budget || 0, actual: comp[141]?.actual || 0 },
     bankTransferCharges: c.bankTransferCharges || 0,
     overallSpent: comp[4]?.actual || 0,
     balance: comp[5]?.actual || 0,
@@ -6801,12 +6840,15 @@ function moneyItemCatalogue() {
     for (const l of plan.lines || [])
       if (!l.isHeader && !l.isSubtotal) add(l.sub, l.group);
   for (const e of state.money || []) add(e.sub, e.group);
-  // v61: Bank Transfer is searchable in Add Entry — selecting it
-  // opens the manual transfer form (From/To/amount/rate/charge),
-  // not a plain expense entry.
-  map.set("transfer|bank transfer",
-    { name: "Bank Transfer", group: "transfer",
-      groupName: "Bank Transfer", emoji: "🏦", type: "transfer" });
+  // v63: two Bank Transfer lines, both searchable in Add Entry.
+  // Manual opens the Money manual-expense form; Linked opens
+  // the Bank tab Record Transfer form.
+  map.set("transfer|bank transfer (manual)",
+    { name: "Bank Transfer (Manual)", group: "transfer",
+      groupName: "Bank Transfer", emoji: "🏦", type: "bt-manual" });
+  map.set("transfer|bank transfer (linked)",
+    { name: "Bank Transfer (Linked)", group: "transfer",
+      groupName: "Bank Transfer", emoji: "🔗", type: "bt-linked" });
   return [...map.values()];
 }
 function openNewItemDraft(ym, groupKey) {
@@ -7067,7 +7109,7 @@ function decorateQuickItem(it, ym) {
   it.hint = it.row === 31 || /splitwise/i.test(it.name)
     ? "Splitwise follows its bank-account balance below"
     : it.type === "transfer"
-      ? "Use ＋ Add entry / transfer for transfers" : "";
+      ? "Linked with 🏦 Bank transfer section — ＋ on the Linked line opens Record Transfer in Bank" : "";
   return it;
 }
 const quickOpenAttrs = (ym, it) =>
@@ -7135,7 +7177,6 @@ function quickPanelHtml(ym, it, opts = {}) {
         <button type="button" data-quick-currency="LKR" class="${state.moneyQuickCurrency==="LKR"?"active":""}">LKR</button>
         ${state.moneyQuickCurrency==="LKR" ? `<label class="quick-rate">1 SAR = <input class="quick-rate-input" name="rate" type="text" data-amount-input inputmode="decimal" value="${esc(draft.rate || state.moneyQuickRate || slRate())}" aria-label="LKR per 1 SAR"> LKR</label>` : ""}
       </div>
-      ${/internal bank charge/i.test(it.name) ? `<div class="quick-mode"><button type="button" data-charge-preset="0.57">0.57</button><button type="button" data-charge-preset="1.15">1.15</button></div>` : ""}
       <input class="quick-note" name="note" type="text" autocomplete="off"
         placeholder="Note (optional)" value="${esc(draft.note)}"
         aria-label="Note for ${esc(it.name)}">
@@ -7209,6 +7250,23 @@ function moneySearchResultsHtml(ym, s) {
         actual: customActualTotal(ym, l) });
     }
   }
+  // v63: the two Bank Transfer lines are searchable too.
+  if (groupInMoneyTab("transfer") &&
+      ("bank transfer manual".includes(q) ||
+       "bank transfer linked".includes(q) || q === "bank" ||
+       "bank transfer".includes(q))) {
+    if ("bank transfer (manual)".includes(q) || q.length <= 13)
+      addItem({ name: "Bank Transfer (Manual)", group: "transfer",
+        groupName: "Bank Transfer", type: "expense", virtual: true,
+        customKey: BANK_TRANSFER_MANUAL_KEY,
+        budget: s.bankTransferManual?.budget || 0,
+        actual: s.bankTransferManual?.actual || 0 });
+    if ("bank transfer (linked)".includes(q) || q.length <= 13)
+      addItem({ name: "Bank Transfer (Linked)", group: "transfer",
+        groupName: "Bank Transfer", type: "transfer", virtual: true,
+        budget: s.bankTransferLinked?.budget || 0,
+        actual: s.bankTransferLinked?.actual || 0 });
+  }
   // Internal/SL bank charges: Bank tab only (v56).
   const rowHtml = (it) => {
     const bal = it.budget - it.actual;
@@ -7249,6 +7307,7 @@ function moneySearchResultsHtml(ym, s) {
   </div>`;
 }
 const INTERNAL_CHARGE_KEY = "bank-charge:internal";
+const BANK_TRANSFER_MANUAL_KEY = "bank-transfer:manual";
 function internalChargeItem(ym) {
   // Plus charges on account-to-account (non-SL) transfers,
   // which feed Bank Transfer expense (row 141) the same way.
@@ -7393,14 +7452,15 @@ function budgetVsActualHtml(ym, s) {
         continue;
       }
       // v56: transfer detail + bank charges live in Bank tab;
-      // Money keeps only the Bank Transfer expense line (under Expenses).
+      // Money keeps the two Bank Transfer lines (Manual + Linked, under Expenses).
       if (l.group === "transfer" || l.group === "transfer-info" ||
           l.group === "subtotal-transfer" ||
           l.group === "subtotal-transfer-to-sl" ||
           l.group === "subtotal-sl-accounts" ||
           [135,136,137,138,139,140,141].includes(l.row)) {
         if (!transferLineInserted && groupInMoneyTab("transfer") &&
-            (!q || "bank transfer".includes(q) || "transfer".includes(q))) {
+            (!q || "bank transfer (manual) (linked)".includes(q) ||
+             "transfer".includes(q))) {
           if ("Bank Transfer" !== currentGroup) {
             flush(); currentGroup = "Bank Transfer"; currentKey = "transfer";
           }
@@ -7423,7 +7483,7 @@ function budgetVsActualHtml(ym, s) {
             <button type="button" class="quick-plus-btn"
               ${quickOpenAttrs(ym, it)}
               aria-label="Add Internal Bank Charge"
-              title="＋ Add Internal Bank Charge (0.57 / 1.15)">＋</button></span>
+              title="＋ Add Internal Bank Charge">＋</button></span>
           <span class="bva-cell">${mny(0)}</span>
           <span class="bva-cell bva-clickable"
             ${quickOpenAttrs(ym, it)}>${mny(it.actual)}</span>
@@ -7750,6 +7810,56 @@ async function setManualTransferActual(ym, row, value) {
   if (!delta) { toast("Transfer actual is already " + money(cur)); return; }
   manualTransferDeltaEntry(ym, row, delta);
   render();
+}
+// v63: Bank Transfer (Manual) — plain expense entries typed in
+// Money only. They do NOT move bank accounts or the Bank
+// ledger (that is the Linked line); they count once in Total
+// Expenses via row 141 (custom group "transfer" in the engine).
+async function setBankTransferManualBudget(ym, value) {
+  if (!guardMonthOpen(ym)) return;
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo(
+      `Bank Transfer (Manual) budget (${planLabel(ym)})`,
+      { plans: [ym] }, () => setBankTransferManualBudget(ym, value));
+  const plan = ensurePlanForCustom(ym);
+  plan.bankTransferManualBudget =
+    Math.round((Number(value) || 0) * 100) / 100;
+  plan.edited = true;
+  await saveMonthPlan(ym);
+}
+function addBankTransferManualEntry({ ym, amount, date, note }) {
+  const amt = round2(amount);
+  if (!amt || !Number.isFinite(amt)) return null;
+  const when = Number(date) || Date.now();
+  if (!guardMonthOpen(monthKeyOf(when))) return null;
+  const entry = { type: "expense", group: "transfer",
+    sub: "Bank Transfer (Manual)",
+    customKey: BANK_TRANSFER_MANUAL_KEY, direction: "",
+    amount: amt, amountSar: amt, currency: "SAR",
+    amountOriginal: amt, rateUsed: null,
+    date: when, note: String(note || "").trim(),
+    manualBankTransfer: true,
+    addedBy: state.user ? state.user.username : "",
+    createdAt: Date.now() };
+  const { doc: saved } = createDocOptimistic("money", entry);
+  pushUndoEntry(
+    `Bank Transfer (Manual) ${amt >= 0 ? "+" : "−"}${money(Math.abs(amt))} (${planLabel(ym || monthKeyOf(when))})`,
+    { docs: { money: { [saved.id]: null } } });
+  return saved;
+}
+// Set the Manual actual TOTAL via a dated delta record, so the
+// entry log still explains the change (like quick-add Set).
+function setBankTransferManualActualTotal(ym, value) {
+  const cur = moneySummary(ym).bankTransferManual.actual;
+  const delta = round2((Number(value) || 0) - cur);
+  if (!delta) { toast("Bank Transfer (Manual) actual is already " +
+    money(cur)); return null; }
+  const now = new Date();
+  const date = ym === currentMonthKey() ? Date.now()
+    : new Date(ym + "-" + String(Math.min(now.getDate(), 28))
+        .padStart(2, "0") + "T12:00:00").getTime();
+  return addBankTransferManualEntry({ ym, amount: delta, date,
+    note: "Set total" });
 }
 function inHandTotal() {
   if (!accountsReady()) return null;
@@ -8761,6 +8871,7 @@ function expenseWindowGroups(ym, s) {
     const v = opts.values || comp[opts.row] || { budget: 0, actual: 0 };
     return { name, group: groupKey, row: opts.row || null,
       customKey: opts.customKey || null, internal: !!opts.internal,
+      kind: opts.kind || null,
       budget: Number(v.budget) || 0, actual: Number(v.actual) || 0,
       budgetEditable: !frozen && opts.budgetEditable !== false,
       actualEditable: !frozen && opts.actualEditable !== false,
@@ -8798,9 +8909,13 @@ function expenseWindowGroups(ym, s) {
     { title: "🏦 Bank Transfer", subtotalRow: 141,
       subtotal: comp[141] || { budget: 0, actual: 0 },
       groups: [{ group: byKey("transfer"), items: [
-        item("Bank Transfer", "transfer", { row: 141,
-          budgetEditable: false, actualEditable: false,
-          note: "all transfers + charges · detail in 🏦 Bank tab" })
+        item("Bank Transfer (Manual)", "transfer",
+          { kind: "btmanual", values: s.bankTransferManual,
+            note: "manual expense in Money" }),
+        item("Bank Transfer (Linked)", "transfer",
+          { values: s.bankTransferLinked,
+            budgetEditable: false, actualEditable: false,
+            note: "linked Bank transfer section · detail in 🏦 Bank tab" })
       ] }] },
     { title: "⚖️ Budget Adjustment (budget only, derived)",
       subtotalRow: 148, subtotal: comp[148] || { budget: 0, actual: 0 },
@@ -8818,9 +8933,10 @@ function expenseWindowHtml(ym) {
   const cell = (it, field) => {
     const editable = field === "budget" ? it.budgetEditable
                                        : it.actualEditable;
-    const kind = it.internal ? "internal"
-      : it.customKey ? "custom" : "row";
-    const id = it.internal ? INTERNAL_CHARGE_KEY
+    const kind = it.kind || (it.internal ? "internal"
+      : it.customKey ? "custom" : "row");
+    const id = it.kind ? it.kind
+      : it.internal ? INTERNAL_CHARGE_KEY
       : it.customKey || it.row;
     return editable
       ? `<input class="expense-amt" type="text" data-amount-input
@@ -8955,6 +9071,12 @@ function expenseWindowHtml(ym) {
 }
 async function setExpenseWindowAmount(ym, kind, id, field, value) {
   if (!guardMonthOpen(ym)) return;
+  if (kind === "btmanual") {
+    if (field === "budget")
+      await setBankTransferManualBudget(ym, value);
+    else setBankTransferManualActualTotal(ym, value);
+    return;
+  }
   if (kind === "custom") {
     await updateCustomLine(ym, id, field, value);
     return;
@@ -9052,8 +9174,8 @@ function bindExpenseWindowControls(root) {
         .flatMap((sec)=>sec.groups.flatMap((g)=>g.items))
         .filter((it)=>it.name.toLowerCase().includes(q)).slice(0,12);
       box.innerHTML = items.length ? items.map((it)=>{
-        const kind = it.internal ? "internal" : it.customKey ? "custom" : "row";
-        const id = it.internal ? INTERNAL_CHARGE_KEY : it.customKey || it.row;
+        const kind = it.kind || (it.internal ? "internal" : it.customKey ? "custom" : "row");
+        const id = it.kind ? it.kind : it.internal ? INTERNAL_CHARGE_KEY : it.customKey || it.row;
         return `<button type="button" class="suggest-row"
           data-expense-add="${esc(kind)}|${esc(id)}|${esc(it.name)}">
           <span class="suggest-name">＋ ${esc(it.name)}</span>
@@ -9394,13 +9516,15 @@ function loanTotals(all, uptoYm) {
     forecastRepay: sum("forecastRepay") };
 }
 // One-line Loan summary for Money (detail in Loan tab).
-// v61: Bank Transfer line in Money has a visible ＋ manual-entry
-// button. The form saves ONE transfer entry through
-// addMoneyEntry/transferDerived, so Bank ledger, both account
-// balances and Money Bank Transfer expense (row 141) all update
-// from the same record — no double count. Records for the month
-// list under the form with inline edit (same data-transfer-field
-// handler as Bank ledger) + delete.
+// v63: TWO Bank Transfer lines in Money → Expenses.
+//  1) Bank Transfer (Manual): manual expense entries typed in
+//     Money only (amount/date/note, own budget) — ＋ opens the
+//     manual form below; records edit/delete here.
+//  2) Bank Transfer (Linked): derived from the Bank transfer
+//     section (row 141 net + linked charges) — tap opens Bank,
+//     ＋ opens the Bank Record Transfer form.
+// Manual + Linked = row 141 exactly (engine split), so Total
+// Expenses / End Balance / Variance tally never double-count.
 function bankTransferDefaultDate(ym) {
   if (!/^\d{4}-\d{2}$/.test(ym) || ym === currentMonthKey())
     return dateInputValue(Date.now());
@@ -9411,10 +9535,7 @@ function openBankTransferManual(ym) {
   const month = /^\d{4}-\d{2}$/.test(ym || "") ? ym : currentMonthKey();
   state.bankTransferOpenYm = month;
   if (!state.bankTransferDraft || state.bankTransferDraft.ym !== month)
-    state.bankTransferDraft = { ym: month,
-      from: state.moneyForm.fromAccount || "sab",
-      to: state.moneyForm.toAccount || "sl-bank",
-      amount: "", rate: String(slRate()), charges: "",
+    state.bankTransferDraft = { ym: month, amount: "",
       date: bankTransferDefaultDate(month), note: "" };
   render();
   setTimeout(() => {
@@ -9423,99 +9544,119 @@ function openBankTransferManual(ym) {
       { behavior: "smooth", block: "nearest" });
   }, 60);
 }
-function bankTransferRecordsHtml(ym) {
+function openBankTransferLinked(ym) {
+  // Linked ＋ opens the Bank transfer form (Record Transfer).
+  const month = /^\d{4}-\d{2}$/.test(ym || "") ? ym : currentMonthKey();
+  state.moneyMonth = month === currentMonthKey() ? null : month;
+  state.moneyForm.type = "transfer";
+  state.section = "bank";
+  render();
+  setTimeout(() => {
+    $("#money-amount")?.focus();
+    $("#money-form")?.scrollIntoView(
+      { behavior: "smooth", block: "nearest" });
+  }, 80);
+}
+// Expense contribution of one Manual-classified entry, matching
+// the engine split exactly.
+function manualBankTransferContribution(e, ym) {
+  if (e.customKey === BANK_TRANSFER_MANUAL_KEY ||
+      e.customKey === INTERNAL_CHARGE_KEY)
+    return Number(e.amountSar ?? e.amount) || 0;
+  if (e.type === "transfer") {
+    const manual = monthSlRate(ym);
+    const chargesSar = Number(e.chargesSar ??
+      (e.fromAccount === "sl-bank"
+        ? (Number(e.charges) || 0) / manual
+        : Number(e.charges) || 0)) || 0;
+    if (e.toAccount === "sl-bank" && e.fromAccount !== "sl-bank")
+      return (Number(e.amountSar ?? e.amount) || 0) + chargesSar -
+        (Number(e.lkrReceived ?? e.receivedAmount) || 0) / manual;
+    if (e.fromAccount === "sl-bank" && e.toAccount !== "sl-bank")
+      return -(Number(e.receivedAmount) || 0) + chargesSar +
+        Math.abs(Number(e.lkrReceived ?? e.amount) || 0) / manual;
+    return chargesSar;
+  }
+  return 0;
+}
+const isManualBankTransferEntry = (e) =>
+  e.customKey === BANK_TRANSFER_MANUAL_KEY ||
+  e.customKey === INTERNAL_CHARGE_KEY ||
+  (e.type === "transfer" && !e.ledgerOnly &&
+   (e.manualMoneyRow || e.pendingAccountLink));
+function bankTransferManualRecordsHtml(ym) {
   const frozen = isMonthFrozen(ym);
-  const list = state.money.filter((e) => e.type === "transfer" &&
-      !e.ledgerOnly && inMonth(e.date, ym))
+  const list = state.money.filter((e) => !e.ledgerOnly &&
+      inMonth(e.date, ym) && isManualBankTransferEntry(e))
     .sort((a, b) => (b.date || 0) - (a.date || 0));
   if (!list.length)
-    return `<p class="hint" style="margin:6px 0 0">No transfer records in ${esc(planLabel(ym))} yet — add one above, it also appears in 🏦 Bank ledger.</p>`;
-  const saudi = accountList().filter((a) =>
-    SAUDI_ACCOUNT_IDS.includes(a.id));
-  const opts = (sel, accounts, blank) =>
-    (blank ? `<option value="" ${sel ? "" : "selected"}>Select account…</option>` : "") +
-    accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === sel ? "selected" : ""}>${a.emoji || "🏦"} ${esc(a.name)}</option>`).join("");
+    return `<p class="hint" style="margin:6px 0 0">No manual Bank Transfer entries in ${esc(planLabel(ym))} yet.</p>`;
   const rows = list.map((e) => {
-    const fromName = accountById(e.fromAccount)?.name ||
-      (e.pendingAccountLink ? "⚠️ select From" : e.fromAccount || "—");
-    const toName = accountById(e.toAccount)?.name || e.toAccount || "—";
-    const head = `<div class="account-row"><span class="account-name">${esc(new Date(e.date).toLocaleDateString(undefined, { day: "numeric", month: "short" }))} · ${esc(fromName)} → ${esc(toName)}${e.note ? " · " + esc(e.note) : ""}</span>
-      <span class="account-bal">${mny(e.amount)} ${esc(accountById(e.fromAccount)?.currency || "SAR")}${e.receivedAmount != null ? ` → ${mny(e.receivedAmount)} ${esc(accountById(e.toAccount)?.currency || "")}` : ""}${Number(e.charges) ? ` · charge ${mny(e.charges)}` : ""}</span></div>`;
-    if (frozen) return head;
-    const fromSel = e.fromAccount || "", toSel = e.toAccount || "sl-bank";
-    return head + `<div class="transfer-edit" data-transfer-row="${esc(e.id)}">
-      <label>From <select data-transfer-field="fromAccount">${opts(fromSel, toSel === "sl-bank" ? saudi : accountList(), true)}</select></label>
-      <label>To <select data-transfer-field="toAccount">${opts(toSel, fromSel === "sl-bank" ? saudi : accountList(), false)}</select></label>
-      <label>Amount <input data-transfer-field="amount" data-amount-input inputmode="decimal" value="${esc(e.amount ?? "")}"></label>
-      <label>Rate <input data-transfer-field="rate" data-amount-input inputmode="decimal" value="${esc(e.rate ?? slRate())}"></label>
-      <label>Charge <input data-transfer-field="charges" data-amount-input inputmode="decimal" value="${esc(e.charges ?? 0)}"></label>
-      <label>Date <input data-transfer-field="date" type="date" value="${esc(dateInputValue(e.date))}"></label>
-      <button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete transfer">🗑️</button>
-    </div>`;
+    const contrib = manualBankTransferContribution(e, ym);
+    const label = e.customKey === INTERNAL_CHARGE_KEY
+      ? "Internal Bank Charge"
+      : e.type === "transfer"
+        ? `${e.sub || "Transfer"} (manual in Money${e.pendingAccountLink ? " · ⚠️ select From in Bank" : ""})`
+        : "Bank Transfer (Manual)";
+    const editableAmt = !frozen &&
+      (e.customKey === BANK_TRANSFER_MANUAL_KEY ||
+       e.customKey === INTERNAL_CHARGE_KEY);
+    return `<div class="account-row"><span class="account-name">${esc(new Date(e.date).toLocaleDateString(undefined, { day: "numeric", month: "short" }))} · ${esc(label)}${e.note ? " · " + esc(e.note) : ""}</span>
+      <span class="account-bal">${editableAmt
+        ? `<input class="expense-amt" type="text" data-amount-input inputmode="decimal" value="${esc(e.amount ?? "")}" data-bt-manual-amt="${esc(e.id)}" aria-label="Edit manual amount">`
+        : mny(contrib)} SAR</span>
+      ${frozen ? "" : `<button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete manual entry">🗑️</button>`}</div>`;
   }).join("");
-  return `<div class="section-label" style="margin:10px 0 2px">🧾 Transfer records — ${esc(planLabel(ym))} (${list.length})</div>
-    <p class="hint" style="margin:0">Edit any field — Bank ledger, accounts and Bank Transfer expense update together.</p>${rows}`;
+  return `<div class="section-label" style="margin:10px 0 2px">🧾 Manual records — ${esc(planLabel(ym))} (${list.length})</div>${rows}`;
 }
 function bankTransferManualHtml(ym) {
   if (state.bankTransferOpenYm !== ym) return "";
   const d = state.bankTransferDraft?.ym === ym
     ? state.bankTransferDraft
-    : { ym, from: "sab", to: "sl-bank", amount: "",
-        rate: String(slRate()), charges: "",
-        date: bankTransferDefaultDate(ym), note: "" };
-  const accts = accountList();
-  const saudi = accts.filter((a) => SAUDI_ACCOUNT_IDS.includes(a.id));
-  const fromOptions = d.to === "sl-bank" ? saudi : accts;
-  const toOptions = d.from === "sl-bank" ? saudi : accts;
-  const fromAcct = accountById(d.from) || accts[0];
-  const toAcct = accountById(d.to) || accts[accts.length - 1];
+    : { ym, amount: "", date: bankTransferDefaultDate(ym), note: "" };
   const frozen = isMonthFrozen(ym);
-  const opts = (sel, list) => list.map((a) =>
-    `<option value="${esc(a.id)}" ${a.id === sel ? "selected" : ""}>${a.emoji || "🏦"} ${esc(a.name)} (${esc(a.currency)})</option>`).join("");
   return `<div id="bank-transfer-panel" class="bank-transfer-panel">
     <form id="bank-transfer-form" class="form-grid">
-      <div class="section-label" style="margin:0">🏦 Manual Bank Transfer — ${esc(planLabel(ym))}</div>
-      ${frozen ? `<p class="hint" style="margin:0">🔒 ${esc(planLabel(ym))} frozen — unfreeze in Money to add/edit transfers.</p>` : ""}
+      <div class="section-label" style="margin:0">🏦 Bank Transfer (Manual) — ${esc(planLabel(ym))}</div>
+      <p class="hint" style="margin:0">Manual expense in Money only — bank accounts / Bank ledger do not move. For an account transfer use ＋ on the Linked line.</p>
+      ${frozen ? `<p class="hint" style="margin:0">🔒 ${esc(planLabel(ym))} frozen — unfreeze in Money to add/edit.</p>` : ""}
       <div class="form-row">
-        <label class="field">From account
-          <select id="bank-transfer-from" ${frozen ? "disabled" : ""}>${opts(d.from, fromOptions)}</select></label>
-        <label class="field">To account
-          <select id="bank-transfer-to" ${frozen ? "disabled" : ""}>${opts(d.to, toOptions)}</select></label>
-      </div>
-      <div class="form-row">
-        <label class="field">Amount sent (${esc(fromAcct?.currency || "")})
+        <label class="field">Amount (SAR)
           <input id="bank-transfer-amount" type="text" data-amount-input inputmode="decimal" placeholder="0.00" value="${esc(d.amount)}" ${frozen ? "disabled" : ""}></label>
         <label class="field">Date
           <input id="bank-transfer-date" type="date" value="${esc(d.date)}" ${frozen ? "disabled" : ""}></label>
       </div>
-      <div class="form-row">
-        <label class="field">🇱🇰 Rate (1 SAR = ? LKR)
-          <input id="bank-transfer-rate" type="text" data-amount-input inputmode="decimal" value="${esc(d.rate || slRate())}" ${frozen ? "disabled" : ""}></label>
-        <label class="field">Charge (${esc(fromAcct?.currency || "")}, optional)
-          <input id="bank-transfer-charges" type="text" data-amount-input inputmode="decimal" placeholder="0.00" value="${esc(d.charges)}" ${frozen ? "disabled" : ""}></label>
-      </div>
       <label class="field">Note (optional)
         <input id="bank-transfer-note" autocomplete="off" value="${esc(d.note)}" ${frozen ? "disabled" : ""}></label>
-      <p class="hint" id="bank-transfer-preview" style="margin:0">From ${esc(fromAcct?.name || "")} → To ${esc(toAcct?.name || "")} — accounts, Bank ledger and Bank Transfer expense update together.</p>
       <div class="confirm-actions">
         <button type="button" class="btn btn-ghost" data-bank-transfer-close>Close</button>
-        <button type="submit" class="btn btn-primary" ${frozen ? "disabled" : ""}>🔁 Save transfer</button>
+        <button type="submit" class="btn btn-primary" ${frozen ? "disabled" : ""}>＋ Add manual expense</button>
       </div>
     </form>
-    ${bankTransferRecordsHtml(ym)}
+    ${bankTransferManualRecordsHtml(ym)}
   </div>`;
 }
 function transferOneLineHtml(ym, s) {
-  const v = s.comp[141] || { budget: 0, actual: 0 };
+  const man = s.bankTransferManual || { budget: 0, actual: 0 };
+  const lnk = s.bankTransferLinked ||
+    { budget: s.comp[141]?.budget || 0, actual: s.comp[141]?.actual || 0 };
   const open = state.bankTransferOpenYm === ym;
+  const frozen = isMonthFrozen(ym);
   return `<div class="bank-transfer-line">
-    <button type="button" class="loan-one-line bank-transfer-main" data-goto-bank
-      title="Bank tab — transfer detail"><span>🏦 Bank Transfer</span><span>Budget ${mny(v.budget)} · Actual ${mny(v.actual)} SAR ›</span></button>
+    <div class="loan-one-line bank-transfer-main" data-bank-transfer-add="${esc(ym)}" aria-expanded="${open}" role="button" tabindex="0"
+      title="Manual Bank Transfer expense — tap to add/edit in Money"><span>🏦 Bank Transfer (Manual)</span><span>Budget ${frozen ? mny(man.budget) : `<span class="bva-amt" data-bt-manual-budget="${esc(ym)}" title="Tap to edit Manual budget">${mny(man.budget)}</span>`} · Actual ${mny(man.actual)} SAR</span></div>
     <button type="button" class="quick-plus-btn bank-transfer-plus"
       data-bank-transfer-add="${esc(ym)}" aria-expanded="${open}"
-      aria-label="Add manual Bank Transfer"
-      title="＋ Manual Bank Transfer entry">＋</button>
-  </div>` + bankTransferManualHtml(ym);
+      aria-label="Add Bank Transfer (Manual) expense"
+      title="＋ Add manual Bank Transfer expense">＋</button>
+  </div>` + bankTransferManualHtml(ym) + `<div class="bank-transfer-line">
+    <button type="button" class="loan-one-line bank-transfer-main" data-goto-bank
+      title="Bank tab — linked transfer detail"><span>🔗 Bank Transfer (Linked)</span><span>Budget ${mny(lnk.budget)} · Actual ${mny(lnk.actual)} SAR ›</span></button>
+    <button type="button" class="quick-plus-btn bank-transfer-plus"
+      data-bank-transfer-linked-add="${esc(ym)}"
+      aria-label="Add linked Bank Transfer in Bank tab"
+      title="＋ Record transfer in 🏦 Bank (linked)">＋</button>
+  </div>`;
 }
 function loanOneLineHtml(ym, s) {
   const all = computeAllMonths();
@@ -9836,8 +9977,8 @@ function bankChargesHtml(ym) {
       <button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete charge">🗑️</button></div>`;
   }).join("");
   return `<div class="card accounts-card"><div class="budget-head"><span>🧾 Bank Charges — ${esc(planLabel(ym))}</span></div>
-    ${rows || `<p class="hint">No bank charges this month. Internal 0.57 / 1.15 presets are in Record Transfer above.</p>`}
-    <p class="hint" style="margin:4px 0 0">All charges count in Money → Expenses → Bank Transfer — detail lives here in Bank only.</p></div>`;
+    ${rows || `<p class="hint">No bank charges this month — enter the charge amount manually in Record Transfer above.</p>`}
+    <p class="hint" style="margin:4px 0 0">Charges count in Money → Expenses → Bank Transfer (Linked; Internal Bank Charge typed in Money counts in Manual) — detail lives here in Bank.</p></div>`;
 }
 function transferBudgetHtml(ym) {
   const s = moneySummary(ym);
@@ -9847,7 +9988,9 @@ function transferBudgetHtml(ym) {
     <span class="meta">Money: Expenses → Bank Transfer</span></div>
     <div class="account-row"><span class="account-name">To SL budget</span><span class="account-bal">${frozen?mny(s.comp[135]?.budget||0):cell(135)}</span></div>
     <div class="account-row"><span class="account-name">SL Bank Charge budget</span><span class="account-bal">${frozen?mny(s.comp[136]?.budget||0):cell(136)}</span></div>
-    <div class="account-row account-total"><span class="account-name">Bank Transfer expense (Money → Expenses)</span><span class="account-bal">Budget ${mny(s.comp[141]?.budget||0)} · Actual ${mny(s.comp[141]?.actual||0)}</span></div></div>`;
+    <div class="account-row"><span class="account-name">🏦 Bank Transfer (Manual) — Money only</span><span class="account-bal">Budget ${mny(s.bankTransferManual?.budget||0)} · Actual ${mny(s.bankTransferManual?.actual||0)}</span></div>
+    <div class="account-row"><span class="account-name">🔗 Bank Transfer (Linked) — this Bank section</span><span class="account-bal">Budget ${mny(s.bankTransferLinked?.budget||0)} · Actual ${mny(s.bankTransferLinked?.actual||0)}</span></div>
+    <div class="account-row account-total"><span class="account-name">Bank Transfer total (Money → Expenses)</span><span class="account-bal">Budget ${mny(s.comp[141]?.budget||0)} · Actual ${mny(s.comp[141]?.actual||0)}</span></div></div>`;
 }
 function bankView() {
   const ym = state.moneyMonth || currentMonthKey();
@@ -9930,12 +10073,6 @@ function bankView() {
           <span class="hint">Both accounts adjust automatically.</span>
           <input id="money-charges" type="text" data-amount-input
                  inputmode="decimal" placeholder="0.00"></label>`}
-      <div class="form-row" aria-label="Internal bank charge presets">
-        <button type="button" class="btn btn-small btn-ghost"
-          data-bank-charge-preset="0.57">Internal charge 0.57</button>
-        <button type="button" class="btn btn-small btn-ghost"
-          data-bank-charge-preset="1.15">Internal charge 1.15</button>
-      </div>
       <label class="field">Note (optional)
         <input id="money-note" autocomplete="off"></label>
       <button class="btn btn-primary btn-block" type="submit">
@@ -9957,12 +10094,6 @@ function bindBank() {
   bindMoney();
   $$("[data-goto-money]").forEach((b) => b.onclick = () => {
     state.section = "money"; render();
-  });
-  $$("[data-bank-charge-preset]").forEach((b) => b.onclick = () => {
-    const inp = $("#money-charges");
-    if (inp) { inp.value = b.dataset.bankChargePreset;
-      inp.dispatchEvent(new Event("input", { bubbles: true }));
-      inp.focus(); }
   });
   // Transfer submit in Bank stays in Bank (bindMoney jumps month).
   const form = $("#money-form");
@@ -10084,6 +10215,7 @@ function moneyView() {
   const typeSections = MONEY_STRUCTURE.map(({ type }) => {
     const list = s.entries.filter((e) => e.type === type &&
       e.type !== "transfer" && e.customKey !== INTERNAL_CHARGE_KEY &&
+      e.customKey !== BANK_TRANSFER_MANUAL_KEY &&
       e.row !== 136 && groupInMoneyTab(e.group) &&
       (!(state.moneySearch || "").trim() ||
        String(e.sub || "").toLowerCase().includes(
@@ -10313,6 +10445,11 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
   };
   if (/^internal bank charge$/i.test(sub || ""))
     entry.customKey = INTERNAL_CHARGE_KEY;
+  if (/^bank transfer \(manual\)$/i.test(sub || "")) {
+    entry.customKey = BANK_TRANSFER_MANUAL_KEY;
+    entry.group = "transfer";
+    entry.manualBankTransfer = true;
+  }
   if (/^sl bank charge$/i.test(sub || "") || /^bank charges$/i.test(sub || ""))
     return manualTransferDeltaEntry(monthKeyOf(Number(date) || Date.now()),
       136, amt, note);
@@ -10409,96 +10546,95 @@ function bindMoney() {
     render();
     try { await deleteDocById("money", e.id); } catch (err) { console.error(err); }
   });
-  // v61 manual Bank Transfer in Money (＋ on the line).
-  $$("[data-bank-transfer-add]").forEach((b) => b.onclick = () => {
+  // v63 Bank Transfer (Manual) in Money (＋ / tap the line):
+  // plain manual expense form + records. Linked ＋ opens the
+  // Bank Record Transfer form instead — separate forms.
+  $$("[data-bank-transfer-add]").forEach((b) => b.onclick = (ev) => {
+    if (ev.target.closest("[data-bt-manual-budget]")) return;
     const ym = b.dataset.bankTransferAdd;
-    if (state.bankTransferOpenYm === ym) {
+    if (state.bankTransferOpenYm === ym &&
+        b.classList.contains("bank-transfer-plus")) {
       state.bankTransferOpenYm = null; render(); return;
     }
     openBankTransferManual(ym);
   });
+  $$("[data-bank-transfer-linked-add]").forEach((b) =>
+    b.onclick = () => openBankTransferLinked(
+      b.dataset.bankTransferLinkedAdd));
   $$("[data-bank-transfer-close]").forEach((b) => b.onclick = () => {
     state.bankTransferOpenYm = null; render();
   });
+  $$("[data-bt-manual-budget]").forEach((el) => {
+    el.classList.add("inline-editable");
+    el.onclick = (ev) => {
+      ev.stopPropagation();
+      const ym = el.dataset.btManualBudget;
+      if (!guardMonthOpen(ym)) return;
+      const cur = moneySummary(ym).bankTransferManual.budget;
+      openInlineEditor(el, cur, "signed", async (raw) => {
+        const value = raw === "" ? 0 : parseAmountInput(raw);
+        if (!Number.isFinite(value)) {
+          toast("Please enter a valid amount"); return;
+        }
+        await setBankTransferManualBudget(ym, value);
+        toast("✓ Bank Transfer (Manual) budget saved");
+        render();
+      });
+    };
+  });
+  $$("[data-bt-manual-amt]").forEach((el) => {
+    el.addEventListener("change", async () => {
+      const e = state.money.find((x) => x.id === el.dataset.btManualAmt);
+      if (!e || !guardMonthOpen(monthKeyOf(e.date))) { render(); return; }
+      const value = parseAmountInput(el.value);
+      if (!Number.isFinite(value)) {
+        toast("Please enter a valid amount"); render(); return;
+      }
+      const before = captureUndoPatch({ docs: { money: [e.id] } });
+      const patch = { amount: round2(value),
+        amountSar: round2(value), amountOriginal: round2(value) };
+      Object.assign(e, patch);
+      pushUndoEntry("Bank Transfer (Manual) edit", before);
+      render();
+      try { await updateDocById("money", e.id, patch); }
+      catch (err) { console.error(err);
+        toast("Saved on this phone — will sync when online"); }
+    });
+  });
   const btForm = $("#bank-transfer-form");
   if (btForm) {
-    const btDraft = () => {
+    const btSync = () => {
       const ym = state.bankTransferOpenYm ||
         state.moneyMonth || currentMonthKey();
       if (!state.bankTransferDraft ||
           state.bankTransferDraft.ym !== ym)
-        state.bankTransferDraft = { ym, from: "sab", to: "sl-bank",
-          amount: "", rate: String(slRate()), charges: "",
+        state.bankTransferDraft = { ym, amount: "",
           date: bankTransferDefaultDate(ym), note: "" };
-      return state.bankTransferDraft;
-    };
-    const btSync = () => {
-      const d = btDraft();
-      d.from = $("#bank-transfer-from")?.value || d.from;
-      d.to = $("#bank-transfer-to")?.value || d.to;
+      const d = state.bankTransferDraft;
       d.amount = $("#bank-transfer-amount")?.value ?? d.amount;
-      d.rate = $("#bank-transfer-rate")?.value ?? d.rate;
-      d.charges = $("#bank-transfer-charges")?.value ?? d.charges;
       d.date = $("#bank-transfer-date")?.value || d.date;
       d.note = $("#bank-transfer-note")?.value ?? d.note;
       return d;
     };
-    const btPreview = () => {
-      const d = btSync();
-      const el = $("#bank-transfer-preview");
-      if (!el) return;
-      const from = accountById(d.from), to = accountById(d.to);
-      const amt = parseAmountInput(d.amount);
-      const chg = parseAmountInput(d.charges) || 0;
-      const derived = amt > 0
-        ? transferDerived(d.from, d.to, amt,
-            parseAmountInput(d.rate), chg) : null;
-      el.textContent = derived
-        ? `${from.name} −${money(amt + chg)} ${from.currency} (sent + charge) · ${to.name} +${money(derived.receivedAmount)} ${to.currency}${derived.rate ? ` · rate 1 SAR = ${derived.rate} LKR` : ""} · expense in Bank Transfer`
-        : `From ${from?.name || ""} → To ${to?.name || ""} — enter amount; accounts, Bank ledger and Bank Transfer expense update together.`;
-    };
-    ["bank-transfer-amount", "bank-transfer-rate",
-     "bank-transfer-charges", "bank-transfer-note",
-     "bank-transfer-date"].forEach((id) =>
-      $("#" + id)?.addEventListener("input", btPreview));
-    ["bank-transfer-from", "bank-transfer-to"].forEach((id) =>
-      $("#" + id)?.addEventListener("change", () => {
-        const d = btSync();
-        if (d.to === "sl-bank" &&
-            !SAUDI_ACCOUNT_IDS.includes(d.from)) d.from = "sab";
-        if (d.from === "sl-bank" &&
-            !SAUDI_ACCOUNT_IDS.includes(d.to)) d.to = "sab";
-        if (d.from === d.to) d.to = d.from === "sl-bank" ? "sab" : "sl-bank";
-        state.moneyForm.fromAccount = d.from;
-        state.moneyForm.toAccount = d.to;
-        render();
-        setTimeout(() => $("#bank-transfer-amount")?.focus(), 60);
-      }));
-    btPreview();
-    btForm.addEventListener("submit", async (event) => {
+    btForm.addEventListener("input", btSync);
+    btForm.addEventListener("submit", (event) => {
       event.preventDefault();
       const d = btSync();
       const amount = parseAmountInput(d.amount);
-      if (!Number.isFinite(amount) || amount <= 0) {
-        toast("Please enter the transfer amount"); return;
+      if (!Number.isFinite(amount) || !amount) {
+        toast("Please enter the manual amount"); return;
       }
       const date = d.date
         ? new Date(d.date + "T12:00:00").getTime() : Date.now();
-      if (!guardMonthOpen(monthKeyOf(date))) return;
-      const saved = await addMoneyEntry({ type: "transfer",
-        group: "transfer", sub: "Bank Transfer", direction: "",
-        fromAccount: d.from, toAccount: d.to,
-        rate: parseAmountInput(d.rate),
-        charges: parseAmountInput(d.charges) || 0,
-        amount, date, note: d.note, currency: "SAR" });
-      if (!saved) { toast("Check From / To accounts and rate"); return; }
+      const saved = addBankTransferManualEntry({
+        ym: monthKeyOf(date), amount, date, note: d.note });
+      if (!saved) return;
       const ym = monthKeyOf(date);
       state.moneyMonth = ym === currentMonthKey() ? null : ym;
       state.bankTransferOpenYm = ym;
-      state.bankTransferDraft = { ym, from: d.from, to: d.to,
-        amount: "", rate: d.rate || String(slRate()), charges: "",
+      state.bankTransferDraft = { ym, amount: "",
         date: d.date, note: "" };
-      toast("✓ Transfer saved — Bank ledger, accounts + Bank Transfer expense updated");
+      toast("✓ Bank Transfer (Manual) expense recorded in Money");
       render();
     });
   }
@@ -10656,9 +10792,6 @@ function bindMoney() {
     catch (err) { console.error(err); toast("Could not add forecast month."); }
   });
   // Confirm & Freeze handled by document delegation (v49).
-  $$("[data-charge-preset]").forEach((b)=>b.onclick=()=>{
-    const inp=b.closest("form")?.querySelector(".quick-amount"); if(inp){inp.value=b.dataset.chargePreset; inp.dispatchEvent(new Event("input",{bubbles:true})); inp.focus();}
-  });
   $$("[data-delete-forecast-amount]").forEach((b)=>b.onclick=async()=>{
     const [ym,row,customKey,name]=b.dataset.deleteForecastAmount.split("|");
     if(!guardMonthOpen(ym))return;
@@ -11070,9 +11203,16 @@ function bindMoney() {
         (it) => `data-entry-suggest="${esc(it.name)}" data-entry-group="${esc(it.group)}" data-entry-type="${esc(it.type)}"`,
         (it) => it.emoji + " " + it.name, (it) => it.groupName);
       $$("[data-entry-suggest]", entrySug).forEach((b) => b.onclick = () => {
-        if (b.dataset.entryType === "transfer") {
+        if (b.dataset.entryType === "bt-manual" ||
+            b.dataset.entryType === "transfer") {
           state.showAddEntry = false;
           openBankTransferManual(
+            state.moneyMonth || currentMonthKey());
+          return;
+        }
+        if (b.dataset.entryType === "bt-linked") {
+          state.showAddEntry = false;
+          openBankTransferLinked(
             state.moneyMonth || currentMonthKey());
           return;
         }
@@ -11300,7 +11440,7 @@ const PANEL_OPENER_SELECTOR = "#share-button, [data-money-more], " +
   "[data-month-picker], [data-forecast-list], " +
   "[data-open-templates], [data-end-balance-month], " +
   "[data-add-new], #add-new-btn, [data-new-transfer], " +
-  "[data-bank-transfer-add], " +
+  "[data-bank-transfer-add], [data-bank-transfer-linked-add], " +
   "#money-search, .money-searchbar";
 function closeOpenPanels() {
   const wasOpen = state.monthPicker || state.showShare ||

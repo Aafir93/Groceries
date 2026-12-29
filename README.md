@@ -942,3 +942,7 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 ## v62
 - Bank Transfer (sheet row 141) rounding fix: calculation keeps full precision (Dec 2026 row 141 = -88.13526, displayed -88.14) instead of rounding before Total Expenses/End Balance, which had shifted End Balance and made the Variance tally show -0.01. Tally returns to 0.00; display still rounds to 2 decimals.
+
+## v63
+- Bank Transfer is now TWO line items in Money → Expenses: **Bank Transfer (Manual)** — manual expense entries typed in Money only (＋ form: amount/date/note, own tap-to-edit budget, records edit/delete; bank accounts and Bank ledger do not move) — and **Bank Transfer (Linked)** — derived from the Bank transfer section (sheet row 141 net + linked charges; tap opens Bank, ＋ opens the Bank Record Transfer form). Separate Budget/Actual for each; Manual + Linked = row 141 exactly, so Total Expenses / End Balance / Variance tally never double-count. Existing entries typed manually in Money (pending/manual-row and Internal Bank Charge entries) classify as Manual; account-linked Bank transfers classify as Linked. Both lines also appear in the Total Expenses window, Bank Transfer Budget card, Money search and Add Entry search.
+- Internal Bank Charge preset amount chips (0.57 / 1.15) removed everywhere — charge amount is entered manually.
