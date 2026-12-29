@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v30";
+const APP_VERSION = "v31";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -103,7 +103,7 @@ const state = {
   inviteCode: "",
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
-  moneyQuickMode: "add",   // search quick-add: "add" on top | "set" total
+  moneyQuickMode: "add", moneyQuickCurrency: "SAR",   // search quick-add: "add" on top | "set" total
   moneyQuickLog: null,     // search item key with entry log open
   moneyQuickDraft: null,   // {key,amount,note} survives re-renders
   moneyQuickOpen: null,    // direct-click quick panel item key (v29)
@@ -3079,6 +3079,31 @@ function splitwiseBalance() {
   const a = accountList().find((x) => x.id === "splitwise");
   return a && a.hasAnchor ? accountBalance(a) : null;
 }
+// ---- SAR/LKR (sheet Budget!BQ4 RATE, Actual BQ2 =Budget!BQ4) ----
+// 1 SAR = slBaseRate LKR, editable. Excel SL template amounts are
+// LKR divided by that rate: To Selma 50000/BQ4, SLT 7188/BQ4,
+// Sathka 30000/BQ4, To Home 150000/BQ4 (side table BW:BY).
+// Forecast budget for those rows stays LINKED to the rate;
+// actuals are stored in SAR at the rate when recorded, so a
+// completed month never moves when the rate later changes.
+const SL_LKR_BASE = { 108: 150000, 112: 7188, 114: 50000, 121: 30000 };
+const slRate = () => Number(state.slBaseRate) > 0 ? Number(state.slBaseRate) : 80;
+const isSlGroup = (g) => ["travel-sl","sl-expenses"].includes(g);
+const isSlItem = (it) => !!it && (isSlGroup(it.group) ||
+  [32,34,108,109,110,111,112,113,114,121].includes(Number(it.row)) ||
+  /\bSL\b|Sri Lanka|Sathka|Zakath/i.test(it.name || it.sub || ""));
+const lkrToSar = (lkr, rate = slRate()) => Math.round((Number(lkr)||0)/rate*100)/100;
+async function setSlRate(value) {
+  const rate = Number(value);
+  if (!(rate > 0)) { toast("Enter a valid rate — 1 SAR = ? LKR"); return; }
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo("SAR/LKR rate edit", { accounts: true },
+      () => setSlRate(rate));
+  state.slBaseRate = Math.round(rate * 10000) / 10000;
+  await saveAccounts();
+  toast(`Rate saved ✓ 1 SAR = ${state.slBaseRate} LKR — forecast SL linked, past actual fixed`);
+  render();
+}
 // Manual Budget Adjustment (Aafir updates it when he checks his
 // balance: saving + / overrun -). The entered carry is placed in
 // sheet row 146 (the plug inside row 148 Budget Adjustment, in
@@ -3140,7 +3165,18 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
           actual: 0 };
       }
   }
-  const entries = state.money.filter((e) => inMonth(e.date, ym));
+  const entries = state.money.filter((e) => inMonth(e.date, ym) && !e.ledgerOnly);
+  // Forecast SL budget linked to editable rate (Excel LKR/BQ4).
+  // Only rows whose imported budget matches the LKR base at the
+  // sheet rate, or lines carrying slLkr from the import; a manual
+  // SAR edit (slManual) breaks the link for that line.
+  if (isFutureMonth(ym)) for (const [rowStr, baseLkr] of Object.entries(SL_LKR_BASE)) {
+    const r = Number(rowStr), line = lineByRow[r];
+    if (!line || line.slManual || !comp[r]) continue;
+    const lkr = Number(line.slLkr) > 0 ? Number(line.slLkr)
+      : (Math.abs((Number(line.budget)||0) - baseLkr/80) < 0.02 ? baseLkr : 0);
+    if (lkr > 0) comp[r].budget = lkrToSar(lkr);
+  }
   const food = foodBreakdown(ym);
   const manualFood = manualFoodTotal(ym, entries);
   comp[57] = comp[57] || { budget: 0, actual: 0 };
@@ -3192,7 +3228,9 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
   // (signed for loan), so equations include them exactly once.
   const customByGroup = {};
   for (const e of entries) {
-    const amt = Number(e.amount) || 0;
+    // amount is SAR (converted at recording rate); amountOriginal
+    // + currency + rateUsed keep the LKR record. Past = frozen.
+    const amt = Number(e.amountSar ?? e.amount) || 0;
     if (e.type === "transfer") {
       // Sheet Transfer rows: 135 to SL (SAR sent), 136 bank
       // charges, 139 From Qatar = -(sent x rate / base rate).
@@ -3862,7 +3900,9 @@ function render() {
     if (el) {
       if (activeValue !== null && "value" in el &&
           el.value !== activeValue) el.value = activeValue;
+      el.dataset.restoringFocus = "1";
       el.focus({ preventScroll: true });
+      delete el.dataset.restoringFocus;
       if (selStart !== null && el.setSelectionRange) {
         try { el.setSelectionRange(selStart, selEnd); } catch (e) {}
       }
@@ -5589,6 +5629,24 @@ async function importBudgetData(data) {
       }
     }
   }
+  if (Array.isArray(data.parameters?.slTransferLedger)) {
+    for (const t of data.parameters.slTransferLedger) {
+      const id = "import-sl-" + t.month;
+      if (state.money.some((e) => e.id === id)) continue;
+      const entry = { id, type: "transfer", group: "transfer",
+        sub: "To SL", fromAccount: "sab", toAccount: "sl-bank",
+        amount: Number(t.sarSent) || 0, sarSent: Number(t.sarSent) || 0,
+        rate: Number(t.rate) || 0,
+        receivedAmount: (Number(t.sarSent)||0) * (Number(t.rate)||0),
+        lkrReceived: (Number(t.sarSent)||0) * (Number(t.rate)||0),
+        charges: Number(t.charges) || 0, slLedger: true,
+        ledgerOnly: true, // already in plan rows 135/139 — display only
+        date: new Date(t.month + "-15T12:00:00").getTime(),
+        note: "Excel rows 144-147", createdAt: Date.now() };
+      state.money.push(entry);
+      if (!DEMO_MODE) await fb.fsMod.setDoc(docRef("money", id), entry);
+    }
+  }
   if (data.parameters?.templates) {
     const tpl = normalizeTemplates(data.parameters.templates);
     if (tpl) {
@@ -6022,8 +6080,9 @@ function quickEntrySigned(e) {
 }
 async function quickAddMoneyItem({ ym, name, group, type, row,
                                    customKey, currentActual,
-                                   amount, mode, note }) {
-  const amt = round2(amount);
+                                   amount, mode, note, currency }) {
+  const cur = currency === "LKR" ? "LKR" : "SAR";
+  const amt = cur === "LKR" ? lkrToSar(amount) : round2(amount);
   if (!Number.isFinite(amt)) { toast("Please enter a valid amount"); return null; }
   if (!/^\d{4}-\d{2}$/.test(ym)) {
     toast("Quick-add works in a calendar month — open that month first.");
@@ -6049,6 +6108,9 @@ async function quickAddMoneyItem({ ym, name, group, type, row,
     direction: entryType === "loan"
       ? (delta >= 0 ? "borrowed" : "paid") : "",
     amount: entryType === "loan" ? Math.abs(delta) : delta,
+    amountSar: entryType === "loan" ? Math.abs(delta) : delta,
+    currency: cur, amountOriginal: round2(amount),
+    rateUsed: cur === "LKR" ? slRate() : null,
     date, note: String(note || "").trim(),
     quickAdd: true, quickMode: mode === "set" ? "set" : "add",
     addedBy: state.user ? state.user.username : "",
@@ -6155,6 +6217,10 @@ function quickPanelHtml(ym, it, opts = {}) {
         placeholder="${mode === "set" ? "New total" : "Amount"}"
         value="${esc(draft.amount)}"
         aria-label="${mode === "set" ? "Set" : "Add"} amount for ${esc(it.name)}">
+      ${isSlItem(it) ? `<div class="quick-mode" role="group" aria-label="Currency">
+        <button type="button" data-quick-currency="SAR" class="${state.moneyQuickCurrency!=="LKR"?"active":""}">SAR</button>
+        <button type="button" data-quick-currency="LKR" class="${state.moneyQuickCurrency==="LKR"?"active":""}">LKR</button>
+        <span class="money-area">1 SAR = ${slRate()} LKR</span></div>` : ""}
       <input class="quick-note" type="text" autocomplete="off"
         placeholder="Note (optional)" value="${esc(draft.note)}"
         aria-label="Note for ${esc(it.name)}">
@@ -6168,7 +6234,7 @@ function quickPanelHtml(ym, it, opts = {}) {
     </form>
     <div class="quick-preview">${mode === "set"
       ? `Set actual total — now ${mny(it.actual)}`
-      : `Adds on top — now ${mny(it.actual)}, new = ${mny(it.actual)} + amount`}
+      : `Adds on top — now ${mny(it.actual)}, new = ${mny(it.actual)} + amount${isSlItem(it)&&state.moneyQuickCurrency==="LKR" ? " (LKR ÷ "+slRate()+" = SAR, fixed at this rate)" : ""}`}
     </div>` : (it.hint
       ? `<div class="quick-preview">${esc(it.hint)}</div>` : "");
   return header + quick + log;
@@ -6614,7 +6680,7 @@ const accountById = (id) => accountList().find((a) => a.id === id);
 function accountBalance(acct) {
   let bal = Number(acct.anchorBalance) || 0;
   for (const e of state.money) {
-    if (e.type !== "transfer" || !(Number(e.date) > (acct.anchorDate || 0)))
+    if (e.type !== "transfer" || e.ledgerOnly || !(Number(e.date) > (acct.anchorDate || 0)))
       continue;
     if (e.fromAccount === acct.id)
       bal -= (Number(e.amount) || 0) + (Number(e.charges) || 0);
@@ -6738,6 +6804,50 @@ async function maybeSplitwiseRollover() {
   } finally {
     splitwiseRolloverRunning = false;
   }
+}
+// SL transfer ledger — Excel Actual rows 144-147: Amount Sent
+// (SAR) per month, Exchange Rate, % = sent/total sent,
+// Exchange Rate % = rate x %, BQ144 Total Sent = SUM(144),
+// BQ147 Average Exchange Rate = SUM(147) (weighted average).
+// Row 135 to SL = final transfer amount, row 138 = average rate,
+// row 139 = -135*138/baseRate, SL Bank SAR = -SUM(139).
+function slTransferLedger(ym) {
+  const rows = state.money.filter((e) => e.type === "transfer" &&
+    (e.toAccount === "sl-bank" || e.fromAccount === "sl-bank" || e.slLedger))
+    .sort((a,b)=>(a.date||0)-(b.date||0));
+  const norm = rows.map((e) => {
+    const out = e.fromAccount === "sl-bank";
+    const sar = Number(e.sarSent ?? (out ? -(Number(e.receivedAmount)||0) : e.amount)) || 0;
+    const rate = Number(e.rate) || (sar && e.receivedAmount ? Math.abs(e.receivedAmount/sar) : 0);
+    const lkr = Number(e.lkrReceived ?? e.receivedAmount ?? (sar*rate)) || 0;
+    return { e, ym: monthKeyOf(e.date), sar, rate, lkr: out ? -Math.abs(lkr) : lkr,
+      charges: Number(e.charges)||0, out };
+  });
+  const sum = (list) => list.reduce((t,r)=>({sar:t.sar+r.sar,lkr:t.lkr+r.lkr,
+    charges:t.charges+r.charges, weighted:t.weighted+r.sar*r.rate}),{sar:0,lkr:0,charges:0,weighted:0});
+  const month = norm.filter((r)=>r.ym===ym), all = sum(norm), m = sum(month);
+  const avg = (x)=> x.sar ? x.weighted/x.sar : 0;
+  const sl = accountById("sl-bank");
+  return { rows: month, allRows: norm, month: m, all,
+    monthAvg: avg(m), avgRate: avg(all),
+    finalSlLkr: sl ? accountBalance(sl) : null };
+}
+function slTransferLedgerHtml(ym) {
+  const L = slTransferLedger(ym);
+  if (!L.allRows.length && moneyCatTab().key !== "transfer") return "";
+  const row = (r) => `<div class="account-row"><span class="account-name">${esc(new Date(r.e.date).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}))} ${r.out?"🇱🇰→ SAR":"SAR → 🇱🇰"}${r.e.note?" · "+esc(r.e.note):""}</span>
+    <span class="account-bal">${mny(r.sar," SAR")} × ${r.rate?r.rate.toFixed(2):"—"} = ${mny(r.lkr," LKR")}${r.charges?` · charges ${mny(r.charges)}`:""}</span></div>`;
+  return `<div class="card accounts-card sl-ledger">
+    <div class="budget-head"><span>🇱🇰 SL Transfer — ${esc(planLabel(ym))}</span>
+    <span class="meta">1 SAR = ${slRate()} LKR</span></div>
+    ${L.rows.length ? L.rows.map(row).join("") : `<p class="hint">No SL transfer this month.</p>`}
+    <div class="account-row account-total"><span class="account-name">Month: SAR sent / LKR received / average rate</span>
+      <span class="account-bal">${mny(L.month.sar," SAR")} · ${mny(L.month.lkr," LKR")} · ${L.monthAvg?L.monthAvg.toFixed(2):"—"}</span></div>
+    <div class="account-row account-total"><span class="account-name">Final transfer amount (all) / Average exchange rate</span>
+      <span class="account-bal">${mny(L.all.sar," SAR")} · ${L.avgRate?L.avgRate.toFixed(2):"—"} LKR/SAR</span></div>
+    <div class="account-row"><span class="account-name">SL account in − out = final SL balance</span>
+      <span class="account-bal">${mny(L.all.lkr," LKR")} · balance ${L.finalSlLkr==null?"—":mny(L.finalSlLkr," LKR")+" ≈ "+mny(L.finalSlLkr/slRate()," SAR")}</span></div>
+  </div>`;
 }
 function accountsHtml() {
   if (!state.accountsLoaded) {
@@ -7085,9 +7195,9 @@ function applyTemplateToPlan(plan, which, ym) {
       plan.lines.push(l);
       plan.lines.sort((a, b) => (a.row || 999) - (b.row || 999));
     }
-    if (Number(l.budget) !== Number(value)) {
-      l.budget = Number(value); changed++;
-    }
+    let v = Number(value);
+    if (SL_LKR_BASE[row] && v) { l.slLkr = SL_LKR_BASE[row]; delete l.slManual; v = lkrToSar(SL_LKR_BASE[row]); }
+    if (Number(l.budget) !== v) { l.budget = v; changed++; }
   };
   for (const [rowStr, label] of Object.entries(TEMPLATE_ROWS))
     setRow(Number(rowStr), templateValue(tpl, label));
@@ -7418,43 +7528,26 @@ function endBalanceHeroHtml(ym, s) {
 // Budget Adjustment trace / Total in hand / Variance tally.
 function moneySummaryCardHtml(ym, s) {
   if (moneyCatTab().key !== "all") return "";
-  const inHand = inHandTotal();
-  const tally = tallyVariance();
-  const head = `<div class="bva-row bva-head"><span class="bva-name">Item</span>
-    <span class="bva-cell">Budget</span><span class="bva-cell">Actual</span>
-    <span class="bva-cell">Bal</span></div>`;
-  const row = (label, v, cls = "") => {
-    const bal = (v?.budget || 0) - (v?.actual || 0);
-    return `<div class="bva-row ${cls}">
-      <span class="bva-name">${label}</span>
-      <span class="bva-cell">${mny(v?.budget || 0)}</span>
-      <span class="bva-cell">${mny(v?.actual || 0)}</span>
-      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
-    </div>`;
-  };
-  return `<div class="card money-budget-card summary-card">
-    <div class="budget-head"><span>📊 Summary — ${esc(planLabel(ym))}</span>
-      <span class="meta">${s.plan?.livingWith
-        ? "Living: " + esc(s.plan.livingWith) : ""}</span></div>
-    ${head}
-    ${row("Starting Balance", s.starting, "bva-strong")}
-    ${row("Total Income (incl. signed Loan)", s.totalIncome, "bva-strong")}
-    ${row("Total Expenses", s.totalExpenses, "bva-strong")}
-    ${row("End Balance", s.endBalance, "bva-strong bva-end")}
-    ${budgetAdjustmentHtml(ym, s)}
-    <div class="bva-row">
-      <span class="bva-name">💵 Total in hand</span>
-      <span class="bva-cell"></span>
-      <span class="bva-cell"><strong>${
-        inHand == null ? "—" : mny(inHand, " SAR")}</strong></span>
-      <span class="bva-cell"></span></div>
-    <div class="bva-row">
-      <span class="bva-name">⚖️ Variance tally</span>
-      <span class="bva-cell"></span>
-      <span class="bva-cell ${tally == null ? "" : tally < 0
-        ? "money-over" : tally > 0 ? "money-in" : ""}"><strong>${
-        tally == null ? "—" : mnySigned(tally, " SAR")}</strong></span>
-      <span class="bva-cell"></span></div>
+  const inHand = inHandTotal(), tally = tallyVariance();
+  const future = isFutureMonth(ym);
+  const main = future ? s.endBalance.budget : s.endBalance.actual;
+  const stat = (label, v) => `<div class="summary-stat"><span>${label}</span><strong class="${(v?.actual??v)<0?"neg":""}">${typeof v==="object"?mny(v.actual):mny(v)}</strong><small>Budget ${typeof v==="object"?mny(v.budget):""}</small></div>`;
+  return `<div class="card summary-prev">
+    <div class="summary-prev-head"><span>📊 Summary — ${esc(planLabel(ym))}</span><span class="meta">${s.plan?.livingWith?"Living: "+esc(s.plan.livingWith):""}</span></div>
+    <div class="summary-hero"><span>${future?"🔮 Projected End Balance":"⚖️ End Balance"}</span>
+      <strong class="${main<0?"neg":""}">${mny(main)}</strong>
+      <small>Budget end ${mny(s.endBalance.budget)} · Actual end ${mny(s.endBalance.actual)} · Variance ${mnySigned(s.variance)}</small></div>
+    <div class="summary-stats">
+      ${stat("Starting",s.starting)}${stat("Total Income",s.totalIncome)}
+      ${stat("Total Expenses",s.totalExpenses)}${stat("End Balance",s.endBalance)}
+    </div>
+    <div class="bva-row bva-head"><span class="bva-name">Item</span><span class="bva-cell">Budget</span><span class="bva-cell">Actual</span><span class="bva-cell">Bal</span></div>
+    ${budgetAdjustmentHtml(ym,s)}
+    <div class="bva-row"><span class="bva-name">💵 Total in hand</span><span class="bva-cell"></span><span class="bva-cell"><strong>${inHand==null?"—":mny(inHand," SAR")}</strong></span><span class="bva-cell"></span></div>
+    <div class="bva-row"><span class="bva-name">⚖️ Variance tally</span><span class="bva-cell"></span><span class="bva-cell ${tally<0?"money-over":tally>0?"money-in":""}"><strong>${tally==null?"—":mnySigned(tally," SAR")}</strong></span><span class="bva-cell"></span></div>
+    <div class="bva-row"><span class="bva-name">🇱🇰 Exchange rate</span><span class="bva-cell">1 SAR =</span>
+      <span class="bva-cell"><input class="sl-rate-input" data-sl-rate type="text" data-amount-input inputmode="decimal" value="${slRate()}" aria-label="LKR per 1 SAR"> LKR</span>
+      <span class="bva-cell"><small class="money-area">forecast linked · past fixed</small></span></div>
   </div>`;
 }
 function forecastStripHtml(ym) {
@@ -7678,6 +7771,7 @@ function moneyView() {
     ${moneySummaryCardHtml(ym, s)}
     ${forecastStripHtml(ym)}
     ${accountsHtml()}
+    ${slTransferLedgerHtml(ym)}
     ${state.showMoneyMore ? `<div class="card form-grid money-more">
       <div class="section-label" style="margin:0">⚙️ Tools</div>
       <div class="form-row">
@@ -7741,6 +7835,8 @@ function moneyView() {
             ? ` sent (${esc(fromAcct?.currency || "")})` : ""}
           <input id="money-amount" type="text" data-amount-input
                  inputmode="decimal" required placeholder="0.00"></label>
+        ${f.type !== "transfer" && isSlItem({group:f.group,sub:f.sub,name:f.sub}) ? `<label class="field">Currency (1 SAR = ${slRate()} LKR)
+          <select id="money-currency"><option value="SAR">SAR</option><option value="LKR">LKR</option></select></label>` : ""}
         <label class="field">Date
           <input id="money-date" type="date" value="${todayStr}"></label>
       </div>
@@ -7771,8 +7867,10 @@ function moneyView() {
 }
 
 async function addMoneyEntry({ type, group, sub, direction, amount, date,
-                               note, fromAccount, toAccount, rate, charges }) {
-  const amt = Math.round((Number(amount) || 0) * 100) / 100;
+                               note, fromAccount, toAccount, rate, charges, currency }) {
+  const cur = currency === "LKR" && type !== "transfer" ? "LKR" : "SAR";
+  const amt = cur === "LKR" ? lkrToSar(amount)
+    : Math.round((Number(amount) || 0) * 100) / 100;
   if (!(amt > 0) || !MONEY_TYPES[type]) return null;
   if (type === "transfer") {
     const from = accountById(fromAccount), to = accountById(toAccount);
@@ -7786,6 +7884,9 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
       sub: to.id === "sl-bank" ? "To SL"
         : from.id === "sl-bank" ? "From SL" : "Between accounts",
       direction: "", amount: amt, receivedAmount: received,
+      sarSent: to.id==="sl-bank" ? amt : -received,
+      lkrReceived: to.id==="sl-bank" ? received : -amt,
+      slLedger: to.id==="sl-bank" || from.id==="sl-bank",
       fromAccount: from.id, toAccount: to.id,
       rate: r || null,
       charges: Math.round((Number(charges) || 0) * 100) / 100,
@@ -7801,7 +7902,8 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
   const entry = {
     type, group, sub,
     direction: type === "loan" ? (direction === "borrowed" ? "borrowed" : "paid") : "",
-    amount: amt,
+    amount: amt, amountSar: amt, currency: cur,
+    amountOriginal: round2(amount), rateUsed: cur==="LKR"?slRate():null,
     date: Number(date) || Date.now(),
     note: String(note || "").trim(),
     addedBy: state.user ? state.user.username : "",
@@ -7835,6 +7937,10 @@ async function setAdjustmentOverride(ym, carry) {
     : "Budget Adjustment updated ✓ carries to next month starting");
 }
 function bindMoney() {
+  $$("[data-sl-rate]").forEach((el) => {
+    el.addEventListener("change", () => setSlRate(parseAmountInput(el.value)));
+    el.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); el.blur(); } });
+  });
   $$("[data-edit-adjustment]").forEach((el) => {
     el.classList.add("inline-editable");
     el.onclick = (e) => {
@@ -8062,6 +8168,10 @@ function bindMoney() {
   $$("[data-summary-toggle]").forEach((b) => b.onclick = () => {
     state.moneySummaryOpen = !state.moneySummaryOpen; render();
   });
+  $$("[data-quick-currency]").forEach((b) => b.onclick = () => {
+    state.moneyQuickCurrency = b.dataset.quickCurrency; render();
+    ($(".direct-quick-panel .quick-amount") || $(".quick-amount"))?.focus();
+  });
   $$("[data-quick-mode]").forEach((b) => b.onclick = () => {
     state.moneyQuickMode = b.dataset.quickMode; render();
     ($(".direct-quick-panel .quick-amount") || $(".quick-amount"))?.focus();
@@ -8097,6 +8207,7 @@ function bindMoney() {
           customKey: formEl.dataset.quickCustom || null,
           currentActual: Number(formEl.dataset.quickActual) || 0,
           amount, mode: state.moneyQuickMode,
+          currency: state.moneyQuickCurrency,
           note: formEl.querySelector(".quick-note")?.value || "" });
       } catch (err) {
         console.error(err);
@@ -8300,7 +8411,7 @@ function bindMoney() {
     state.moneyForm.sub = g ? g.subs[0] : "";
     render();
   };
-  if (subSel) subSel.onchange = () => { state.moneyForm.sub = subSel.value; };
+  if (subSel) subSel.onchange = () => { state.moneyForm.sub = subSel.value; render(); };
   if (dirSel) dirSel.onchange = () => {
     state.moneyForm.direction = dirSel.value;
   };
@@ -8349,7 +8460,8 @@ function bindMoney() {
         rate: $("#money-rate") ? parseAmountInput($("#money-rate").value) : null,
         charges: $("#money-charges")
           ? parseAmountInput($("#money-charges").value) : null,
-        amount, date, note: $("#money-note").value });
+        amount, date, note: $("#money-note").value,
+        currency: $("#money-currency")?.value || "SAR" });
       if (!saved) {
         toast(state.moneyForm.type === "transfer"
           ? "Check accounts / exchange rate" : "Please check the entry");
@@ -8637,8 +8749,20 @@ function bindGlobalTaps() {
     }
   });
   document.addEventListener("focusin", (e) => {
+    // Select-all ONLY on a fresh user focus. A re-render restoring
+    // focus must never re-select: that made the 2nd digit replace
+    // the 1st in Money amount inputs.
+    if (e.target.matches?.("[data-amount-input]") &&
+        !e.target.dataset.restoringFocus &&
+        !e.target.dataset.amountSelected) {
+      e.target.dataset.amountSelected = "1";
+      setTimeout(() => { if (document.activeElement === e.target &&
+        !e.target.dataset.restoringFocus) e.target.select?.(); }, 0);
+    }
+  });
+  document.addEventListener("focusout", (e) => {
     if (e.target.matches?.("[data-amount-input]"))
-      setTimeout(() => e.target.select?.(), 0);
+      delete e.target.dataset.amountSelected;
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.monthPicker) {

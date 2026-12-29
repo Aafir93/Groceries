@@ -1338,3 +1338,15 @@ input,select,textarea{min-height:46px;padding:10px 13px}
   .summary-card{padding:13px}
   .summary-card .bva-row{padding:9px 4px;font-size:.9rem}
 }
+/* v31 previous summary + SL rate */
+.summary-prev{padding:18px}
+.summary-prev-head{display:flex;justify-content:space-between;gap:8px;font-weight:800;margin-bottom:12px}
+.summary-hero{background:linear-gradient(135deg,var(--green-900),var(--green-600));color:#fff;border-radius:16px;padding:18px;margin-bottom:14px}
+.summary-hero span,.summary-hero small{display:block;opacity:.85}
+.summary-hero strong{display:block;font-size:2rem;margin:4px 0}
+.summary-stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+.summary-stat{background:var(--surface-2,#f4f7f5);border-radius:12px;padding:12px}
+.summary-stat span,.summary-stat small{display:block;color:var(--muted)}
+.summary-stat strong{font-size:1.05rem}
+.sl-rate-input{width:76px;text-align:right;font:inherit;font-weight:700}
+@media(max-width:480px){.summary-stats{grid-template-columns:1fr 1fr}.summary-hero strong{font-size:1.6rem}}

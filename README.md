@@ -775,3 +775,20 @@ Money remains owner-only.
   "🏦 Accounts only" / "↺ Excel" reset restores ONLY bank
   accounts from the private budget-import.json — plans and
   templates untouched, undoable.
+
+## v31 — Previous summary, SAR/LKR link, input fix, SL transfer ledger
+
+- Summary back to previous spacious hero layout (End hero + stat
+  cards + rows), not the v30 card / congested grid.
+- Editable exchange rate 1 SAR = X LKR (sheet Budget!BQ4 /
+  Actual BQ2). Forecast SL budget linked (SLT 7188/rate,
+  To Selma 50000/rate, Sathka 30000/rate, To Home 150000/rate);
+  SL items accept SAR or LKR input, actual stored in SAR at the
+  recording rate so completed months stay fixed.
+- Money amount input: re-render focus restore no longer
+  re-selects text (2nd digit no longer replaces the 1st).
+- SL transfer ledger per Excel Actual rows 144-147 (Amount Sent,
+  Exchange Rate, weighted Average Exchange Rate, Total Sent),
+  with SAR sent, LKR received, charges, SL in/out and final
+  SL balance. Re-import private budget file once to load the
+  Excel transfer history (display-only, no double count).
