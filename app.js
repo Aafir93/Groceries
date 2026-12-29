@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v61";
+const APP_VERSION = "v62";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -3588,7 +3588,11 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
         (customByGroup[grp] || 0) };
   }
   comp[141] = comp[141] || { budget: 0, actual: 0 };
-  comp[141].actual = round2(comp[141].actual + bankTransferCharges);
+  // v62: keep FULL precision in calculation (sheet row 141 is
+  // -88.13526 in Dec 2026; rounding it to -88.14 before Total
+  // Expenses/End Balance shifted End by +0.00474 and made the
+  // Variance tally show -0.01). Display (mny/money) rounds only.
+  comp[141].actual = comp[141].actual + bankTransferCharges;
   // Custom Wedding items feed row 97 directly (it is an item
   // row in Total Expenses, not a group subtotal).
   if (customByGroup.wedding || customByGroup["wedding:budget"]) {

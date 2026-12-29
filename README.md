@@ -939,3 +939,6 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 ## v61
 - Bank Transfer manual entry visible in Money: ＋ button on the Bank Transfer line opens a manual form (From / To account, amount, rate 1 SAR = ? LKR, charge, date, note). Saving records ONE linked transfer — Bank ledger, both account balances and Money → Expenses → Bank Transfer update together, no double count. Transfer records for the month list under the form with inline edit (From/To/amount/rate/charge/date) and delete (undoable). Searching “Bank Transfer” in ＋ Add entry opens the same manual form.
+
+## v62
+- Bank Transfer (sheet row 141) rounding fix: calculation keeps full precision (Dec 2026 row 141 = -88.13526, displayed -88.14) instead of rounding before Total Expenses/End Balance, which had shifted End Balance and made the Variance tally show -0.01. Tally returns to 0.00; display still rounds to 2 decimals.
