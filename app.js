@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v52";
+const APP_VERSION = "v53";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -9202,12 +9202,7 @@ function loanOneLineHtml(ym, s) {
   const t = loanTotals(all, ym);
   const bal = t.cumulative;
   return `<button type="button" class="loan-one-line" data-goto-loan
-    title="Open Loan tab — per-person detail & schedule">
-    <span>🤝 Loan · balance ${mny(bal)} SAR
-      <small>${bal > 0.004 ? "owed back" : bal < -0.004 ? "paid extra" : "settled"}
-      · forecast repay ${mny(t.forecastRepay)} · borrow ${mny(t.forecastBorrow)}</small></span>
-    <span>Budget ${mny(s.comp[49]?.budget || 0)} · Actual ${
-      mny(s.comp[49]?.actual || 0)} ›</span></button>`;
+    title="Loan tab"><span>🤝 Loan</span><span>${mny(bal)} SAR ›</span></button>`;
 }
 function loanRateGain(lkr, borrowRate, returnRate) {
   if (!(lkr > 0) || !(borrowRate > 0) || !(returnRate > 0)) return null;
@@ -9232,40 +9227,33 @@ function loanView() {
   const stat = (label, v, sub = "") => `<div class="summary-stat">
     <span>${label}</span><strong class="${v < 0 ? "neg" : ""}">${mny(v)}</strong>
     <small>${sub}</small></div>`;
+  const nextOf = (p) => p.schedule.find((r) =>
+    Math.abs(r.budget) > 0.004 || Math.abs(r.actual) > 0.004);
   const schedRows = (p) => p.schedule.length ? `
-    <div class="loan-sched"><div class="loan-sched-head"><span>Month</span>
-      <span>Forecast Budget</span><span>Actual</span><span>Meaning</span></div>
+    <div class="loan-sched">
     ${p.schedule.map((r) => `<div class="loan-sched-row">
-      <span>${esc(planLabel(r.ym))}${r.ym === currentMonthKey() ? " 📍" : " 🔮"}</span>
-      <span>${mny(r.budget)}</span><span>${mny(r.actual)}</span>
-      <span>${r.budget < -0.004 ? "repay / give" :
-        r.budget > 0.004 ? "borrow / receive" : "—"}</span></div>`).join("")}
-    </div>` : `<p class="hint" style="margin:4px 0">No forecast schedule yet — add a forecast repayment/borrowing below.</p>`;
+      <span>${esc(planLabel(r.ym))}</span>
+      <span>${mnySigned(r.budget)}</span></div>`).join("")}
+    </div>` : "";
   const detailRows = details.length ? details.slice().reverse().map((e) => {
     const d = new Date(e.date || Date.now());
-    const kindLabel = e.kind === "rate-change" ? "⚖️ Rate-change adjustment"
-      : e.kind === "repayment" ? "↩️ Repayment / given" : "🤝 Borrowed / received";
+    const kindLabel = e.kind === "rate-change" ? "⚖️ Rate change"
+      : e.kind === "repayment" ? "↩️ Repay" : "🤝 Borrow";
     return `<div class="row loan-detail-row"><div class="main">
-      <div class="name">${esc(e.person || e.sub)} · ${kindLabel}
-        <small class="money-area">${e.status === "forecast" ? "🔮 forecast" : "actual"}${
-          e.posted ? " · in Money ✓" : " · detail only"}</small></div>
+      <div class="name">${esc(e.person || e.sub)} · ${kindLabel}</div>
       <div class="meta">${esc(d.toLocaleDateString(undefined,
         { day: "numeric", month: "short", year: "numeric" }))}
-        · ${esc(planLabel(monthKeyOf(e.date || Date.now())))}
         ${e.currency === "LKR" || e.kind === "rate-change"
           ? ` · ${mny(e.amountOriginal, " LKR")}` : ""}
-        ${e.kind === "rate-change"
-          ? ` · borrowed @ ${esc(e.borrowRate)} → return @ ${esc(e.returnRate)}`
-          : e.rateUsed ? ` · @ ${esc(e.rateUsed)}` : ""}
         ${e.note ? " · " + esc(e.note) : ""}</div></div>
       <div class="dineout-amount ${Number(e.amountSar) < 0 ? "neg" : "money-in"}">${
         mnySigned(e.amountSar, " SAR")}</div>
       <div class="row-actions"><button type="button" class="icon-btn"
         data-del-loan-detail="${esc(e.id)}" aria-label="Delete loan detail">🗑️</button></div>
     </div>`;
-  }).join("") : `<p class="hint">No loan detail records yet. Sheet history above is shown from Money; add borrowed/repayment/rate-change records below.</p>`;
+  }).join("") : "";
   return `<div class="money-sheet loan-sheet">
-    <h2>🤝 Loan — Detail &amp; Schedule</h2>
+    <h2>🤝 Loan</h2>
     <div class="money-month-nav">
       <button type="button" class="month-arrow" data-loan-month="-1" aria-label="Previous month">‹</button>
       ${monthPickerHtml("loan", availableMoneyMonths(), ym, planLabel)}
@@ -9274,77 +9262,64 @@ function loanView() {
         <select id="loan-person-filter">${personOptions}</select></label>
     </div>
     <div class="card summary-prev"><div class="summary-stats">
-      ${stat("Balance (cumulative)", t.cumulative, t.cumulative > 0 ? "owed back" : "settled / paid extra")}
-      ${stat("Borrowed / received", t.borrowed, "actual to " + planLabel(ym))}
-      ${stat("Repaid / given", t.repaid, "actual to " + planLabel(ym))}
-      ${stat("Forecast repay", t.forecastRepay, "budget, current + future")}
-      ${stat("Forecast borrow", t.forecastBorrow, "budget, current + future")}
-    </div>
-    <p class="hint" style="margin:0">Money shows one Loan line; detail is here.
-      Borrowed +, repaid −. Forecast repayments are negative Budget in that
-      month and already count in forecast End Balance. 🔒 Freeze is only in
-      Money — freezing a month freezes Loan detail for that month too.</p></div>
-    ${active.length ? active.map((p) => `<div class="card loan-person-card">
+      ${stat("Balance", t.cumulative)}
+      ${stat("Forecast repay", t.forecastRepay)}
+      ${stat("Forecast borrow", t.forecastBorrow)}
+    </div></div>
+    ${active.length ? active.map((p) => { const nx = nextOf(p); return `<div class="card loan-person-card">
       <div class="budget-head"><span>🤝 ${esc(p.person)}</span>
-        <span>Balance <strong class="${p.cumulative < 0 ? "neg" : ""}">${mny(p.cumulative)} SAR</strong></span></div>
-      <div class="loan-person-nums">
-        <span>Borrowed ${mny(p.borrowed)}</span><span>Repaid ${mny(p.repaid)}</span>
-        <span>Forecast repay ${mny(p.forecastRepay)}</span>
-        <span>Forecast borrow ${mny(p.forecastBorrow)}</span></div>
-      ${schedRows(p)}</div>`).join("")
-      : `<div class="card empty">No loan balance or schedule for this selection.</div>`}
+        <strong class="${p.cumulative < 0 ? "neg" : ""}">${mny(p.cumulative)} SAR</strong></div>
+      ${nx ? `<div class="loan-next">Next: ${esc(planLabel(nx.ym))} · ${mnySigned(nx.budget)} SAR</div>` : ""}
+      ${schedRows(p)}</div>`; }).join("")
+      : `<div class="card empty">No loan.</div>`}
     <form id="loan-detail-form" class="card form-grid">
-      <div class="section-label" style="margin:0">＋ Add loan detail</div>
+      <div class="section-label" style="margin:0">＋ Add</div>
       <div class="form-row">
         <label class="field">Person
           <select name="person">${loanPersons().map((p) =>
             `<option value="${esc(p)}" ${sel !== "all" &&
               p.toLowerCase() === sel.toLowerCase() ? "selected" : ""}>${esc(p)}</option>`).join("")}
             <option value="__new__">＋ New person…</option></select></label>
-        <label class="field">New person name
-          <input name="newPerson" autocomplete="off" placeholder="only if new"></label>
+        <label class="field">New person
+          <input name="newPerson" autocomplete="off"></label>
         <label class="field">Kind
           <select name="kind">
-            <option value="borrowed">Borrowed / received (+)</option>
-            <option value="repayment">Repayment / given (−)</option>
-            <option value="rate-change">⚖️ Rate-change adjustment (SL)</option>
+            <option value="borrowed">Borrow (+)</option>
+            <option value="repayment">Repay (−)</option>
+            <option value="rate-change">⚖️ Rate change</option>
           </select></label>
       </div>
       <div class="form-row">
-        <label class="field">Date / forecast month
+        <label class="field">Date
           <input name="date" type="date" value="${esc(dateInputValue(Date.now()))}" required></label>
         <label class="field">Status
-          <select name="status"><option value="actual">Actual (done)</option>
-            <option value="forecast">Forecast (planned)</option></select></label>
+          <select name="status"><option value="actual">Actual</option>
+            <option value="forecast">Forecast</option></select></label>
         <label class="field">Amount
           <input name="amount" type="text" data-amount-input inputmode="decimal"
             required placeholder="0.00"></label>
         <label class="field">Currency
           <select name="currency"><option value="SAR">SAR</option>
             <option value="LKR">LKR</option></select></label>
-        <label class="field">Rate (1 SAR = ? LKR)
+        <label class="field">Rate 1 SAR = LKR
           <input name="rate" type="text" data-amount-input inputmode="decimal"
             value="${slRate()}"></label>
       </div>
       <div class="form-row">
-        <label class="field">Rate-change: borrowed rate
+        <label class="field">Borrowed rate
           <input name="borrowRate" type="text" data-amount-input inputmode="decimal"
             placeholder="e.g. 88"></label>
-        <label class="field">Rate-change: return rate
+        <label class="field">Return rate
           <input name="returnRate" type="text" data-amount-input inputmode="decimal"
             placeholder="e.g. 80"></label>
         <label class="field">Note
-          <input name="note" autocomplete="off" placeholder="optional"></label>
+          <input name="note" autocomplete="off" ></label>
       </div>
-      <p class="hint" style="margin:0">Rate-change: Amount = LKR principal.
-        Adjustment SAR = LKR ÷ borrowed rate − LKR ÷ return rate
-        (gain + / loss −), recorded in Income → Loan-Rate Change.
-        Forecast repayment sets that month's Loan Budget negative.</p>
       <label class="loan-post-check"><input type="checkbox" name="post" checked>
-        Post to Money (uncheck only if already in your sheet — detail only, no double-count)</label>
-      <button class="btn btn-primary btn-block" type="submit">Save loan detail</button>
+        Post to Money</label>
+      <button class="btn btn-primary btn-block" type="submit">Save</button>
     </form>
-    <div class="section-label">🧾 Loan detail records</div>
+    ${detailRows ? `<div class="section-label">🧾 Records</div>` : ""}
     ${detailRows}
   </div>`;
 }
@@ -10016,6 +9991,7 @@ async function setAdjustmentOverride(ym, carry) {
 }
 function bindMoney() {
   $$("[data-goto-loan]").forEach((b) => b.onclick = () => {
+    const ym = state.moneyMonth || currentMonthKey();
     state.loanMonth = ym === currentMonthKey() ? null : ym;
     state.section = "loan"; render();
   });

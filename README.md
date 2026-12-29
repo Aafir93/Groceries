@@ -907,3 +907,7 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 ## v52
 - Groceries & Dine Out graph back DOWN at the bottom as before (compact budget stays small at the top); in the History tab the graph is at the TOP of History.
 - Groceries and Dine Out inner tabs each have a freeze pane/view: frozen/open status plus the shared budget shown locked (🔒 Budget … budget frozen) when the month is frozen; budget card Edit/Set is replaced by 🔒 Frozen. Freeze/Unfreeze buttons remain only in Money.
+
+## v53
+- Money Loan is one short line (🤝 Loan · balance SAR ›); tap goes direct to Loan tab same month (fixed undefined-month handler).
+- Loan tab minimal text: Balance/Forecast totals, per person name + balance + Next + schedule (month · amount), short Add form and Records; explanatory paragraphs removed.
