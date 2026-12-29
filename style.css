@@ -1838,3 +1838,126 @@ button.end-full-row:active{transform:none}
   .cat-tab.selected{background:linear-gradient(135deg,var(--green-700),var(--green-500));color:#ffffff}
   .shop-delete{background:rgba(255,255,255,.08)}
 }
+
+/* v82: ALL tab font colours, selected + unselected, light + dark.
+   v81 fixed only the grocery inner switch/category tabs. The same
+   mismatch existed elsewhere: dark-mode near-white inherited ink
+   on white month/forecast/loan chips, dark-green active bottom-tab
+   text on the dark tab bar, and white selected text over bright
+   green/teal/yellow gradient ends. Every tab-like control is now
+   pinned to an explicit background + font colour in both schemes
+   (top sections, bottom Add/Shop/History, Groceries/Dine Out,
+   grocery + Money categories, Single/Family + ledger scope,
+   quick add/set + SAR/LKR, month pill/arrows/year/month grid,
+   month/forecast/End-Balance/loan chips and month rows).
+   Contrast-audited: unselected 14.71:1 light / 12.95:1 dark,
+   muted child text 7.87:1 / 9.55:1, selected white on green
+   >=5.36:1, forecast purple >=6.23:1, past blue >=5.43:1,
+   dark bottom-tab active 12.80:1. */
+/* Top sections (always on the dark green header) */
+.section-switcher button{background:#1d4a36;color:#eafff2}
+.section-switcher button.active{background:#ffffff;color:#0a2e23}
+/* Bottom Add / Shop / History */
+.tab-bar{background:#ffffff}
+.tab-bar button{color:#42564c}
+.tab-bar button.active{color:#0f5132}
+/* Inner switch, categories, chips, toggles */
+.food-inner-switch button,.cat-tab,.chip,.need-buy-chip,
+.living-toggle button,.quick-mode button{
+  background:#ffffff;color:#0a2e23}
+.food-inner-switch button.active,.cat-tab.selected,.chip.selected,
+.living-toggle button.active,.quick-mode button.active{
+  background:linear-gradient(135deg,#0f5132,#147a4d);color:#ffffff}
+.cat-tabs{background:#f2f7f3}
+.cat-count{background:#d9efe2;color:#0a2e23}
+.cat-tab.selected .cat-count{background:rgba(0,0,0,.22);color:#ffffff}
+.quick-mode{background:#e9f5ee}
+/* Month controls */
+.month-arrow,.month-year-arrow{background:#ffffff;color:#0f5132}
+.month-arrow:disabled,.month-year-arrow:disabled{opacity:.55}
+.month-today{background:linear-gradient(135deg,#0f5132,#0e7c86);color:#ffffff}
+.month-pill{color:#ffffff}
+.month-pill.current{background:linear-gradient(120deg,#0f5132,#147a4d)}
+.month-pill.forecast{background:linear-gradient(120deg,#5b3df0,#7b2cbf)}
+.month-pill.past{background:linear-gradient(120deg,#33526b,#3d6e96)}
+.month-pill-tag{background:rgba(0,0,0,.22);border-color:rgba(255,255,255,.45);color:#ffffff}
+.month-popover{background:#ffffff;color:#0a2e23}
+.month-option,.month-year-pill,.month-short,.month-special{
+  background:#ffffff;color:#0a2e23}
+.month-option-tag,.month-legend-short .dot-key{color:#42564c}
+.month-short.no-data{opacity:.78}
+.month-year-pill.selected{
+  background:linear-gradient(120deg,#0f5132,#147a4d);color:#ffffff}
+.month-option.selected,.month-short.selected,.month-special.selected{color:#ffffff}
+.month-option.selected .month-option-tag{color:#ffffff}
+.month-option.selected.past,.month-short.selected.past,
+.month-special.selected{background:linear-gradient(120deg,#33526b,#3d6e96)}
+.month-option.selected.current,.month-short.selected.current{
+  background:linear-gradient(120deg,#0f5132,#147a4d)}
+.month-option.selected.forecast,.month-short.selected.forecast{
+  background:linear-gradient(120deg,#5b3df0,#7b2cbf)}
+.month-option-check{background:rgba(0,0,0,.22);color:#ffffff}
+/* Month / forecast / End Balance / loan chips + month rows */
+.month-chip,.forecast-chip,.forecast-list-row,.forecast-add-row,
+.expense-fc-chip,.loan-end-chip{
+  background:#ffffff;color:#0a2e23}
+.month-chip strong,.month-chip-name,.forecast-chip .fc-end,
+.loan-end-chip strong{color:#0a2e23}
+.month-chip,.forecast-chip .fc-month,.expense-fc-chip span,
+.food-mini-val small{color:#42564c}
+.month-chip.selected,.forecast-chip.selected,.forecast-list-row.selected,
+.expense-fc-chip.selected,.loan-end-chip.selected,
+.end-full-row.selected,.food-mini-row.selected,
+.petrol-chart-row.selected,.loan-cf-month.selected{
+  background:#d9efe2;color:#0a2e23}
+.end-full-row,.food-mini-row,.petrol-chart-row,.loan-cf-month{color:#0a2e23}
+.end-full-head{color:#42564c}
+.summary-toggle{background:rgba(0,0,0,.22);color:#ffffff}
+@media (prefers-color-scheme:dark){
+  .tab-bar{background:#0d1c15}
+  .tab-bar button{color:#b9cec1}
+  .tab-bar button.active{color:#8ff0b3}
+  .food-inner-switch button,.cat-tab,.chip,.need-buy-chip,
+  .living-toggle button,.quick-mode button{
+    background:#1b3328;color:#eafff2;border-color:rgba(255,255,255,.16)}
+  .food-inner-switch button.active,.cat-tab.selected,.chip.selected,
+  .living-toggle button.active,.quick-mode button.active{
+    background:linear-gradient(135deg,#0f5132,#147a4d);color:#ffffff}
+  .cat-tabs{background:#0b1712}
+  .cat-count{background:#2a4a3a;color:#eafff2}
+  .cat-tab.selected .cat-count{background:rgba(0,0,0,.22);color:#ffffff}
+  .quick-mode{background:#1b3328}
+  .month-arrow,.month-year-arrow{background:#1b3328;color:#eafff2}
+  .month-popover{background:#14261e;color:#eafff2}
+  .month-option,.month-year-pill,.month-short,.month-special{
+    background:#1b3328;color:#eafff2;border-color:rgba(255,255,255,.16)}
+  .month-option-tag,.month-legend-short .dot-key{color:#b9cec1}
+  .month-year-pill.selected{
+    background:linear-gradient(120deg,#0f5132,#147a4d);color:#ffffff}
+  .month-option.selected,.month-short.selected,.month-special.selected{color:#ffffff}
+  .month-option.selected .month-option-tag{color:#ffffff}
+  .month-option.selected.past,.month-short.selected.past,
+  .month-special.selected{background:linear-gradient(120deg,#33526b,#3d6e96)}
+  .month-option.selected.current,.month-short.selected.current{
+    background:linear-gradient(120deg,#0f5132,#147a4d)}
+  .month-option.selected.forecast,.month-short.selected.forecast{
+    background:linear-gradient(120deg,#5b3df0,#7b2cbf)}
+  .month-chip,.forecast-chip,.forecast-list-row,.forecast-add-row,
+  .expense-fc-chip,.loan-end-chip{
+    background:#14261e;color:#eafff2;border-color:rgba(255,255,255,.16)}
+  .month-chip strong,.month-chip-name,.forecast-chip .fc-end,
+  .loan-end-chip strong{color:#eafff2}
+  .month-chip,.forecast-chip .fc-month,.expense-fc-chip span,
+  .food-mini-val small{color:#b9cec1}
+  .month-chip.selected,.forecast-chip.selected,.forecast-list-row.selected,
+  .expense-fc-chip.selected,.loan-end-chip.selected,
+  .end-full-row.selected,.food-mini-row.selected,
+  .petrol-chart-row.selected,.loan-cf-month.selected{
+    background:#1d4a36;color:#eafff2}
+  .end-full-row,.food-mini-row,.petrol-chart-row,.loan-cf-month{color:#eafff2}
+  .end-full-head{color:#b9cec1}
+  .forecast-chip .money-in,.forecast-list-row .money-in,
+  .end-full-row .money-in{color:#8ff0b3}
+  .forecast-chip .money-over,.forecast-list-row .money-over,
+  .end-full-row .money-over{color:#ffb4ab}
+}

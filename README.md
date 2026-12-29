@@ -1108,3 +1108,16 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
   the login screen and for shared editors everywhere (header,
   live badge, update toast). Internal version/cache bump
   unchanged (v81).
+
+## v82
+- All tab font colours fixed, selected and unselected, in light
+  and dark mode: top sections, bottom Add/Shop/History,
+  Groceries/Dine Out, grocery + Money category tabs,
+  Single/Family + ledger scope, quick Add/Set + SAR/LKR, month
+  pill/arrows/year/month grid, and month/forecast/End-Balance/
+  loan chips and month rows. Explicit background + font colour
+  pairs replace inherited near-white ink on white chips, the
+  dark-green active bottom-tab text on the dark tab bar, and
+  white selected text over bright green/teal/yellow gradient
+  ends. Contrast-audited (unselected 14.71:1 light / 12.95:1
+  dark; selected white-on-green >= 5.36:1).
