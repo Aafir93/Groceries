@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=84">
+  <link rel="stylesheet" href="style.css?v=85">
 </head>
 <body>
 
@@ -32,7 +32,7 @@
           Username or email
           <input id="login-username" name="username" type="text"
                  autocomplete="username" autocapitalize="none"
-                 autocorrect="off" required placeholder="e.g. aafir or you@gmail.com">
+                 autocorrect="off" required placeholder="Username / email">
         </label>
         <label>
           Password
@@ -46,7 +46,7 @@
       </form>
 
       <button id="auth-toggle" class="btn btn-ghost btn-block" type="button">
-        New here? Create account</button>
+        Create account</button>
       <button id="demo-button" class="btn btn-ghost btn-block" type="button" hidden>
         Try the demo
       </button>
@@ -63,14 +63,13 @@
         <img src="icons/icon-192.png" alt="" width="26" height="26">
         <div>
           <strong>Our Family Basket</strong>
-          <small><span id="header-user"></span><span id="header-version-wrap" hidden> · <span class="app-version" hidden></span></span></small>
         </div>
       </div>
       <div class="header-actions">
         <span id="demo-pill" class="demo-pill" hidden>DEMO</span>
-        <span class="net-badge" title="Connection status">
+        <span class="net-badge" title="Connection">
           <span id="net-dot" class="net-dot"></span>
-          <span id="net-text">Online</span>
+          <span id="net-text"></span>
         </span>
         <button id="share-button" class="btn btn-small btn-ghost-light" type="button"
                 title="Sharing & people">👥</button>
@@ -140,7 +139,7 @@
   <dialog id="template-dialog" class="template-dialog"
           aria-label="Single / Family Template">
     <div class="template-dialog-head">
-      <strong>🧩 Single / Family Template</strong>
+      <strong>🧩 Template</strong>
       <span class="save-indicator save-indicator-inline"
         role="status" aria-live="polite" hidden></span>
       <button id="template-dialog-close" class="btn btn-small btn-ghost"
@@ -153,7 +152,7 @@
   <dialog id="expense-dialog" class="template-dialog expense-dialog"
           aria-label="Total Expenses breakdown">
     <div class="template-dialog-head">
-      <strong id="expense-dialog-title">🧾 Total Expenses</strong>
+      <strong id="expense-dialog-title">Expenses</strong>
       <span class="expense-undo-btns">
         <button id="expense-undo" class="btn btn-small btn-ghost"
                 type="button" disabled
@@ -170,8 +169,8 @@
     <div id="expense-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=84"></script>
-  <script src="seed.js?v=84"></script>
-  <script type="module" src="app.js?v=84"></script>
+  <script src="config.js?v=85"></script>
+  <script src="seed.js?v=85"></script>
+  <script type="module" src="app.js?v=85"></script>
 </body>
 </html>

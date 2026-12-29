@@ -2273,3 +2273,22 @@ dialog::backdrop,.confirm-dialog::backdrop{background:rgba(23,32,28,.52);backdro
   .forecast-chip .money-over,.forecast-list-row .money-over,
   .end-full-row .money-over{color:#ffb4ab}
 }
+
+/* v85: clear separated sections, short headings */
+.view{display:flex;flex-direction:column;gap:14px}
+.view>.card,.view>form.card,.view>.row,.view>.total-bar,.view>.section-label,
+.view>.group-title,.view>.month-strip,.view>.forecast-strip{margin-top:0;margin-bottom:0}
+.card{border:1.5px solid var(--border);border-radius:14px;box-shadow:0 1px 3px rgba(23,32,28,.08)}
+.section-label,.group-title,.budget-head,.summary-prev-head,.food-top-head{
+  font-weight:800;letter-spacing:.02em;text-transform:none}
+.group-title{padding:10px 4px 2px;border-top:2px solid var(--border);margin-top:6px}
+.budget-slot.food-sticky-slot{display:flex;flex-direction:column;gap:8px}
+.budget-slot .food-top-budget{margin:0}
+.money-sheet,.bank-sheet,.loan-sheet{display:flex;flex-direction:column;gap:14px}
+.money-sheet>.card,.bank-sheet>.card,.loan-sheet>*{margin-top:0;margin-bottom:0}
+.money-budget-card{padding-top:6px}
+.budget-head{border-bottom:1.5px solid var(--border);padding-bottom:8px;margin-bottom:8px}
+.live-badge,.need-buy{display:none!important}
+.header-title small{display:none}
+@media (prefers-color-scheme:dark){.card{box-shadow:none;border-color:#46545f}
+.group-title{border-top-color:#46545f}.budget-head{border-bottom-color:#46545f}}

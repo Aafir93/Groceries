@@ -1131,5 +1131,8 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
   with lighter cards and light text. Layout and functions are
   unchanged.
 
+## v85
+- No duplicate/unwanted text: budget shown once (freeze pane budget removed), Need to buy strip removed, sync/Live/owner/people/version/signed-in labels removed, duplicate tab/month headings removed (Shop/History/Dine Out hero/Petrol/Loan/Bank/Money summary). Short headings only; sections separated with gaps, stronger card borders and heading dividers in every tab.
+
 ## v84
 - Less text: helper/description paragraphs removed across tabs; short labels/headings/empty states only. Necessary warnings kept short (frozen, missing balances).
