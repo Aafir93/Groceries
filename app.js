@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v58";
+const APP_VERSION = "v59";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -3211,7 +3211,8 @@ function foodBaselineFor(plan, ym, food) {
 // row and equation for equation. Row numbers are the sheet's.
 //   Total Income (3)   = Income TOTAL (20) + signed Loan TOTAL (49)
 //   Total Expenses (4) = Living Country (95) + Other (124)
-//                        + Wedding (97) + Transfer net (141)
+//                        + Wedding (97) + Bank Transfer expense (141:
+//                        SL transfer net + ALL bank charges)
 //                        Budget sheet also + Investment (131)
 //                        + Budget Adjustment (148)
 //   End Balance (5)    = Starting (2) + Total Income - Total Expenses
@@ -3465,6 +3466,11 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
   // Manual Money entries add onto the matching sheet row actual
   // (signed for loan), so equations include them exactly once.
   const customByGroup = {};
+  // v59: Bank Transfer expense (row 141) captures every bank
+  // transfer cost: SL net (135+136+139) plus internal charges
+  // and charges on account-to-account transfers (previously
+  // Misc). Moving them keeps Total Expenses unchanged.
+  let bankTransferCharges = 0;
   for (const e of entries) {
     // amount is SAR (converted at recording rate); amountOriginal
     // + currency + rateUsed keep the LKR record. Past = frozen.
@@ -3477,7 +3483,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
       // and End Balance move by the same amount and Variance
       // stays correct with no offset. KSA->KSA transfers move
       // both balances; their charges are an Internal Bank Charge
-      // (Misc) so Variance still tallies.
+      // Bank Transfer expense (row 141) so Variance tallies.
       const toSl = e.toAccount === "sl-bank";
       const fromSl = e.fromAccount === "sl-bank";
       const manual = monthSlRate(ym);
@@ -3501,7 +3507,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
         addRow(136, chargesSar);
         addRow(139, lkr / manual);
       } else if (chargesSar) {
-        customByGroup.misc = (customByGroup.misc || 0) + chargesSar;
+        bankTransferCharges += chargesSar;
       }
       continue;
     }
@@ -3513,6 +3519,10 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
     // Quick-add entries carry their exact target: a sheet row, or
     // a custom item key (so a custom "Petrol" never lands on the
     // sheet Petrol row). Older entries fall back to name lookup.
+    if (e.customKey === INTERNAL_CHARGE_KEY) {
+      bankTransferCharges += signed;
+      continue;
+    }
     if (e.customKey) {
       customByGroup[e.group] = (customByGroup[e.group] || 0) + signed;
       continue;
@@ -3575,6 +3585,8 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
       actual: eqSum(r, "actual", comp) + (Number(line?.deltaA) || 0) +
         (customByGroup[grp] || 0) };
   }
+  comp[141] = comp[141] || { budget: 0, actual: 0 };
+  comp[141].actual = round2(comp[141].actual + bankTransferCharges);
   // Custom Wedding items feed row 97 directly (it is an item
   // row in Total Expenses, not a group subtotal).
   if (customByGroup.wedding || customByGroup["wedding:budget"]) {
@@ -3638,7 +3650,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
                   ? comp[145].budget : 0) - comp[7].actual,
                 actual: 0 };
   return { plan, lines, comp, lineByRow, entries, food, foodDetail,
-           autoFoodCounted, customByGroup };
+           autoFoodCounted, customByGroup, bankTransferCharges };
 }
 // All months computed in order so the Starting chain is live:
 // editing a month moves every later month's starting/end.
@@ -3749,6 +3761,8 @@ function moneySummary(ym) {
     loanPaid, loanBorrowed, loanNet: comp[49]?.actual || 0,
     investment: comp[131]?.actual || 0,
     transferNet: comp[141]?.actual || 0,
+    bankTransferExpense: comp[141]?.actual || 0,
+    bankTransferCharges: c.bankTransferCharges || 0,
     overallSpent: comp[4]?.actual || 0,
     balance: comp[5]?.actual || 0,
     groupSpent, subSpent, groupBudget, subBudget,
@@ -6876,7 +6890,7 @@ const MONEY_CAT_TABS = [
   { key: "education", label: "🎓 Education", groups: ["education"] },
   { key: "other", label: "🤲 Sathka / Zakath", groups: ["other"] },
   { key: "investment", label: "📈 Investment", groups: ["investment"] },
-  { key: "transfer", label: "🔁 Transfer", groups: ["transfer"] }
+  { key: "transfer", label: "🏦 Bank Transfer", groups: ["transfer"] }
 ];
 const moneyCatTab = () => MONEY_CAT_TABS.find(
   (t) => t.key === state.moneyCatTab) || MONEY_CAT_TABS[0];
@@ -7225,7 +7239,7 @@ function moneySearchResultsHtml(ym, s) {
 const INTERNAL_CHARGE_KEY = "bank-charge:internal";
 function internalChargeItem(ym) {
   // Plus charges on account-to-account (non-SL) transfers,
-  // which feed Misc in computePlanRows the same way.
+  // which feed Bank Transfer expense (row 141) the same way.
   const transferCharges = round2(state.money
     .filter((e) => e.type === "transfer" && !e.ledgerOnly &&
       e.toAccount !== "sl-bank" && e.fromAccount !== "sl-bank" &&
@@ -7367,16 +7381,16 @@ function budgetVsActualHtml(ym, s) {
         continue;
       }
       // v56: transfer detail + bank charges live in Bank tab;
-      // Money keeps only the Transfer net calculation line.
+      // Money keeps only the Bank Transfer expense line (under Expenses).
       if (l.group === "transfer" || l.group === "transfer-info" ||
           l.group === "subtotal-transfer" ||
           l.group === "subtotal-transfer-to-sl" ||
           l.group === "subtotal-sl-accounts" ||
           [135,136,137,138,139,140,141].includes(l.row)) {
         if (!transferLineInserted && groupInMoneyTab("transfer") &&
-            (!q || "transfer".includes(q))) {
-          if ("Transfer" !== currentGroup) {
-            flush(); currentGroup = "Transfer"; currentKey = "transfer";
+            (!q || "bank transfer".includes(q) || "transfer".includes(q))) {
+          if ("Bank Transfer" !== currentGroup) {
+            flush(); currentGroup = "Bank Transfer"; currentKey = "transfer";
           }
           rows += transferOneLineHtml(ym, s);
           transferLineInserted = true;
@@ -8769,12 +8783,12 @@ function expenseWindowGroups(ym, s) {
       ["travel-sl", "sl-expenses", "education", "other"]),
     section("📈 Investment (budget only in Total Expenses)", 131,
       ["investment"]),
-    { title: "🔁 Transfer", subtotalRow: 141,
+    { title: "🏦 Bank Transfer", subtotalRow: 141,
       subtotal: comp[141] || { budget: 0, actual: 0 },
       groups: [{ group: byKey("transfer"), items: [
-        item("Transfer net", "transfer", { row: 141,
+        item("Bank Transfer", "transfer", { row: 141,
           budgetEditable: false, actualEditable: false,
-          note: "detail in 🏦 Bank tab" })
+          note: "all transfers + charges · detail in 🏦 Bank tab" })
       ] }] },
     { title: "⚖️ Budget Adjustment (budget only, derived)",
       subtotalRow: 148, subtotal: comp[148] || { budget: 0, actual: 0 },
@@ -9349,7 +9363,7 @@ function loanTotals(all, uptoYm) {
 function transferOneLineHtml(ym, s) {
   const v = s.comp[141] || { budget: 0, actual: 0 };
   return `<button type="button" class="loan-one-line" data-goto-bank
-    title="Bank tab — transfer detail"><span>🔁 Transfer net</span><span>Budget ${mny(v.budget)} · Actual ${mny(v.actual)} SAR ›</span></button>`;
+    title="Bank tab — transfer detail"><span>🏦 Bank Transfer</span><span>Budget ${mny(v.budget)} · Actual ${mny(v.actual)} SAR ›</span></button>`;
 }
 function loanOneLineHtml(ym, s) {
   const all = computeAllMonths();
@@ -9671,17 +9685,17 @@ function bankChargesHtml(ym) {
   }).join("");
   return `<div class="card accounts-card"><div class="budget-head"><span>🧾 Bank Charges — ${esc(planLabel(ym))}</span></div>
     ${rows || `<p class="hint">No bank charges this month. Internal 0.57 / 1.15 presets are in Record Transfer above.</p>`}
-    <p class="hint" style="margin:4px 0 0">Charges count in Money calculation (Misc / Transfer net) — detail lives here in Bank only.</p></div>`;
+    <p class="hint" style="margin:4px 0 0">All charges count in Money → Expenses → Bank Transfer — detail lives here in Bank only.</p></div>`;
 }
 function transferBudgetHtml(ym) {
   const s = moneySummary(ym);
   const cell = (row) => `<span class="bva-amt" data-plan-row="${esc(ym)}|${row}|budget" title="Tap to edit budget — auto-saves">${mny(s.comp[row]?.budget||0)}</span>`;
   const frozen = isMonthFrozen(ym);
   return `<div class="card accounts-card"><div class="budget-head"><span>🔁 Transfer Budget — ${esc(planLabel(ym))}</span>
-    <span class="meta">Money keeps Transfer net only</span></div>
+    <span class="meta">Money: Expenses → Bank Transfer</span></div>
     <div class="account-row"><span class="account-name">To SL budget</span><span class="account-bal">${frozen?mny(s.comp[135]?.budget||0):cell(135)}</span></div>
     <div class="account-row"><span class="account-name">SL Bank Charge budget</span><span class="account-bal">${frozen?mny(s.comp[136]?.budget||0):cell(136)}</span></div>
-    <div class="account-row account-total"><span class="account-name">Transfer net (Money calculation)</span><span class="account-bal">Budget ${mny(s.comp[141]?.budget||0)} · Actual ${mny(s.comp[141]?.actual||0)}</span></div></div>`;
+    <div class="account-row account-total"><span class="account-name">Bank Transfer expense (Money → Expenses)</span><span class="account-bal">Budget ${mny(s.comp[141]?.budget||0)} · Actual ${mny(s.comp[141]?.actual||0)}</span></div></div>`;
 }
 function bankView() {
   const ym = state.moneyMonth || currentMonthKey();
