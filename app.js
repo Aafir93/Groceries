@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v34";
+const APP_VERSION = "v35";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -3159,8 +3159,9 @@ async function setSlRate(value) {
       () => setSlRate(rate));
   state.slBaseRate = Math.round(rate * 10000) / 10000;
   await saveAccounts();
-  toast(`Rate saved ✓ 1 SAR = ${state.slBaseRate} LKR — forecast SL linked, past actual fixed`);
+  toast(`Rate saved ✓ 1 SAR = ${state.slBaseRate} LKR — forecast + template SL linked, past actual fixed`);
   render();
+  if (state.showTemplatePopup) renderTemplatePopup();
 }
 // Manual Budget Adjustment (Aafir updates it when he checks his
 // balance: saving + / overrun -). The entered carry is placed in
@@ -5875,8 +5876,13 @@ async function commitNewItemDraft() {
   if (!d) return false;
   const name = String(d.name || "").trim();
   if (!name) return false;
-  const budget = d.budget === "" || d.budget == null ? 0 : parseAmountInput(d.budget);
-  const actual = d.actual === "" || d.actual == null ? 0 : parseAmountInput(d.actual);
+  const cur = d.currency === "LKR" ? "LKR" : "SAR";
+  const useRate = Number(d.rate) > 0 ? Number(d.rate) : slRate();
+  const conv = (v) => v === "" || v == null ? 0
+    : cur === "LKR" ? lkrToSar(parseAmountInput(v), useRate)
+                    : parseAmountInput(v);
+  const budget = conv(d.budget);
+  const actual = conv(d.actual);
   if (!Number.isFinite(budget) || !Number.isFinite(actual)) {
     toast("Please enter valid amounts"); return false;
   }
@@ -5915,6 +5921,9 @@ async function commitNewItemDraft() {
       line.type = g.type; line.group = g.key;
       line.groupName = g.name; line.sub = name;
       line.budget = budget; line.actual = actual;
+      line.currency = cur; line.rateUsed = cur === "LKR" ? useRate : null;
+      line.budgetOriginal = d.budget === "" ? null : parseAmountInput(d.budget);
+      line.actualOriginal = d.actual === "" ? null : parseAmountInput(d.actual);
       plan.edited = true;
       await saveMonthPlan(ym);
       // Also copy the BUDGET to future forecast months (actual
@@ -6004,7 +6013,8 @@ function openNewItemDraft(ym, groupKey) {
   const g = moneyGroupByKey(groupKey) ||
     moneyGroupByKey("daily-living");
   state.newItemDraft = { ym, group: g.key, name: "", budget: "",
-                         actual: "", future: false, customId: null };
+                         actual: "", future: false, customId: null,
+                         currency: "SAR", rate: "" };
   state.moneyMonth = ym === currentMonthKey() ? null : ym;
   render();
   setTimeout(() => $("#new-item-name")?.focus(), 60);
@@ -6029,16 +6039,28 @@ function newItemDraftHtml(ym) {
           value="${esc(d.name)}"></label>
     </div>
     <div id="new-item-suggest"></div>
+    <div class="quick-mode" role="group" aria-label="Currency">
+      <button type="button" data-new-item-currency="SAR"
+        class="${d.currency !== "LKR" ? "active" : ""}">SAR</button>
+      <button type="button" data-new-item-currency="LKR"
+        class="${d.currency === "LKR" ? "active" : ""}">LKR</button>
+      ${d.currency === "LKR" ? `<label class="quick-rate">1 SAR =
+        <input id="new-item-rate" type="text" data-amount-input
+          inputmode="decimal" value="${esc(d.rate || slRate())}"
+          aria-label="LKR per 1 SAR"> LKR</label>` : ""}
+    </div>
     <div class="form-row">
-      <label class="field">Budget
+      <label class="field">Budget (${d.currency === "LKR" ? "LKR" : "SAR"})
         <input id="new-item-budget" type="text" data-amount-input
           inputmode="decimal" placeholder="0.00 or 2.5k"
           value="${esc(d.budget)}"></label>
-      <label class="field">Actual
+      <label class="field">Actual (${d.currency === "LKR" ? "LKR" : "SAR"})
         <input id="new-item-actual" type="text" data-amount-input
           inputmode="decimal" placeholder="0.00"
           value="${esc(d.actual)}"></label>
     </div>
+    ${d.currency === "LKR" ? `<p class="hint" style="margin:0">
+      LKR ÷ rate = SAR recorded, with LKR + rate kept.</p>` : ""}
     <label class="new-item-future">
       <input id="new-item-future" type="checkbox" ${
         d.future ? "checked" : ""}>
@@ -6245,7 +6267,7 @@ function quickPanelHtml(ym, it, opts = {}) {
   const draft = state.moneyQuickDraft?.key === it.key
     ? state.moneyQuickDraft : { amount: "", note: "" };
   const bal = it.budget - it.actual;
-  const editAttrs = it.isSubtotal ? null : (f) => it.customKey
+  const editAttrs = it.isSubtotal || it.virtual ? null : (f) => it.customKey
     ? `data-custom-amt="${esc(ym)}|${esc(it.customKey)}|${f}"`
     : `data-plan-row="${esc(ym)}|${it.row}|${f}"`;
   const cell = (field, value) => editAttrs
@@ -6342,7 +6364,8 @@ function moneySearchResultsHtml(ym, s) {
       } else if (l.row && !seenRows.has(l.row)) {
         seenRows.add(l.row);
         const v = comp[l.row] || { budget: 0, actual: 0 };
-        addItem({ name: l.sub, group: l.group, groupName: l.groupName,
+        addItem({ name: l.row === 136 ? "SL Bank Charge" : l.sub,
+          group: l.group, groupName: l.groupName,
           type: l.type, row: l.row, isSubtotal: !!l.isSubtotal,
           budget: v.budget, actual: v.actual });
       }
@@ -6371,9 +6394,12 @@ function moneySearchResultsHtml(ym, s) {
         actual: customActualTotal(ym, l) });
     }
   }
+  if (groupInMoneyTab("misc") &&
+      "internal bank charge".includes(q))
+    items.push(internalChargeItem(ym));
   const rowHtml = (it) => {
     const bal = it.budget - it.actual;
-    const editAttrs = it.isSubtotal ? null : (f) => it.customKey
+    const editAttrs = it.isSubtotal || it.virtual ? null : (f) => it.customKey
       ? `data-custom-amt="${esc(ym)}|${esc(it.customKey)}|${f}"`
       : `data-plan-row="${esc(ym)}|${it.row}|${f}"`;
     const cell = (field, value) => editAttrs
@@ -6408,6 +6434,13 @@ function moneySearchResultsHtml(ym, s) {
       : `<div class="search-more">No item matches — try another name,
           or ＋ New item.</div>`}
   </div>`;
+}
+const INTERNAL_CHARGE_KEY = "bank-charge:internal";
+function internalChargeItem(ym) {
+  return decorateQuickItem({ name: "Internal Bank Charge",
+    group: "misc", groupName: "Misc Expense", type: "expense",
+    customKey: INTERNAL_CHARGE_KEY, virtual: true, budget: 0,
+    actual: customEntriesTotal(ym, INTERNAL_CHARGE_KEY) }, ym);
 }
 function budgetVsActualHtml(ym, s) {
   const plan = s.plan;
@@ -6527,6 +6560,26 @@ function budgetVsActualHtml(ym, s) {
       if (q && !String(l.sub).toLowerCase().includes(q) &&
           !String(l.groupName || "").toLowerCase().includes(q)) continue;
       const gName = l.groupName || l.group;
+      if (l.row === 93 && currentKey === "misc" &&
+          groupInMoneyTab("misc") &&
+          (!q || "internal bank charge".includes(q))) {
+        const it = internalChargeItem(ym);
+        const open = state.moneyQuickOpen === it.key;
+        rows += `<div class="bva-row ${open ? "bva-open" : ""}">
+          <span class="bva-name"><span class="bva-clickable"
+            ${quickOpenAttrs(ym, it)}>Internal Bank Charge</span>
+            <button type="button" class="quick-plus-btn"
+              ${quickOpenAttrs(ym, it)}
+              aria-label="Add Internal Bank Charge"
+              title="＋ Add Internal Bank Charge (0.57 / 1.15)">＋</button></span>
+          <span class="bva-cell">${mny(0)}</span>
+          <span class="bva-cell bva-clickable"
+            ${quickOpenAttrs(ym, it)}>${mny(it.actual)}</span>
+          <span class="bva-cell ${-it.actual < 0 ? "money-over" : ""}">${
+            mny(-it.actual)}</span></div>` + (open
+          ? `<div class="direct-quick-panel">${quickPanelHtml(ym, it,
+              { header: true, close: true })}</div>` : "");
+      }
       if (gName !== currentGroup) {
         flush(); currentGroup = gName; currentKey = l.group;
       }
@@ -6542,9 +6595,10 @@ function budgetVsActualHtml(ym, s) {
         extra += ` <button type="button" class="icon-btn"
           data-del-plan-line="${esc(ym)}|${esc(l.group)}|${esc(l.sub)}"
           aria-label="Remove item">🗑️</button>`;
-      rows += rowHtml(l.sub, l.row,
+      const dispName = l.row === 136 ? "SL Bank Charge" : l.sub;
+      rows += rowHtml(dispName, l.row,
         { cls: l.isSubtotal ? "bva-subtotal" : "", editable, extra,
-          item: l.isSubtotal ? null : { name: l.sub, group: l.group,
+          item: l.isSubtotal ? null : { name: dispName, group: l.group,
             groupName: l.groupName, type: l.type } });
     }
     flush();
@@ -6581,8 +6635,25 @@ function budgetVsActualHtml(ym, s) {
         state.newItemDraft?.group !== g.key) continue;
     html += groupCard(g.emoji + " " + g.name, g,
       subs.map((sub) => {
-        const r = SUB_ROW[sub] ||
-          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
+        if (sub === "Internal Bank Charge") {
+          const it = internalChargeItem(ym);
+          const open = state.moneyQuickOpen === it.key;
+          return `<div class="bva-row ${open ? "bva-open" : ""}">
+            <span class="bva-name"><span class="bva-clickable"
+              ${quickOpenAttrs(ym, it)}>Internal Bank Charge</span>
+              <button type="button" class="quick-plus-btn"
+                ${quickOpenAttrs(ym, it)}
+                aria-label="Add Internal Bank Charge">＋</button></span>
+            <span class="bva-cell">${mny(0)}</span>
+            <span class="bva-cell bva-clickable"
+              ${quickOpenAttrs(ym, it)}>${mny(it.actual)}</span>
+            <span class="bva-cell ${-it.actual < 0 ? "money-over" : ""}">${
+              mny(-it.actual)}</span></div>` + (open
+            ? `<div class="direct-quick-panel">${quickPanelHtml(ym, it,
+                { header: true, close: true })}</div>` : "");
+        }
+        const r = sub === "SL Bank Charge" ? 136 : (SUB_ROW[sub] ||
+          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null));
         return r ? rowHtml(sub, r, { editable: true,
           item: { name: sub, group: g.key, groupName: g.name,
                   type: g.type } }) : "";
@@ -7079,6 +7150,27 @@ const TEMPLATE_ALIASES = {
   "Sathka/ Sakath": "Sathka / Zakath"
 };
 const templateLabelToSub = (label) => TEMPLATE_ALIASES[label] || label;
+// SL template items are LKR amounts in Excel (50000/BQ4 etc.):
+// LKR is the stored truth, SAR = LKR / manual rate (80), so a
+// rate edit moves template SAR + forecast apply together.
+const SL_TEMPLATE_LKR = { "To Selma": 50000, "SLT": 7188,
+  "Sathka/ Sakath": 30000, "To Home": 150000 };
+function templateSlLkr(tpl, which, label) {
+  if (!(label in SL_TEMPLATE_LKR)) return null;
+  const stored = tpl?.lkr?.[which]?.[label];
+  if (stored != null) return Number(stored);
+  const sar = tpl?.[which]?.[label];
+  if (sar == null) return null;
+  const base = SL_TEMPLATE_LKR[label];
+  return Math.abs(Number(sar) - base / 80) < 0.02 ? base
+    : Math.round(Number(sar) * 80 * 100) / 100;
+}
+function templateEffectiveValue(tpl, which, label) {
+  const lkr = templateSlLkr(tpl, which, label);
+  if (lkr != null) return lkrToSar(lkr);
+  const v = tpl?.[which]?.[label];
+  return v == null ? 0 : Number(v) || 0;
+}
 // --- Template integrity -------------------------------------------
 // Single and Family are INDEPENDENT columns. Nothing may copy one
 // into the other: an earlier fallback did exactly that and the
@@ -7100,8 +7192,12 @@ function cloneTemplateColumn(col) {
 function normalizeTemplates(raw) {
   if (!raw || typeof raw !== "object") return null;
   if (!raw.single && !raw.family) return null;
-  return { single: cloneTemplateColumn(raw.single),
+  const out = { single: cloneTemplateColumn(raw.single),
            family: cloneTemplateColumn(raw.family) };
+  if (raw.lkr && (raw.lkr.single || raw.lkr.family))
+    out.lkr = { single: cloneTemplateColumn(raw.lkr.single),
+                family: cloneTemplateColumn(raw.lkr.family) };
+  return out;
 }
 // Corruption signature: every row identical across Single/Family.
 function templatesLookCorrupted(tpl) {
@@ -7143,21 +7239,32 @@ function ensureTemplates() {
 }
 // Write ONLY the edited cell (templates.<which>.<label>), so an
 // edit can never rewrite or copy the other column. Blank = null.
-async function saveTemplateCell(which, label, value) {
+async function saveTemplateCell(which, label, value, lkrValue) {
   if (undoTxnDepth === 0 && !applyingUndo)
     return withMoneyUndo(`Template edit — ${label} (${which})`,
-      { templates: true }, () => saveTemplateCell(which, label, value));
+      { templates: true },
+      () => saveTemplateCell(which, label, value, lkrValue));
   const tpl = ensureTemplates();
   tpl[which] = { ...tpl[which], [label]: value };
+  if (lkrValue !== undefined) {
+    tpl.lkr = tpl.lkr || { single: {}, family: {} };
+    tpl.lkr[which] = { ...(tpl.lkr[which] || {}), [label]: lkrValue };
+  }
   state.moneyTemplates = tpl;
   if (DEMO_MODE) { demoStore.save(); render(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
   beginSave();
   const ref = docRef("money", "__templates__");
   try {
     const { updateDoc, FieldPath } = fb.fsMod;
-    if (updateDoc && FieldPath)
-      await updateDoc(ref, new FieldPath("templates", which, label),
-        value);
+    if (updateDoc && FieldPath) {
+      if (lkrValue !== undefined)
+        await updateDoc(ref,
+          new FieldPath("templates", which, label), value,
+          new FieldPath("templates", "lkr", which, label), lkrValue);
+      else
+        await updateDoc(ref, new FieldPath("templates", which, label),
+          value);
+    }
     else throw new Error("FieldPath unavailable");
   } catch (err) {
     // Doc may not exist yet (first save): create it with the
@@ -7321,11 +7428,14 @@ function applyTemplateToPlan(plan, which, ym) {
       plan.lines.sort((a, b) => (a.row || 999) - (b.row || 999));
     }
     let v = Number(value);
-    if (SL_LKR_BASE[row] && v) { l.slLkr = SL_LKR_BASE[row]; delete l.slManual; v = lkrToSar(SL_LKR_BASE[row]); }
+    const rowLabel = TEMPLATE_ROWS[row];
+    const tplLkr = rowLabel ? templateSlLkr(tplAll, which, rowLabel) : null;
+    if (tplLkr != null && v) { l.slLkr = tplLkr; delete l.slManual; v = lkrToSar(tplLkr); }
+    else if (SL_LKR_BASE[row] && v) { l.slLkr = SL_LKR_BASE[row]; delete l.slManual; v = lkrToSar(SL_LKR_BASE[row]); }
     if (Number(l.budget) !== v) { l.budget = v; changed++; }
   };
   for (const [rowStr, label] of Object.entries(TEMPLATE_ROWS))
-    setRow(Number(rowStr), templateValue(tpl, label));
+    setRow(Number(rowStr), templateEffectiveValue(tplAll, which, label));
   // Row 86 Family Medical, row 85 Renewal (family, every 3rd).
   setRow(86, which === "family"
     ? templateValue(tplAll.family, "Family Medicle") : 0);
@@ -7414,6 +7524,13 @@ function templatesEditorHtml(ym) {
     .filter((l) => !TEMPLATE_ORDER.includes(l));
   const labels = [...TEMPLATE_ORDER, ...extras];
   const cell = (which, label) => {
+    const lkr = templateSlLkr(tpl, which, label);
+    if (lkr != null)
+      return `<span class="tpl-cell"><span class="bva-amt tpl-sl"
+        data-template-edit="${which}|${esc(label)}"
+        title="Tap to edit LKR — SAR = LKR ÷ ${slRate()}">${
+        mny(lkr, " LKR")}<small class="tpl-sar">= ${
+        mny(lkrToSar(lkr), " SAR")}</small></span></span>`;
     const v = tpl[which]?.[label];
     return `<span class="tpl-cell"><span class="bva-amt"
       data-template-edit="${which}|${esc(label)}" title="Tap to edit">${
@@ -7464,6 +7581,9 @@ function templatesEditorHtml(ym) {
       Past and current months never change. “—” = blank in Excel
       (applies as 0). Rows marked ref are in your Excel table but
       have no forecast formula, so Apply does not overwrite them.
+      🇱🇰 SL items (To Selma, SLT, Sathka, To Home) show LKR +
+      SAR at 1 SAR = ${slRate()} LKR — tap to edit the LKR amount;
+      changing the rate updates template SAR and forecast.
       Food/Living becomes that month's shared Groceries + Dine Out
       pool budget. Edits auto-save (tap away / Enter); ↩ Undo /
       Ctrl+Z recalls template edits and Apply.</p>
@@ -7542,16 +7662,24 @@ function bindTemplateControls(root, ymNow) {
       e.stopPropagation();
       const [which, label] = el.dataset.templateEdit.split("|");
       if (which !== "single" && which !== "family") return;
-      const current = ensureTemplates()[which]?.[label] ?? "";
+      const tplNow = ensureTemplates();
+      const slLkr = templateSlLkr(tplNow, which, label);
+      const current = slLkr != null ? slLkr
+        : (tplNow[which]?.[label] ?? "");
       openInlineEditor(el, current, "signed", async (raw) => {
         const value = raw === "" ? null : parseAmountInput(raw);
         if (value !== null && !Number.isFinite(value)) {
           toast("Please enter a valid amount"); return;
         }
         // Only this cell/column is written — the other column is
-        // never copied or rewritten by an edit.
-        await saveTemplateCell(which, label,
-          value === null ? null : Math.round(value * 100) / 100);
+        // never copied or rewritten by an edit. SL items edit the
+        // LKR amount; SAR is derived at the manual rate.
+        if (label in SL_TEMPLATE_LKR)
+          await saveTemplateCell(which, label,
+            value === null ? null : lkrToSar(value), value);
+        else
+          await saveTemplateCell(which, label,
+            value === null ? null : Math.round(value * 100) / 100);
         toast("Template saved ✓ auto-saved — Apply to update forecast");
       });
     };
@@ -8043,6 +8171,10 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
     addedBy: state.user ? state.user.username : "",
     createdAt: Date.now()
   };
+  if (/^internal bank charge$/i.test(sub || ""))
+    entry.customKey = INTERNAL_CHARGE_KEY;
+  if (/^sl bank charge$/i.test(sub || "") || /^bank charges$/i.test(sub || ""))
+    entry.row = 136;
   if (!moneyGroupByKey(group)) return null;
   const { doc: savedEntry } = createDocOptimistic("money", entry);
   if (savedEntry?.id) pushUndoEntry(
@@ -8436,7 +8568,11 @@ function bindMoney() {
       d.budget = $("#new-item-budget")?.value ?? d.budget;
       d.actual = $("#new-item-actual")?.value ?? d.actual;
       d.future = !!$("#new-item-future")?.checked;
+      d.rate = $("#new-item-rate")?.value ?? d.rate;
     };
+    $$("[data-new-item-currency]", draftForm).forEach((b) =>
+      b.onclick = () => { syncDraft();
+        d.currency = b.dataset.newItemCurrency; render(); });
     const nameInput = $("#new-item-name"), sugBox = $("#new-item-suggest");
     const paintItemSuggest = () => {
       if (!sugBox || !nameInput) return;

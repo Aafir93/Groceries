@@ -824,3 +824,8 @@ Money remains owner-only.
 - Delete forecast month (visible) and delete forecast amount per item, confirm + undo.
 - Past months auto-freeze 7 days after month end; Unfreeze opens 7 days. Budget Adjustment pending until Confirm & Freeze month.
 - Any expense SAR/LKR toggle with editable rate, record keeps LKR + rate.
+
+## v35
+- Manual rate (1 SAR = 80 LKR) linked to forecast budget AND Single/Family template SL items (To Selma 50,000, SLT 7,188, Sathka 30,000, To Home 150,000 LKR ÷ rate). Template popup shows LKR + SAR; editing template LKR updates SAR; rate edit updates template SAR + forecast apply.
+- SAR/LKR entry toggle on all Money items: quick-add, Add Entry, and New item (budget/actual converted, LKR + rate kept).
+- Internal Bank Charge visible row in Misc (0.57/1.15 presets) and SL Bank Charge visible row in Transfer (sheet row 136), not only suggestions.
