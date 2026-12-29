@@ -838,3 +838,6 @@ Money remains owner-only.
 
 ## v38
 - SL transfer / SL Bank SAR conversion also uses the manual rate (1 SAR = 80 LKR): SL Bank 80,005.04 LKR = 1,000.06 SAR, Total in hand 10,095.92, Variance 0 naturally; conversion-difference note/exclusion removed. Weighted average transfer rate (88.09) is information only in the Transfer tab ledger. Budget Adjustment still hidden from next month starting until Confirm & Freeze.
+
+## v39
+- Removed all "Adjustment to [next month] starting" trace text/rows everywhere (summary, freeze bar, hero), before and after Confirm & Freeze. Only a simple ⏳ pending / ✓ confirmed label shows; no next-month adjustment line. Chain logic unchanged (adjustment still reaches next month starting only after Confirm & Freeze).

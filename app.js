@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v38";
+const APP_VERSION = "v39";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -5830,59 +5830,31 @@ async function addForecastMonth(which = null) {
 // -variance (current month + emergency balance). In plain words:
 // under budget -> positive balance carries INTO next month's
 // starting balance; over budget -> negative, next starting drops.
-// v36: adjustment is NOT shown/applied in next month starting
-// until Confirm & Freeze — before that next starting is budget
-// end only and only this month shows a pending note. After
-// confirm next starting = Actual End (budget end + adjustment).
+// v36 chain gate kept; v39: no next-month adjustment trace
+// text/rows in summary/freeze bar/hero — simple pending/
+// confirmed label only, before and after Confirm & Freeze.
 function budgetAdjustmentHtml(ym, s) {
   const a = s.adjustment || {};
   const carry = a.carry || 0;
-  const under = carry >= 0;
-  const nextLabel = a.nextMonth ? monthLabel(a.nextMonth) : "next month";
   const varianceRow = `<div class="bva-row"><span class="bva-name">Variance (Actual End − Budget End)</span>
       <span class="bva-cell"></span>
       <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${mny(s.variance)}</span>
       <span class="bva-cell"></span></div>`;
-  // Next (forecast) month view: no adjustment amount shown here
-  // until previous month is Confirm & Frozen — starting is
-  // budget only. After confirm, show the applied adjustment.
+  // v39: no next-month adjustment trace row/text anywhere.
+  // Simple pending/confirmed label only; chain logic unchanged.
   if (isFutureMonth(ym)) {
     const from = s.adjustmentFromPrev;
-    if (from && from.confirmed) return `<div class="bva-row">
-      <span class="bva-name">↪ Starting incl. confirmed adjustment
-        <small class="money-area">${esc(planLabel(from.prevMonth))} budget end ${mny(from.budgetEnd)}
-        ${mnySigned(from.carry)} = starting ${mny(s.starting?.budget || 0)}</small></span>
-      <span class="bva-cell"><strong>${mny(s.starting?.budget || 0)}</strong></span>
-      <span class="bva-cell">—</span>
-      <span class="bva-cell">${mnySigned(from.carry)}</span></div>`;
-    return `<div class="bva-row">
-      <span class="bva-name">↪ Starting balance (budget only)
-        <small class="money-area">Budget Adjustment not shown/applied until ${from ? esc(planLabel(from.prevMonth)) : "previous month"} Confirm &amp; Freeze</small></span>
-      <span class="bva-cell"><strong>${mny(s.starting?.budget || 0)}</strong></span>
-      <span class="bva-cell">—</span>
-      <span class="bva-cell">—</span></div>`;
+    if (!from) return varianceRow;
+    return `<div class="bva-row bva-adjustment">
+      <span class="bva-name">⚖️ Budget Adjustment</span>
+      <span class="bva-cell"></span>
+      <span class="bva-cell">${from.confirmed ? "✓ confirmed" : "⏳ pending"}</span>
+      <span class="bva-cell"></span></div>
+    ${varianceRow}`;
   }
-  const trace = a.confirmed
-    ? `<div class="bva-row">
-      <span class="bva-name">↪ Adjustment applied to ${esc(nextLabel)} starting balance
-        <small class="money-area">Budget end ${mny(a.budgetEnd || 0)}
-        ${mnySigned(carry)}
-        = ${esc(nextLabel)} starting ${mny(a.nextStartingBudget || 0)}</small></span>
-      <span class="bva-cell">${mny(a.budgetEnd || 0)}</span>
-      <span class="bva-cell"><strong>${mny(a.nextStartingBudget || 0)}</strong></span>
-      <span class="bva-cell">${mnySigned(carry)}</span></div>`
-    : `<div class="bva-row">
-      <span class="bva-name">↪ ${esc(nextLabel)} starting (budget only)
-        <small class="money-area">⏳ Adjustment pending — not shown/applied in ${esc(nextLabel)} starting until you Confirm &amp; Freeze</small></span>
-      <span class="bva-cell"><strong>${mny(a.nextStartingBudget || 0)}</strong></span>
-      <span class="bva-cell">—</span>
-      <span class="bva-cell">—</span></div>`;
   return `<div class="bva-row bva-adjustment">
       <span class="bva-name">⚖️ Budget Adjustment
-        <small class="money-area">${a.confirmed
-          ? (under ? "under budget — applied to next month starting"
-                   : "over budget — applied, next starting reduced")
-          : "⏳ pending — applies to next month starting only after Confirm & Freeze"}</small></span>
+        <small class="money-area">${a.confirmed ? "✓ confirmed" : "⏳ pending"}</small></span>
       <span class="bva-cell">${mny(a.sheet148 || 0)}</span>
       <span class="bva-cell ${carry < 0 ? "money-over" : ""}">
         <span class="bva-amt" data-edit-adjustment="${esc(ym)}"
@@ -5894,7 +5866,6 @@ mnySigned(carry)}</span>
       <span class="bva-cell">${a.manual
         ? `<button type="button" class="btn btn-small btn-ghost"
              data-reset-adjustment="${esc(ym)}">↺ auto</button>` : ""}</span></div>
-    ${trace}
     ${varianceRow}`;
 }
 
@@ -7871,14 +7842,13 @@ function endBalanceHeroHtml(ym, s) {
       <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
     </div>
     ${future
-      ? cell("Starting (budget only)", mny(s.starting?.budget || 0))
+      ? cell("Starting", mny(s.starting?.budget || 0))
       : cell("Budget end", mny(s.endBalance.budget))}
     ${future
-      ? (s.adjustmentFromPrev?.confirmed
-          ? cell("Adjustment ✓", mnySigned(s.adjustmentFromPrev.carry || 0),
-              (s.adjustmentFromPrev.carry || 0) < 0 ? "money-over" : "money-in")
-          : cell("Adjustment", "⏳ pending"))
-      : cell("Adjustment", mnySigned(adj.carry || 0),
+      ? cell("Adjustment", s.adjustmentFromPrev?.confirmed
+          ? "✓ confirmed" : "⏳ pending")
+      : cell(adj.confirmed ? "Adjustment ✓ confirmed"
+          : "Adjustment ⏳ pending", mnySigned(adj.carry || 0),
           (adj.carry || 0) < 0 ? "money-over" : "money-in")}
     ${cell("Variance", mnySigned(s.variance),
       s.variance < 0 ? "money-over" : "money-in")}
@@ -7886,7 +7856,7 @@ function endBalanceHeroHtml(ym, s) {
 }
 // Spacious summary card (previous layout): roomy rows below the
 // frozen header — Starting / Income / Expenses / End / Variance /
-// Budget Adjustment trace / Total in hand / Variance tally.
+// Budget Adjustment pending/confirmed label / Total in hand.
 function moneySummaryCardHtml(ym, s) {
   if (moneyCatTab().key !== "all") return "";
   const inHand = inHandTotal(), tally = tallyVariance();
@@ -7896,9 +7866,9 @@ function moneySummaryCardHtml(ym, s) {
     const mainV = typeof v === "object" ? (future ? v.budget : v.actual) : v;
     const small = label === "Starting"
       ? (s.adjustmentFromPrev?.pending
-          ? "budget only · adjustment pending"
+          ? "⏳ pending"
           : s.adjustmentFromPrev?.confirmed
-            ? "incl. confirmed adjustment" : "Budget starting")
+            ? "✓ confirmed" : "Budget starting")
       : typeof v === "object"
         ? (future ? "Actual " + mny(v.actual) : "Budget " + mny(v.budget)) : "";
     return `<div class="summary-stat"><span>${label}</span><strong class="${mainV<0?"neg":""}">${mny(mainV)}</strong><small>${small}</small></div>`;
@@ -8142,7 +8112,7 @@ function moneyView() {
     ${(() => { const fi=monthFreezeInfo(ym); const adj=s.adjustment||{};
       return `<div class="card freeze-bar">${fi.frozen
         ? `🔒 <strong>${esc(planLabel(ym))} frozen</strong> ${fi.confirmed?"(confirmed)":"(auto after 7 days)"} <button type="button" class="btn btn-small" data-month-freeze="unfreeze">🔓 Unfreeze</button>`
-        : ym<=currentMonthKey() ? `🟢 <strong>${esc(planLabel(ym))} open</strong> · Budget Adjustment ${mnySigned(adj.carry||0)} <em>${adj.pending?"pending — not carried until you confirm":"confirmed"}</em> → next starting budget only ${mny(adj.nextStartingBudget||0)} (adjustment not shown/applied there until confirm) <button type="button" class="btn btn-small btn-primary" data-month-freeze="confirm">✓ Confirm &amp; Freeze month</button>`
+        : ym<=currentMonthKey() ? `🟢 <strong>${esc(planLabel(ym))} open</strong> · Budget Adjustment ${mnySigned(adj.carry||0)} <em>${adj.pending?"⏳ pending":"✓ confirmed"}</em> <button type="button" class="btn btn-small btn-primary" data-month-freeze="confirm">✓ Confirm &amp; Freeze month</button>`
         : `🔮 Forecast month — editable, delete amount/month above`}</div>`; })()}
     ${livingToggle}
     ${moneySummaryCardHtml(ym, s)}
@@ -8319,7 +8289,7 @@ async function setAdjustmentOverride(ym, carry) {
   plan.edited = true;
   await saveMonthPlan(ym);
   toast(carry == null ? "Budget Adjustment back to auto ✓"
-    : "Budget Adjustment updated ✓ pending — applies to next month starting after Confirm & Freeze");
+    : "Budget Adjustment updated ✓ ⏳ pending");
 }
 function bindMoney() {
   $$("[data-sl-rate]").forEach((el) => {
@@ -8471,7 +8441,7 @@ function bindMoney() {
   });
   $$("[data-month-freeze]").forEach((b)=>b.onclick=async()=>{
     const action=b.dataset.monthFreeze;
-    const msg=action==="unfreeze"?`Unfreeze ${planLabel(ymNow)} for 7 days?`:`Confirm ${planLabel(ymNow)}? Budget Adjustment will carry to next month starting and the month will freeze.`;
+    const msg=action==="unfreeze"?`Unfreeze ${planLabel(ymNow)} for 7 days?`:`Confirm ${planLabel(ymNow)}? Budget Adjustment will be confirmed and the month will freeze.`;
     if(await confirmDialog(msg, action==="unfreeze"?"Unfreeze":"Confirm & Freeze")) await setMonthFreeze(ymNow,action);
   });
   $$("[data-charge-preset]").forEach((b)=>b.onclick=()=>{
