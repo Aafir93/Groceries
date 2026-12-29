@@ -36,6 +36,7 @@ const DEFAULT_CATEGORY_DEFS = [
   { key: "baby & kids", name: "Baby & Kids", emoji: "🍼" },
   { key: "household", name: "Household", emoji: "🧺" },
   { key: "personal care", name: "Personal Care", emoji: "🧴" },
+  { key: "electronics", name: "Electronics", emoji: "🔌" },
   { key: "other", name: "Other", emoji: "🛒" }
 ];
 const DEFAULT_CATEGORIES = DEFAULT_CATEGORY_DEFS.map((c) => c.key);
@@ -53,8 +54,8 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v79";
-const SEED_VERSION = 2;
+const APP_VERSION = "v80";
+const SEED_VERSION = 3;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
@@ -2363,6 +2364,18 @@ const CATEGORY_RULES = [
   ["frozen", ["frozen", "ice cream", "icecream", "sorbet", "gelato",
     "popsicle", "ice lolly", "french fries", "fries", "nuggets",
     "fish fillet", "fish fillets"]],
+  ["electronics", ["charging cable", "usb c cable", "micro usb cable",
+    "phone charger", "fast charger", "charger adapter", "car charger",
+    "power bank", "aa batteries", "aaa batteries", "rechargeable batteries",
+    "coin cell batteries", "batteries", "battery", "earphones",
+    "wireless earbuds", "earbuds", "headphones", "bluetooth speaker",
+    "hdmi cable", "aux cable", "extension cord", "power strip",
+    "plug adapter", "travel adapter", "led bulb", "light bulb",
+    "tube light", "torch", "flashlight", "usb flash drive",
+    "memory card", "phone case", "screen protector", "phone holder",
+    "computer mouse", "keyboard", "electric kettle", "blender",
+    "hair dryer", "hair trimmer", "electric toothbrush",
+    "weighing scale", "kitchen scale", "table fan", "electronics"]],
   ["household", ["dish soap", "dishwashing", "laundry", "detergent",
     "washing powder", "fabric softener", "toilet paper", "toilet roll",
     "trash bag", "garbage bag", "bin bag", "bleach", "disinfectant",
@@ -2498,6 +2511,8 @@ const CATEGORY_ALIASES = {
   household: ["household", "home", "cleaning"],
   "personal care": ["personal care", "personal", "toiletries",
                     "bathroom"],
+  electronics: ["electronics", "electronic", "electrical",
+                "gadgets", "appliances"],
   other: ["other"]
 };
 
@@ -2588,7 +2603,7 @@ function segregatedCategoryList(keepProduce) {
   }
   // Ensure the segregated categories exist, in shop order.
   for (const key of ["vegetables", "fruits", "spices", "snacks",
-                     "baby & kids"]) {
+                     "baby & kids", "electronics"]) {
     if ((CATEGORY_ALIASES[key] || [key]).some((a) => seen.has(a)))
       continue;
     const def = DEFAULT_CATEGORY_DEFS.find((c) => c.key === key);
@@ -5604,11 +5619,15 @@ function bindProducts() {
 
 // Seed items missing from the catalogue, by normalized name, so
 // existing products (and the family's edits/prices) are untouched.
-function missingSeedProducts() {
+function missingSeedProducts(minSeedVersion = 0) {
   const existing = new Set(state.products.map(
     (p) => normalizeItemName(p.name)));
   // Honour renamed categories (Vegetables -> "Veg") on import.
+  // Auto-merge passes the family's previous seed version, so only
+  // items introduced after it are added: an older item the family
+  // deleted is never brought back by an update.
   return (window.SEED_PRODUCTS || [])
+    .filter((p) => (Number(p.seedVersion) || 1) > minSeedVersion)
     .filter((p) => !existing.has(normalizeItemName(p.name)))
     .map((p) => ({ ...p, category: resolveCategoryKey(p.category) }));
 }
@@ -5618,8 +5637,8 @@ function missingSeedProducts() {
 // marker is a hidden doc in the products collection — members may
 // write products under the current rules, so no rules change and
 // no family-doc field is needed.
-async function addMissingSeed(markVersion) {
-  const fresh = missingSeedProducts();
+async function addMissingSeed(markVersion, minSeedVersion = 0) {
+  const fresh = missingSeedProducts(minSeedVersion);
   if (DEMO_MODE) {
     for (const p of fresh)
       state.products.push({ id: uid(), shop: "", price: "",
@@ -5674,10 +5693,15 @@ async function maybeMergeSeed() {
   seedMergeAttempted = true;
   try {
     const hadCatalogue = state.products.length > 0;
-    const added = await addMissingSeed(true);
+    // A family with products but no marker predates the marker:
+    // treat them as already on seed v2 so only v80's new items
+    // merge and anything they deleted earlier stays deleted.
+    const baseline = state.seedVersion ||
+      (hadCatalogue ? SEED_VERSION - 1 : 0);
+    const added = await addMissingSeed(true, baseline);
     if (added > 0) {
       toast(hadCatalogue
-        ? added + " daily essentials added to Products 🍼"
+        ? added + " new catalogue items added 🛒"
         : "Daily essentials catalogue ready (" + added + " items)");
       render();
     }

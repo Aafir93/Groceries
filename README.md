@@ -231,8 +231,9 @@ the switcher.
   and count into the monthly budget together with groceries.
 - **Categories** — groceries are segregated into Vegetables, Fruits,
   Dairy, Meat, Bakery, Pantry, Spices, Snacks, Frozen, Drinks,
-  Baby & Kids (diapers, wipes, baby food…), Household, Personal Care
-  and Other. The preset catalogue covers ~200 major daily-use items,
+  Baby & Kids (diapers, wipes, baby food…), Household, Personal Care,
+  Electronics (charging cables, batteries…) and Other. The preset
+  catalogue covers 766 generic hypermarket-style items,
   hypermarket-style. Items left in the old combined
   "Produce" (or blank/Other) are automatically re-sorted into their
   proper category by name — tomato → Vegetables, mango → Fruits —
@@ -307,7 +308,7 @@ the switcher.
 | `style.css` | Mobile-first dark-green styling |
 | `app.js` | All app logic (auth, sync, tabs) |
 | `config.js` | **Your** Firebase config + family ID — edit this |
-| `seed.js` | Daily-essentials catalogue (~200 items, incl. Baby & Kids / diapers) |
+| `seed.js` | Daily-essentials catalogue (766 items, incl. Baby & Kids / diapers and Electronics) |
 | `manifest.json` | Makes it installable |
 | `sw.js` | Offline app-shell cache (never caches Firebase data) |
 | `icons/` | Home-screen icons (192px + 512px) |
@@ -1071,3 +1072,18 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
   to edit inline (auto-save). No pencil icon and no highlight
   box/underline on bank account names/balances or Money custom
   item names (table, search results, End Balance window).
+
+## v80
+- Grocery catalogue expanded in every section, LuLu-hypermarket
+  style: 199 → **766 generic items** (no brands/prices). Spices now
+  include cinnamon sticks/powder, green/black cardamom, cumin seeds,
+  white/black pepper, masalas, herbs and sambols; a new
+  **Electronics** section covers charging cables, chargers, power
+  banks, AA/AAA/rechargeable batteries, earphones/earbuds, bulbs,
+  adapters and small appliances. Vegetables, Fruits, Dairy, Meat,
+  Bakery, Pantry, Snacks, Frozen, Drinks, Baby & Kids, Household,
+  Personal Care and Other were all expanded too.
+- Auto-merge is seed-versioned (SEED_VERSION 3): existing families
+  receive only the new v80 items once, duplicates are skipped by
+  normalized name, renamed categories are honoured, and items
+  deleted before the update are not brought back.
