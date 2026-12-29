@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v63";
+const APP_VERSION = "v64";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -65,6 +65,7 @@ const state = {
   foodInner: "groceries",  // last inner Food tab: groceries | dineout
   petrolMonth: null,       // "YYYY-MM" shown in Petrol, null = current
   expandedPetrolId: null,  // petrol record with edit form open
+  expandedTransferId: null, // v64 ledger record tapped open for edit
   tab: "add", // v50: Add | Shop | History (List/Products tabs removed, data kept)
   loanMonth: null, loanPerson: "all",
   user: null,              // { uid, username }
@@ -147,6 +148,80 @@ const state = {
   monthPickerYear: null,   // year shown in short month picker
   saveStatus: ""           // Saving… / ✓ Saved indicator text
 };
+
+// ---------- v64: remember tab + month across browser refresh ----------
+// Active top tab (Groceries & Dine Out / Petrol / Money / Loan /
+// Bank), inner tabs (Groceries|Dine Out, Add|Shop|History, Money
+// category) and the month shown in each section persist in
+// localStorage, so a browser refresh returns to the SAME tab and
+// month instead of resetting to Groceries Add. Stored per user id
+// and applied only once the role is known: an editor never lands
+// on an owner-only tab (Petrol/Money/Loan/Bank) even if the owner
+// used this browser before, and nothing is saved before the role
+// resolves (a loading render must not overwrite the saved tab).
+const NAV_STATE_KEY = "fgNavState";
+const NAV_SECTIONS = ["groceries", "dineout", "petrol", "money",
+  "bank", "loan"];
+const NAV_OWNER_SECTIONS = ["petrol", "money", "bank", "loan"];
+const navMonth = (v) =>
+  v === null || /^\d{4}-(0[1-9]|1[0-2])$/.test(v || "") ? v : undefined;
+function loadNavState() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NAV_STATE_KEY) || "null");
+    if (!raw || typeof raw !== "object" || !raw.uid) return null;
+    if (!NAV_SECTIONS.includes(raw.section)) return null;
+    const nav = { uid: String(raw.uid), section: raw.section,
+      foodInner: raw.foodInner === "dineout" ? "dineout" : "groceries",
+      tab: ["add", "shop", "history"].includes(raw.tab) ? raw.tab : "add",
+      foodMonth: navMonth(raw.foodMonth),
+      moneyMonth: navMonth(raw.moneyMonth),
+      petrolMonth: navMonth(raw.petrolMonth),
+      loanMonth: navMonth(raw.loanMonth),
+      moneyCatTab: typeof raw.moneyCatTab === "string" &&
+        raw.moneyCatTab.length <= 40 ? raw.moneyCatTab : "all" };
+    if (nav.foodMonth === undefined || nav.moneyMonth === undefined ||
+        nav.petrolMonth === undefined || nav.loanMonth === undefined)
+      return null;
+    return nav;
+  } catch (e) { return null; }
+}
+let pendingNavRestore = loadNavState();
+let lastNavSaved = "";
+function applyPendingNavRestore() {
+  if (!pendingNavRestore || !state.user || !state.role) return;
+  const nav = pendingNavRestore;
+  pendingNavRestore = null; // one shot: explicit switches win after
+  if (nav.uid !== state.user.uid) return; // another user on this browser
+  state.foodInner = nav.foodInner;
+  state.tab = nav.tab;
+  state.foodMonth = nav.foodMonth;
+  state.moneyCatTab = nav.moneyCatTab;
+  if (isOwner()) {
+    state.section = nav.section;
+    state.moneyMonth = nav.moneyMonth;
+    state.petrolMonth = nav.petrolMonth;
+    state.loanMonth = nav.loanMonth;
+  } else {
+    // Editor: Groceries & Dine Out only — owner tabs/months in the
+    // saved state are dropped, never shown.
+    state.section = NAV_OWNER_SECTIONS.includes(nav.section)
+      ? nav.foodInner : nav.section;
+  }
+  if (state.section === "groceries" || state.section === "dineout")
+    state.foodInner = state.section;
+}
+function persistNavState() {
+  if (!state.user || !state.role || pendingNavRestore) return;
+  const nav = { uid: state.user.uid, section: state.section,
+    foodInner: state.foodInner, tab: state.tab,
+    foodMonth: state.foodMonth, moneyMonth: state.moneyMonth,
+    petrolMonth: state.petrolMonth, loanMonth: state.loanMonth,
+    moneyCatTab: state.moneyCatTab };
+  const json = JSON.stringify(nav);
+  if (json === lastNavSaved) return;
+  lastNavSaved = json;
+  try { localStorage.setItem(NAV_STATE_KEY, json); } catch (e) {}
+}
 let inlineEditing = false; // an in-place editor is open; hold re-renders
 let renderPending = false;
 // Fast-typing guard: a snapshot re-render replaces the focused
@@ -2062,6 +2137,7 @@ async function handleLogin(event) {
 
 async function handleLogout() {
   lastRenderSig = null;
+  pendingNavRestore = loadNavState(); lastNavSaved = "";
   workspaceResolveAttempt++;
   clearWorkspaceWatchdog();
   stopSubscriptions();
@@ -4237,6 +4313,9 @@ function render(opts) {
       Date.now() - lastTypingAt < 900) {
     queueDeferredRender(); return;
   }
+  // v64: restore saved tab/month once role is known (editor-safe),
+  // before the editor guard below.
+  applyPendingNavRestore();
   // Editors never see Petrol/Money (Money rules enforce it
   // server-side too; Petrol records live in Money).
   if (!isOwner() && (state.section === "money" ||
@@ -4253,6 +4332,7 @@ function render(opts) {
     ? (scrollPositions[viewKey] || 0) : window.scrollY;
   if (state.section === "groceries" || state.section === "dineout")
     state.foodInner = state.section;
+  persistNavState(); // v64: refresh returns to this tab + month
   const topSection = (state.section === "groceries" ||
     state.section === "dineout") ? "food" : state.section;
   $$("[data-section]").forEach((b) => {
@@ -8110,10 +8190,15 @@ function slTransferLedgerHtml(ym) {
   const saudi = accountList().filter((a) => SAUDI_ACCOUNT_IDS.includes(a.id));
   const row = (r) => {
     const e = r.e;
-    const head = `<div class="account-row"><span class="account-name">${esc(new Date(e.date).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}))} ${r.out?"🇱🇰→ SAR":"SAR → 🇱🇰"}${e.note?" · "+esc(e.note):""}${e.pendingAccountLink?' <strong class="money-over">⚠️ select From account</strong>':""}</span>
+    const editable = !r.imported && e.id &&
+      !String(e.id).startsWith("plan-sl-") &&
+      !String(e.id).startsWith("import-sl-") && !isMonthFrozen(ym);
+    const open = editable && state.expandedTransferId === e.id;
+    // v64: recorded item only — NO edit bar/inputs shown until the
+    // record itself is tapped; tapping again (or outside) closes it.
+    const head = `<div class="account-row${editable ? " transfer-ledger-row" : ""}"${editable ? ` data-transfer-toggle="${esc(e.id)}" role="button" tabindex="0" aria-expanded="${open}" title="Tap to edit this transfer"` : ""}><span class="account-name">${esc(new Date(e.date).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}))} ${r.out?"🇱🇰→ SAR":"SAR → 🇱🇰"}${e.note?" · "+esc(e.note):""}${e.pendingAccountLink?' <strong class="money-over">⚠️ select From account</strong>':""}${editable ? ` <span class="transfer-ledger-chevron">${open ? "▾" : "▸"}</span>` : ""}</span>
     <span class="account-bal">${mny(r.sar," SAR")} × ${r.rate?r.rate.toFixed(2):"—"} = ${mny(r.lkr," LKR")}${r.charges?` · charges ${mny(r.charges," SAR")}`:""}</span></div>`;
-    if (r.imported || !e.id || String(e.id).startsWith("plan-sl-") ||
-        String(e.id).startsWith("import-sl-")) return head;
+    if (!open) return head;
     const fromSel = e.fromAccount || "";
     const toSel = e.toAccount || "sl-bank";
     const opts = (sel, list, blank) =>
@@ -10483,6 +10568,22 @@ async function setAdjustmentOverride(ym, carry) {
 }
 function bindMoney() {
 
+  // v64: tap a ledger record to open its inline edit bar (only
+  // one open at a time); tap again to close. No bar until tapped.
+  $$("[data-transfer-toggle]").forEach((el) => {
+    const toggle = () => {
+      const id = el.dataset.transferToggle;
+      state.expandedTransferId =
+        state.expandedTransferId === id ? null : id;
+      render();
+    };
+    el.onclick = toggle;
+    el.onkeydown = (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault(); toggle();
+      }
+    };
+  });
   // v56 Bank ledger edit: same entry Money manual transfer
   // created — editing here updates Money rows + accounts.
   $$("[data-transfer-field]").forEach((el) => {
@@ -10542,6 +10643,7 @@ function bindMoney() {
     if (!await confirmDialog("Delete this transfer/charge? Money rows and bank balances reverse. ↩ Undo restores.", "Delete")) return;
     const before = captureUndoPatch({ docs: { money: [e.id] } });
     state.money = state.money.filter((x) => x.id !== e.id);
+    if (state.expandedTransferId === e.id) state.expandedTransferId = null;
     pushUndoEntry("Delete transfer — Money + Bank reversed", before);
     render();
     try { await deleteDocById("money", e.id); } catch (err) { console.error(err); }
@@ -11431,7 +11533,7 @@ function bindDragScroll() {
 const OPEN_PANEL_SELECTOR = ".month-picker-wrap, .share-panel, " +
   ".money-more, #money-form, .direct-quick-panel, " +
   ".money-search-results, .details-form, #new-item-form, " +
-  ".bank-transfer-panel, " +
+  ".bank-transfer-panel, .transfer-edit, " +
   "#new-product-form, .forecast-list, dialog, .inline-editor";
 const PANEL_OPENER_SELECTOR = "#share-button, [data-money-more], " +
   "[data-toggle-add-entry], [data-quick-open], [data-new-item], " +
@@ -11441,6 +11543,7 @@ const PANEL_OPENER_SELECTOR = "#share-button, [data-money-more], " +
   "[data-open-templates], [data-end-balance-month], " +
   "[data-add-new], #add-new-btn, [data-new-transfer], " +
   "[data-bank-transfer-add], [data-bank-transfer-linked-add], " +
+  "[data-transfer-toggle], " +
   "#money-search, .money-searchbar";
 function closeOpenPanels() {
   const wasOpen = state.monthPicker || state.showShare ||
@@ -11449,6 +11552,7 @@ function closeOpenPanels() {
     state.expandedItemId || state.expandedProductId ||
     state.expandedTripId || state.expandedDineoutId ||
     state.expandedPetrolId || state.expandedMoneyId ||
+    state.expandedTransferId ||
     state.newItemDraft || state.showNewProduct ||
     state.bankTransferOpenYm ||
     state.showForecastList || (state.moneySearch || "").trim();
@@ -11461,6 +11565,7 @@ function closeOpenPanels() {
   state.expandedItemId = null; state.expandedProductId = null;
   state.expandedTripId = null; state.expandedDineoutId = null;
   state.expandedPetrolId = null; state.expandedMoneyId = null;
+  state.expandedTransferId = null;
   state.newItemDraft = null;
   state.bankTransferOpenYm = null;
   state.showNewProduct = false;
