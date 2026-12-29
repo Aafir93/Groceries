@@ -1740,3 +1740,9 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .end-full-row.selected{background:rgba(23,114,69,.13);border-radius:7px;font-weight:800}
 button.end-full-row:active{transform:none}
 @media(max-width:520px){.end-full-row{grid-template-columns:minmax(0,1.15fr) .85fr .85fr .9fr;font-size:.75rem;gap:3px}.loan-cf-row .loan-delete-btn,.loan-sched-row .loan-delete-btn{width:32px;height:32px}}
+
+/* v73: Bank + Money names are plain text — click to edit,
+   no pencil, no highlight/box/underline. */
+.plain-text-edit{background:none!important;border:0!important;box-shadow:none!important;padding:0!important;cursor:pointer;text-decoration:none!important}
+.plain-text-edit:hover{background:none!important;border:0!important;text-decoration:none!important}
+.account-bal.plain-text-edit{font-weight:700}

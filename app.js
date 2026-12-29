@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v72";
+const APP_VERSION = "v73";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -7417,7 +7417,9 @@ function moneySearchResultsHtml(ym, s) {
     const log = "";
     return `<div class="search-result-item">
       <div class="bva-row search-result-row">
-        <span class="bva-name">${esc(it.name)}
+        <span class="bva-name">${it.customKey && !it.virtual
+          ? `<span class="plain-text-edit" data-custom-name="${esc(ym)}|${esc(it.customKey)}" title="Tap to edit name">${esc(it.name)}</span>`
+          : esc(it.name)}
           <small class="money-area">${esc(it.groupName)}</small></span>
         <span class="bva-cell">${cell("budget", it.budget)}</span>
         <span class="bva-cell">${cell("actual", it.actual)}</span>
@@ -7515,16 +7517,14 @@ function budgetVsActualHtml(ym, s) {
       budget: Number(l.budget) || 0, actual: actualTotal }, ym);
     const open = state.moneyQuickOpen === it.key;
     return `<div class="bva-row bva-custom ${open ? "bva-open" : ""}">
-      <span class="bva-name"><span class="bva-clickable"
-        ${quickOpenAttrs(ym, it)}>${esc(l.sub)}</span>
+      <span class="bva-name"><span class="plain-text-edit"
+        data-custom-name="${esc(ym)}|${esc(key)}"
+        title="Tap to edit name">${esc(l.sub)}</span>
         <button type="button" class="quick-plus-btn"
           ${quickOpenAttrs(ym, it)}
           aria-label="Add expense to ${esc(l.sub)}"
           title="＋ Add expense to ${esc(l.sub)}">＋</button>
         <small class="money-area">new item</small>
-        <button type="button" class="icon-btn"
-          data-custom-name="${esc(ym)}|${esc(key)}"
-          title="Rename" aria-label="Rename ${esc(l.sub)}">✏️</button>
         <button type="button" class="icon-btn"
           data-del-custom="${esc(ym)}|${esc(key)}"
           aria-label="Remove ${esc(l.sub)}">🗑️</button></span>
@@ -8486,8 +8486,8 @@ function accountsHtml() {
     // and Variance are —, never 0.00 / −tally.
     const accts0 = accountList();
     const row0 = (a) => `<div class="account-row">
-      <span class="account-name" data-account-name="${esc(a.id)}"
-        title="Tap to edit bank / account name">${a.emoji || "🏦"} ${esc(a.name)} ✏️
+      <span class="account-name plain-text-edit" data-account-name="${esc(a.id)}"
+        title="Tap to edit bank / account name">${a.emoji || "🏦"} ${esc(a.name)}
         <small class="money-area">${esc(a.currency)}</small></span>
       <span class="account-bal" data-account-bal="${esc(a.id)}"
         title="Tap to set balance">Set balance</span>
@@ -8523,8 +8523,8 @@ function accountsHtml() {
     const sarEq = a.currency === "LKR"
       ? ` <small class="money-area">≈ ${mny(bal / base, " SAR")} <small class="money-area">manual rate ${base}</small></small>` : "";
     return `<div class="account-row">
-      <span class="account-name" data-account-name="${esc(a.id)}"
-        title="Tap to edit bank / account name">${a.emoji || "🏦"} ${esc(a.name)} ✏️
+      <span class="account-name plain-text-edit" data-account-name="${esc(a.id)}"
+        title="Tap to edit bank / account name">${a.emoji || "🏦"} ${esc(a.name)}
         <small class="money-area">${esc(a.currency)}</small></span>
       <span class="account-bal ${bal < 0 ? "money-over" : ""}"
         data-account-bal="${esc(a.id)}" title="Tap to set balance">${
@@ -8559,7 +8559,7 @@ function accountsHtml() {
             : "money came in — income not recorded?"}</small></span>
       <span class="account-bal ${tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
 mnySigned(tally, " SAR")}</span></div>
-    <p class="hint" style="margin:6px 0 0">Tap a bank name ✏️ to rename it,
+    <p class="hint" style="margin:6px 0 0">Tap a bank name to rename it,
       🗑️ deletes the account (confirm first, transfer history kept,
       ↩ Undo restores). Tap a balance to set it.
       Transfers update both accounts automatically — an SL
@@ -9470,7 +9470,9 @@ function expenseWindowHtml(ym) {
   const rowHtml = (it) => {
     const bal = it.budget - it.actual;
     return `<div class="expense-row">
-      <span class="expense-name">${esc(it.name)}${
+      <span class="expense-name">${it.customKey && !it.internal && !it.kind && !frozen
+        ? `<span class="plain-text-edit" data-custom-name="${esc(ym)}|${esc(it.customKey)}" title="Tap to edit name">${esc(it.name)}</span>`
+        : esc(it.name)}${
         it.note ? ` <small class="money-area">${esc(it.note)}</small>` : ""}</span>
       <span class="expense-cell">${cell(it, "budget")}</span>
       <span class="expense-cell">${cell(it, "actual")}</span>
@@ -9691,6 +9693,21 @@ function renderExpenseWindow() {
 }
 function bindExpenseWindowControls(root) {
   bindLoanEditControls(root);
+  $$("[data-custom-name]", root).forEach((el) => {
+    el.classList.add("plain-text-edit");
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const [ym, key] = el.dataset.customName.split("|");
+      const line = findCustomLine(ym, key);
+      if (!line) return;
+      openInlineEditor(el, line.sub, "text", async (raw) => {
+        if (!raw.trim()) { toast("Name can't be empty"); return; }
+        await updateCustomLine(ym, key, "sub", raw.trim());
+        toast("Saved ✓ auto-saved");
+        expenseWindowSig = null; render();
+      });
+    };
+  });
   bindLoanInstantAdd(root, () => state.expenseWindowMonth);
   $$("[data-expense-month]", root).forEach((b) => b.onclick = () => {
     state.expenseWindowMonth = b.dataset.expenseMonth;
@@ -11948,7 +11965,7 @@ function bindMoney() {
     $("#money-amount")?.focus();
   });
   $$("[data-account-name]").forEach((el) => {
-    el.classList.add("inline-editable");
+    el.classList.add("plain-text-edit");
     el.onclick = () => {
       const acct = accountById(el.dataset.accountName);
       if (!acct) return;
@@ -11962,7 +11979,7 @@ function bindMoney() {
     deleteAccount(b.dataset.delAccount);
   });
   $$("[data-account-bal]").forEach((el) => {
-    el.classList.add("inline-editable");
+    el.classList.add("plain-text-edit");
     el.onclick = () => {
       const acct = accountById(el.dataset.accountBal);
       openInlineEditor(el, accountBalance(acct), "signed", async (raw) => {
@@ -12367,7 +12384,7 @@ function bindMoney() {
     };
   });
   $$("[data-custom-name]").forEach((el) => {
-    el.classList.add("inline-editable");
+    el.classList.add("plain-text-edit");
     el.onclick = (e) => {
       e.stopPropagation();
       const [ym, key] = el.dataset.customName.split("|");

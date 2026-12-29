@@ -1053,3 +1053,9 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - End Balance full list: every month (Month · Budget · Actual ·
   End Balance), scrollable, tap to select — in the End Balance
   window and as a draggable card in the Loan tab.
+
+## v73
+- Bank + Money text names: plain text, click/tap the name itself
+  to edit inline (auto-save). No pencil icon and no highlight
+  box/underline on bank account names/balances or Money custom
+  item names (table, search results, End Balance window).
