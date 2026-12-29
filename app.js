@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v87";
+const APP_VERSION = "v88";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -1109,18 +1109,26 @@ function ensureMoneySubscription() {
       state.moneyTemplates = normalizeTemplates(tpl.templates);
     const acct = docs.find((d) => d.id === "__accounts__");
     if (acct && hasAccountAnchors(acct.accounts)) {
-      state.accounts = acct.accounts;
+      // Fill any missing/invalid anchor from this phone's backup
+      // (partial wipe) without overwriting a real server anchor,
+      // a rename, or a deleted-account tombstone.
+      const merged = mergeAccountsWithBackup(acct.accounts,
+        readAccountsBackup()?.accounts);
+      state.accounts = merged.accounts;
       if (Number(acct.slBaseRate) > 0) state.slBaseRate = Number(acct.slBaseRate);
       backupAccounts();
+      if (merged.filled) void maybeHealAccounts();
     } else if (hasAccountAnchors(state.accounts)) {
       // Server doc arrived empty/null (an old app version on
       // another phone can still stamp accounts:null): keep the
       // real anchors in memory and self-heal the doc merge-only.
       void maybeHealAccounts();
-    } else if ((acct || !snap.metadata?.fromCache) &&
-               Object.keys(state.monthPlans).length) {
+    } else if (acct || !snap.metadata?.fromCache) {
       // Reload after a wipe: restore anchors from this phone's
       // backup (same device that imported/set them) and heal.
+      // No month-plan gate: an owner workspace whose plans have
+      // not arrived (or were never imported) still gets its
+      // balances back instead of a false "Set balance".
       const bak = readAccountsBackup();
       if (bak) {
         state.accounts = bak.accounts;
@@ -1639,19 +1647,24 @@ async function ensureOwnWorkspace(user, options = {}) {
 }
 function chooseProbedWorkspace(found, ctx) {
   const pick = (fid) => (fid && found.has(fid)) ? fid : null;
-  // 1. Explicit switch this session wins.
-  let chosen = pick(ctx.explicit);
+  const ownedShared = [DEFAULT_FAMILY_ID, ...ctx.storedOrder]
+    .filter((fid, i, a) => a.indexOf(fid) === i)
+    .find((fid) => fid !== ctx.user.uid &&
+      found.get(fid)?.role === "owner");
+  // 1. Explicit switch this session wins — except an explicit
+  //    personal uid workspace (sign-up / "My workspace" tap on an
+  //    empty new workspace) must not strand the owner away from
+  //    the workspace they own (our-family, with Money/Bank).
+  //    A brand-new user owns no shared workspace, so their own
+  //    new empty budget still opens exactly as before.
+  let chosen = ctx.explicit && ctx.explicit !== ctx.user.uid
+    ? pick(ctx.explicit) : null;
   // 2. A workspace this user OWNS that is not just their personal
   //    uid workspace (Aafir's our-family) beats any Editor
   //    pointer — the owner is primary, Money must load. Prefer
   //    the legacy default, then stored order.
-  if (!chosen) {
-    const ownedShared = [DEFAULT_FAMILY_ID, ...ctx.storedOrder]
-      .filter((fid, i, a) => a.indexOf(fid) === i)
-      .find((fid) => fid !== ctx.user.uid &&
-        found.get(fid)?.role === "owner");
-    chosen = pick(ownedShared);
-  }
+  if (!chosen) chosen = pick(ownedShared);
+  if (!chosen) chosen = pick(ctx.explicit);
   // 3. Stored pointer (editor-only users stay in the shared
   //    workspace; their personal uid workspace does not steal
   //    them), then any Editor membership, then personal own.
@@ -1680,12 +1693,19 @@ function fallbackWorkspaceChoice(ctx) {
   const roleFor = (fid) => byId.get(fid)?.role ||
     (fid === DEFAULT_FAMILY_ID || fid === ctx.user.uid
       ? "owner" : "editor");
-  if (ctx.explicit) push(ctx.explicit, roleFor(ctx.explicit));
+  // Explicit shared/editor choice wins; explicit personal uid
+  // does not beat owner evidence below (empty new workspace).
+  if (ctx.explicit && ctx.explicit !== ctx.user.uid)
+    push(ctx.explicit, roleFor(ctx.explicit));
   // Owner claim path: stored pointer / membership says this user
-  // owns our-family, but its probe never answered.
+  // owns our-family, but its probe never answered. A bank-anchor
+  // backup for our-family on this phone is owner evidence too
+  // (only the owner's Money subscription ever writes it).
   if (ctx.candidate === DEFAULT_FAMILY_ID ||
-      byId.get(DEFAULT_FAMILY_ID)?.role === "owner")
+      byId.get(DEFAULT_FAMILY_ID)?.role === "owner" ||
+      ctx.hasDefaultAccountsBackup)
     push(DEFAULT_FAMILY_ID, "owner");
+  if (ctx.explicit) push(ctx.explicit, roleFor(ctx.explicit));
   if (ctx.candidate) push(ctx.candidate, roleFor(ctx.candidate));
   for (const m of memberships)
     if (m.role === "owner" && m.familyId !== ctx.user.uid)
@@ -1811,12 +1831,16 @@ async function resolveFamily(user, options = {}) {
     { explicit, candidate, storedOrder, user });
   const fallback = fallbackWorkspaceChoice(
     { explicit, candidate, memberships: state.memberships,
-      user, unknown });
+      user, unknown,
+      hasDefaultAccountsBackup:
+        hasAccountsBackupFor(DEFAULT_FAMILY_ID) });
   // Owner-first even when the owner doc itself timed out: a
-  // found Editor workspace must not strand the owner without
-  // Money if stored evidence says they own a workspace whose
-  // probe never answered. Explicit session choice still wins.
-  const preferOwnerFallback = !explicit && fallback &&
+  // found Editor/personal workspace must not strand the owner
+  // without Money if stored evidence says they own a workspace
+  // whose probe never answered. An explicit shared choice wins;
+  // an explicit empty personal workspace does not.
+  const preferOwnerFallback =
+    (!explicit || explicit === user.uid) && fallback &&
     fallback.role === "owner" && chosen !== fallback.familyId;
   if (chosen && !preferOwnerFallback) {
     const cand = candidate && found.get(candidate);
@@ -8112,43 +8136,105 @@ const DEFAULT_ACCOUNTS = [
 // Al Rajhi+Barq+Others+STC) + On Hand (BQ6) + SL Bank SAR value
 // (BQ7 = -BQ140, LKR/base rate). Splitwise (BQ4) is a loan
 // balance, NOT in-hand cash — it feeds Loan row 31 instead.
-// Real anchors present? An accounts doc that exists but carries
-// accounts:null/[] (wiped by an old app version) is NOT ready:
-// totals/variance must show —, never a false 0 / −tally.
+// Real anchor? Only a genuine finite number counts. Blank "",
+// null, booleans, NaN and junk strings are MISSING — never a
+// false 0.00 balance. A stored numeric string ("0", "8726.60")
+// is real, including a true zero anchor.
+function validAnchorValue(v) {
+  if (typeof v === "number") return Number.isFinite(v);
+  if (typeof v === "string" && v.trim() !== "")
+    return Number.isFinite(Number(v.replace(/,/g, "")));
+  return false;
+}
+const anchorNumber = (v) =>
+  validAnchorValue(v) ? Number(String(v).replace(/,/g, "")) : 0;
+// Any real anchor present? An accounts doc that exists but
+// carries accounts:null/[] (wiped by an old app version) is NOT
+// ready: totals/variance must show —, never a false 0 / −tally.
+// A deleted tombstone's kept anchor does not count.
 function hasAccountAnchors(list) {
   return Array.isArray(list) && list.some((a) => a &&
-    a.anchorBalance != null &&
-    Number.isFinite(Number(a.anchorBalance)));
+    !a.deleted && validAnchorValue(a.anchorBalance));
 }
 function accountsReady() {
-  // A deleted account's kept anchor must not make totals "ready"
-  // when no live account has a balance yet.
-  return state.accountsLoaded &&
-    hasAccountAnchors(accountList());
+  // Totals are ready only when EVERY live account has a real
+  // anchor; one missing balance would silently count as 0 in
+  // Total in hand / Tally. Partial anchors still display their
+  // real balances (see accountsHtml) with totals as —.
+  if (!state.accountsLoaded) return false;
+  const live = accountList();
+  return live.length > 0 && live.every((a) => a.hasAnchor);
+}
+// Fill missing/invalid anchors from a backup list. Server names,
+// currencies and deleted tombstones always win; only the anchor
+// (and its date) is restored where the server value is missing.
+function mergeAccountsWithBackup(serverList, backupList) {
+  const server = Array.isArray(serverList) ? serverList : [];
+  if (!hasAccountAnchors(backupList))
+    return { accounts: server, filled: false };
+  const bakById = new Map(backupList
+    .filter((a) => a && a.id && !a.deleted &&
+      validAnchorValue(a.anchorBalance))
+    .map((a) => [a.id, a]));
+  let filled = false;
+  const accounts = server.map((a) => {
+    if (!a || a.deleted || validAnchorValue(a.anchorBalance))
+      return a;
+    const bak = bakById.get(a.id);
+    if (!bak) return a;
+    filled = true;
+    return { ...a, anchorBalance: anchorNumber(bak.anchorBalance),
+      anchorDate: Number(bak.anchorDate) || a.anchorDate || 0 };
+  });
+  // Backup accounts absent from the server list entirely
+  // (partial wipe dropped the entry) come back too.
+  for (const bak of bakById.values()) {
+    if (!accounts.some((a) => a && a.id === bak.id)) {
+      accounts.push({ ...bak,
+        anchorBalance: anchorNumber(bak.anchorBalance) });
+      filled = true;
+    }
+  }
+  return { accounts, filled };
 }
 // This-phone backup of the anchors (owner device only, keyed by
 // workspace) so a server-side wipe can self-heal on next load
 // instead of showing "Set balance" until a manual re-import.
-function accountsBackupKey() {
-  return "fgAccountsBackup:" + (state.familyId || "");
+function accountsBackupKey(fid = state.familyId) {
+  return "fgAccountsBackup:" + (fid || "");
+}
+function readAccountsBackupFor(fid) {
+  if (DEMO_MODE || !fid) return null;
+  try {
+    const bak = JSON.parse(
+      localStorage.getItem(accountsBackupKey(fid)) || "null");
+    return bak && hasAccountAnchors(bak.accounts) ? bak : null;
+  } catch (e) { return null; }
+}
+function hasAccountsBackupFor(fid) {
+  return !!readAccountsBackupFor(fid);
+}
+function readAccountsBackup() {
+  return readAccountsBackupFor(state.familyId);
 }
 function backupAccounts() {
   if (DEMO_MODE || !state.familyId ||
       !hasAccountAnchors(state.accounts)) return;
   try {
+    // Never downgrade a fuller backup: a partial in-memory list
+    // (one balance just set, snapshot still incomplete) merges
+    // over the old backup instead of replacing it, so the other
+    // anchors survive for restore. Current valid anchors and
+    // deleted tombstones win.
+    const prev = readAccountsBackup();
+    const merged = mergeAccountsWithBackup(state.accounts,
+      prev?.accounts).accounts;
     localStorage.setItem(accountsBackupKey(), JSON.stringify({
-      accounts: state.accounts, slBaseRate: state.slBaseRate,
-      splitwiseRolloverMonth: state.splitwiseRolloverMonth,
+      accounts: merged, slBaseRate: state.slBaseRate,
+      splitwiseRolloverMonth: state.splitwiseRolloverMonth ||
+        prev?.splitwiseRolloverMonth || null,
       savedAt: Date.now() }));
   } catch (e) { /* storage full/blocked: backup is best-effort */ }
-}
-function readAccountsBackup() {
-  if (DEMO_MODE || !state.familyId) return null;
-  try {
-    const bak = JSON.parse(
-      localStorage.getItem(accountsBackupKey()) || "null");
-    return bak && hasAccountAnchors(bak.accounts) ? bak : null;
-  } catch (e) { return null; }
 }
 let accountsHealKey = null;
 async function maybeHealAccounts() {
@@ -8157,7 +8243,7 @@ async function maybeHealAccounts() {
   const key = state.familyId + ":" +
     JSON.stringify(state.accounts).length + ":" +
     state.accounts.reduce((t, a) =>
-      t + (Number(a.anchorBalance) || 0), 0);
+      t + anchorNumber(a?.anchorBalance), 0);
   if (accountsHealKey === key) return; // once per session/anchors
   accountsHealKey = key;
   try {
@@ -8360,14 +8446,18 @@ function tallyVariance() {
 // list, selector, Total in hand and Variance.
 function mergedAccounts() {
   const saved = Array.isArray(state.accounts) ? state.accounts : [];
+  const normalize = (a) => ({ ...a,
+    anchorBalance: anchorNumber(a.anchorBalance),
+    anchorDate: Number(a.anchorDate) || 0,
+    // Strict: ""/null/NaN is missing, a real 0 is an anchor.
+    hasAnchor: validAnchorValue(a.anchorBalance) });
   return DEFAULT_ACCOUNTS.map((d) => {
-    const s = saved.find((a) => a.id === d.id) || {};
-    return { ...d, ...s,
-      anchorBalance: Number(s.anchorBalance) || 0,
-      anchorDate: Number(s.anchorDate) || 0,
-      hasAnchor: s.anchorBalance != null };
-  }).concat(saved.filter((a) =>
-    !DEFAULT_ACCOUNTS.some((d) => d.id === a.id)));
+    const s = saved.find((a) => a && a.id === d.id) || {};
+    return normalize({ ...d, ...s });
+  }).concat(saved
+    .filter((a) => a && a.id &&
+      !DEFAULT_ACCOUNTS.some((d) => d.id === a.id))
+    .map(normalize));
 }
 function accountList() {
   return mergedAccounts().filter((a) => !a.deleted);
@@ -8477,7 +8567,7 @@ function accountBalance(acct) {
   // set it stores value minus existing movements (see
   // setAccountBalance), so the typed balance shows exactly and
   // later transfer edits/deletes still reverse exactly.
-  const bal = (Number(acct.anchorBalance) || 0) +
+  const bal = anchorNumber(acct.anchorBalance) +
     transferMovementTotal(acct.id);
   return Math.round(bal * 100) / 100;
 }
@@ -8664,7 +8754,7 @@ function slTransferLedger(ym) {
   const sl = accountById("sl-bank");
   return { rows: month, allRows: norm, month: m, all,
     monthAvg: avg(m), avgRate: avg(all),
-    finalSlLkr: sl ? accountBalance(sl) : null };
+    finalSlLkr: sl && sl.hasAnchor ? accountBalance(sl) : null };
 }
 // v65: EVERY transfer entry is visible in the Bank ledger —
 // manual (Money-typed + Bank Transfer Manual expense), linked
@@ -8799,23 +8889,31 @@ function accountsHtml() {
   </div>`;
   }
   if (!accountsReady()) {
-    // Doc confirmed but balances missing/empty (wiped, or never
-    // imported): rows stay tappable to set a balance, but totals
-    // and Variance are —, never 0.00 / −tally.
+    // Doc confirmed but some/all balances missing (wiped, or
+    // never imported): clear exactly which are missing. Real
+    // anchored balances still show; only missing rows say
+    // "Set balance". Totals/Tally are —, never false 0.00.
     const accts0 = accountList();
-    const row0 = (a) => `<div class="account-row">
+    const missing = accts0.filter((a) => !a.hasAnchor);
+    const row0 = (a) => {
+      const bal = a.hasAnchor ? accountBalance(a) : null;
+      return `<div class="account-row">
       <span class="account-name plain-text-edit" data-account-name="${esc(a.id)}"
         title="Tap to edit bank / account name">${a.emoji || "🏦"} ${esc(a.name)}
         <small class="money-area">${esc(a.currency)}</small></span>
-      <span class="account-bal" data-account-bal="${esc(a.id)}"
-        title="Tap to set balance">Set balance</span>
+      <span class="account-bal ${bal != null && bal < 0 ? "money-over" : ""}"
+        data-account-bal="${esc(a.id)}"
+        title="Tap to set balance">${bal == null
+          ? "Set balance" : mny(bal)}</span>
       <button type="button" class="icon-btn account-del-btn"
         data-del-account="${esc(a.id)}"
         aria-label="Delete account ${esc(a.name)}"
         title="Delete account">🗑️</button></div>`;
+    };
     return `<div class="card accounts-card">
     <div class="budget-head"><span>Accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
-    <p class="hint" style="margin:4px 0 8px">⚠️ Balances missing</p>
+    <p class="hint" style="margin:4px 0 8px">⚠️ Balances missing: ${
+      esc(missing.map((a) => a.name).join(", ") || "—")}</p>
     ${accts0.map(row0).join("")}
     <div class="account-row account-total inhand-total">
       <span class="account-name">💵 In hand</span>
@@ -8843,7 +8941,7 @@ function accountsHtml() {
         <small class="money-area">${esc(a.currency)}</small></span>
       <span class="account-bal ${bal < 0 ? "money-over" : ""}"
         data-account-bal="${esc(a.id)}" title="Tap to set balance">${
-        a.hasAnchor || bal ? mny(bal) : "Set balance"}</span>${sarEq}
+        a.hasAnchor ? mny(bal) : "Set balance"}</span>${a.hasAnchor ? sarEq : ""}
       <button type="button" class="icon-btn account-del-btn"
         data-del-account="${esc(a.id)}"
         aria-label="Delete account ${esc(a.name)}"
@@ -9098,12 +9196,12 @@ function extractAccountsFromImport(data) {
   const raw = data?.parameters?.accounts || data?.accounts || null;
   if (!Array.isArray(raw) || !hasAccountAnchors(raw))
     throw new Error("No bank balances in that file");
-  const accounts = raw.filter((a) => a && a.id &&
-    Number.isFinite(Number(a.anchorBalance))).map((a) => ({
+  const accounts = raw.filter((a) => a && a.id && !a.deleted &&
+    validAnchorValue(a.anchorBalance)).map((a) => ({
       id: String(a.id), name: String(a.name || a.id),
       currency: String(a.currency || "SAR"),
       emoji: String(a.emoji || "🏦"),
-      anchorBalance: Math.round(Number(a.anchorBalance) * 100) / 100,
+      anchorBalance: Math.round(anchorNumber(a.anchorBalance) * 100) / 100,
       anchorDate: Number(a.anchorDate) || Date.now() }));
   if (!accounts.length) throw new Error("No bank balances in that file");
   const slRate = Number(data?.parameters?.slRate) || 0;
@@ -12431,7 +12529,9 @@ function bindMoney() {
     el.classList.add("plain-text-edit");
     el.onclick = () => {
       const acct = accountById(el.dataset.accountBal);
-      openInlineEditor(el, accountBalance(acct), "signed", async (raw) => {
+      openInlineEditor(el,
+        acct.hasAnchor ? accountBalance(acct) : "",
+        "signed", async (raw) => {
         const value = raw === "" ? 0 : parseAmountInput(raw);
         if (!Number.isFinite(value)) {
           toast("Please enter a valid balance"); return;

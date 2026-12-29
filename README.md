@@ -1142,6 +1142,11 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Settings (⚙️): Theme Dark / White / System, saved on the device.
 - Change password: previous password + new password twice, with Firebase re-authentication.
 
+## v88
+- Bank balances: blank/invalid anchors are missing (never false 0.00); a real 0 still shows. Totals/Tally stay — until every live account has a balance, and missing accounts are named while real balances still show.
+- Backup restore: anchors restore from this phone's backup even before month plans arrive, partial missing anchors are filled from backup, and a partial list never downgrades the backup.
+- Owner workspace (our-family) opens by default over an empty personal/new workspace; a brand-new sign-up still gets their own empty budget.
+
 ## v87
 - Settings: Theme Dark / White / System inside Settings; Change password collapsed until tapped. Added working Text size (Normal/Large), Amounts (2 decimals/Whole), Start tab (Last used/Groceries/Money), and Notifications enable/test.
 - Top tabs: one horizontal row, drag with mouse or swipe left/right on touch; a drag/swipe does not select a tab on release.
