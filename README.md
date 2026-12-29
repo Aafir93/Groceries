@@ -947,6 +947,21 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Bank Transfer is now TWO line items in Money → Expenses: **Bank Transfer (Manual)** — manual expense entries typed in Money only (＋ form: amount/date/note, own tap-to-edit budget, records edit/delete; bank accounts and Bank ledger do not move) — and **Bank Transfer (Linked)** — derived from the Bank transfer section (sheet row 141 net + linked charges; tap opens Bank, ＋ opens the Bank Record Transfer form). Separate Budget/Actual for each; Manual + Linked = row 141 exactly, so Total Expenses / End Balance / Variance tally never double-count. Existing entries typed manually in Money (pending/manual-row and Internal Bank Charge entries) classify as Manual; account-linked Bank transfers classify as Linked. Both lines also appear in the Total Expenses window, Bank Transfer Budget card, Money search and Add Entry search.
 - Internal Bank Charge preset amount chips (0.57 / 1.15) removed everywhere — charge amount is entered manually.
 
+## v67
+- Bank transfer fix: SAB -> SL now deducts SAB and adds SL Bank
+  immediately, whatever the transfer date. Root cause: balances
+  only counted transfers dated after the account anchor date, and
+  the Excel import anchor is dated 31 Dec 2026 — so a transfer
+  recorded in December never moved either balance. Every app
+  transfer now moves both accounts (From deducted amount +
+  charges, To credited received); imported Excel transfers stay
+  ledger-only (already inside the anchor, no double count).
+  Tapping a balance to set it stores the typed value minus
+  existing transfer movements, so it displays exactly and later
+  edits/deletes still reverse exactly. Recording a transfer now
+  toasts both new balances; editing a pending manual transfer in
+  entry details also clears the pending link.
+
 ## v66
 - Loan tab: visible 🗑️ delete button on every loan item — each
   record, each person schedule month, and each person card

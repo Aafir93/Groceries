@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v66";
+const APP_VERSION = "v67";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -7765,10 +7765,11 @@ function endBalanceChartHtml() {
 // Account names are from the sheet's Actual Expense account area
 // (SAB / SNB / Al Rajhi / Barq / STC Bank / On hand KSA / SL Bank).
 // Balances are NEVER in code: they come from the private import
-// (anchor) or the owner typing them. Balance = anchor balance +
-// transfer movements dated after the anchor date, so imported
-// history is not double-counted. Editing a balance re-anchors it
-// to today. Stored in money/__accounts__ (owner-only by rules).
+// (anchor) or the owner typing them. Balance = anchor (opening)
+// balance + EVERY app transfer movement (v67, any date); imported
+// Excel transfers are ledgerOnly so history is not double-counted.
+// Editing a balance stores typed value minus existing movements.
+// Stored in money/__accounts__ (owner-only by rules).
 const DEFAULT_ACCOUNTS = [
   { id: "sab", name: "SAB", currency: "SAR", emoji: "🏦" },
   { id: "snb", name: "SNB", currency: "SAR", emoji: "🏦" },
@@ -8029,24 +8030,34 @@ function accountList() {
     !DEFAULT_ACCOUNTS.some((d) => d.id === a.id)));
 }
 const accountById = (id) => accountList().find((a) => a.id === id);
-function accountBalance(acct) {
-  let bal = Number(acct.anchorBalance) || 0;
+// Net movement of every app-recorded transfer on one account:
+// From deducted amount + charges, To credited received amount.
+function transferMovementTotal(acctId) {
+  let move = 0;
   for (const e of state.money) {
-    if (e.type !== "transfer" || e.ledgerOnly || e.pendingAccountLink || !(Number(e.date) > (acct.anchorDate || 0)))
-      continue;
-    // Every transfer adjusts BOTH accounts automatically (v41):
-    // From is deducted amount + charges (its own currency),
-    // To is credited the received amount. This includes SL
-    // transfers — the chosen Saudi account is deducted SAR sent
-    // + charges and SL Bank is credited the LKR received.
-    // Imported ledger-only transfers are excluded above and
-    // movements on/before the anchor date are already inside
-    // the anchor balance, so history is never double-counted.
-    if (e.fromAccount === acct.id)
-      bal -= (Number(e.amount) || 0) + (Number(e.charges) || 0);
-    if (e.toAccount === acct.id)
-      bal += Number(e.receivedAmount ?? e.amount) || 0;
+    if (e.type !== "transfer" || e.ledgerOnly ||
+        e.pendingAccountLink) continue;
+    if (e.fromAccount === acctId)
+      move -= (Number(e.amount) || 0) + (Number(e.charges) || 0);
+    if (e.toAccount === acctId)
+      move += Number(e.receivedAmount ?? e.amount) || 0;
   }
+  return Math.round(move * 100) / 100;
+}
+function accountBalance(acct) {
+  // v67: EVERY app transfer adjusts BOTH accounts immediately,
+  // whatever its date — SAB -> SL deducts SAB and adds SL Bank.
+  // The old gate (only transfers dated after anchorDate) broke
+  // this: the Excel import anchor is dated 31 Dec 2026, so a
+  // transfer recorded on 29 Dec never moved either balance.
+  // Imported Excel transfers are ledgerOnly (already inside the
+  // anchor) and stay excluded, so history never double-counts.
+  // anchorBalance is the opening balance; tapping a balance to
+  // set it stores value minus existing movements (see
+  // setAccountBalance), so the typed balance shows exactly and
+  // later transfer edits/deletes still reverse exactly.
+  const bal = (Number(acct.anchorBalance) || 0) +
+    transferMovementTotal(acct.id);
   return Math.round(bal * 100) / 100;
 }
 async function saveAccounts() {
@@ -8101,7 +8112,10 @@ async function setAccountBalance(id, value) {
     name: prev.name || meta.name || id,
     currency: prev.currency || meta.currency || "SAR",
     emoji: prev.emoji || meta.emoji || "🏦",
-    anchorBalance: Math.round((Number(value) || 0) * 100) / 100,
+    // Store opening anchor so displayed balance = typed value
+    // exactly, with existing transfers still counted on top.
+    anchorBalance: Math.round(((Number(value) || 0) -
+      transferMovementTotal(id)) * 100) / 100,
     anchorDate: Date.now() };
   state.accounts = [...saved.filter((a) => a.id !== id), edited];
   state.accountsLoaded = true;
@@ -12213,7 +12227,11 @@ function bindMoney() {
       // Jump to the entry's month so it is visible straight away.
       const ym = monthKeyOf(date);
       state.moneyMonth = ym === currentMonthKey() ? null : ym;
-      toast("Entry added 💰");
+      if (state.moneyForm.type === "transfer" && saved) {
+        const fa = accountById(saved.fromAccount);
+        const ta = accountById(saved.toAccount);
+        toast(`🔁 ${fa?.name || "From"} −${money((Number(saved.amount)||0)+(Number(saved.charges)||0))} ${fa?.currency || ""} → balance ${fa ? money(accountBalance(fa)) : "—"} · ${ta?.name || "To"} +${money(saved.receivedAmount ?? saved.amount)} ${ta?.currency || ""} → balance ${ta ? money(accountBalance(ta)) : "—"}`);
+      } else toast("Entry added 💰");
       render();
     } catch (err) {
       console.error(err);
@@ -12246,7 +12264,8 @@ function bindMoney() {
             parseAmountInput(get("charges")));
           if (!derived) return null; // invalid — keep editing
           Object.assign(patch, derived,
-            { fromAccount: fromId, toAccount: toId });
+            { fromAccount: fromId, toAccount: toId,
+              pendingAccountLink: false });
         }
         return patch;
       }, async (patch) => {
