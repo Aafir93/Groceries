@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v68";
+const APP_VERSION = "v69";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -6207,7 +6207,7 @@ function petrolView() {
       <div class="form-row">
         <label class="field">Date
           <input name="date" type="date" value="${esc(dateInputValue(e.date))}"></label>
-        <label class="field">Amount (SAR)
+        <label class="field">${future ? "Budget amount (SAR)" : "Actual amount (SAR)"}
           <input name="amount" type="text" data-amount-input
             inputmode="decimal" value="${esc(e.amountSar ?? e.amount ?? "")}"></label>
       </div>
@@ -9433,23 +9433,11 @@ function expenseWindowHtml(ym) {
     </div>`;
   return `
     <div class="expense-top">
-    <div class="expense-summary">
+    <div class="expense-summary expense-summary-end-only">
       <div><span>${future ? "🔮 Projected End Balance" : "⚖️ End Balance"}</span>
         <strong class="${end < 0 ? "neg" : ""}">${mny(end)}</strong>
         <small>Budget end ${mny(s.endBalance.budget)} · Actual end ${
           mny(s.endBalance.actual)}</small></div>
-      <div><span>🧾 Total Expenses${future ? " (forecasted)" : ""}</span>
-        <strong>${mny(future ? s.totalExpenses.budget
-                              : s.totalExpenses.actual)}</strong>
-        <small>Budget ${mny(s.totalExpenses.budget)} · Actual ${
-          mny(s.totalExpenses.actual)} · Bal ${
-          mny(s.totalExpenses.budget - s.totalExpenses.actual)}</small></div>
-      <div><span>Starting + Total Income</span>
-        <strong>${mny((future ? s.starting.budget : s.starting.actual) +
-          (future ? s.totalIncome.budget : s.totalIncome.actual))}</strong>
-        <small>Starting ${mny(future ? s.starting.budget : s.starting.actual)}
-          · Income ${mny(future ? s.totalIncome.budget
-                                 : s.totalIncome.actual)}</small></div>
     </div>
     ${fcStrip}
     </div>
@@ -9557,6 +9545,7 @@ function renderExpenseWindow() {
       ? [active.selectionStart, active.selectionEnd] : null;
     body.innerHTML = html;
     bindExpenseWindowControls(body);
+    markDragScrollable(); // v69: End window month chips drag-scroll
     body.scrollTop = scrollTop;
     if (activeKey) {
       const el = body.querySelector(
@@ -10432,13 +10421,15 @@ function loanInstantAddHtml(ym) {
             placeholder="Person name" required></label>
         <datalist id="loan-persons-window">${loanPersons().map((p) =>
           `<option value="${esc(p)}"></option>`).join("")}</datalist>
-        <label class="field">Amount (SAR)
+        <label class="field">${future ? "Budget amount (SAR)" : "Actual amount (SAR)"}
           <input name="amount" type="text" data-amount-input
             inputmode="decimal" placeholder="+500 / −500" required></label>
         <button class="btn btn-primary" type="submit">＋ Add</button>
       </div>
       <p class="hint" style="margin:4px 0 0">Person + amount only — + borrow, − repay.
-        Applies to ${esc(planLabel(ym))} ${future ? "forecast Budget" : "Actual"} and shows in the Loan tab. ↩ Undo / Ctrl+Z recalls.</p>
+        ${future ? `Recorded as Loan <strong>Budget</strong> for ${esc(planLabel(ym))} — shown in the Budget column above, editable there, and included in forecast End Balance.`
+                 : `Recorded as Loan Actual for ${esc(planLabel(ym))}.`}
+        Shows in the Loan tab. ↩ Undo / Ctrl+Z recalls.</p>
     </form>`;
 }
 // Shared ＋ Add loan form (Loan tab).
@@ -12376,7 +12367,8 @@ function bindMoney() {
 const DRAG_SCROLL_SELECTOR = ".cat-tabs, .section-switcher, " +
   ".forecast-chips, .money-month-nav, .month-year-pills, .tab-bar, " +
   ".month-strip, .end-chart, .quick-amounts, .chips, " +
-  ".living-toggle, .month-special-row, .food-month-bar";
+  ".living-toggle, .month-special-row, .food-month-bar, " +
+  ".expense-fc-strip";
 let dragScrollBound = false;
 let suppressDragClickUntil = 0;
 function markDragScrollable() {

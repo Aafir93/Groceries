@@ -1668,3 +1668,11 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .loan-instant-row{display:grid;grid-template-columns:1fr .8fr auto;gap:8px;align-items:end}
 .loan-instant-row .btn{min-height:42px;white-space:nowrap}
 @media(max-width:520px){.loan-instant-row{grid-template-columns:1fr .8fr}.loan-instant-row .btn{grid-column:1/-1}}
+
+/* v69: End Balance window — only End Balance summary on top;
+   month chips drag-scroll by mouse and swipe by touch. */
+.expense-summary-end-only{grid-template-columns:1fr}
+.expense-fc-strip{cursor:grab;touch-action:pan-x;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch;user-select:none;-webkit-user-select:none}
+.expense-fc-chip{touch-action:pan-x}
+.expense-fc-strip.dragging{cursor:grabbing}
+.expense-fc-strip.dragging .expense-fc-chip{cursor:grabbing}

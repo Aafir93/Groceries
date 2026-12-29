@@ -947,6 +947,19 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Bank Transfer is now TWO line items in Money → Expenses: **Bank Transfer (Manual)** — manual expense entries typed in Money only (＋ form: amount/date/note, own tap-to-edit budget, records edit/delete; bank accounts and Bank ledger do not move) — and **Bank Transfer (Linked)** — derived from the Bank transfer section (sheet row 141 net + linked charges; tap opens Bank, ＋ opens the Bank Record Transfer form). Separate Budget/Actual for each; Manual + Linked = row 141 exactly, so Total Expenses / End Balance / Variance tally never double-count. Existing entries typed manually in Money (pending/manual-row and Internal Bank Charge entries) classify as Manual; account-linked Bank transfers classify as Linked. Both lines also appear in the Total Expenses window, Bank Transfer Budget card, Money search and Add Entry search.
 - Internal Bank Charge preset amount chips (0.57 / 1.15) removed everywhere — charge amount is entered manually.
 
+## v69
+- End Balance window: month chips now drag-scroll with the mouse
+  (and swipe on touch) — the chip strip joined the generic
+  drag-scroll handler, with click suppression after a real drag
+  so releasing never selects a month by accident.
+- The summary over the End Balance window is now **End Balance
+  only** — the Total Expenses and Starting + Total Income boxes
+  were removed (Total Expenses still shows in the window footer).
+- Loan Budget in the End Balance window: instant add on a
+  forecast month is labelled **Budget amount** and recorded as
+  that month's Loan Budget, shown/editable in the Budget column
+  and included in forecast End Balance.
+
 ## v68
 - End Balance (Total Expenses) window: visible **↩ Undo / ↪ Redo**
   buttons in the window header (enabled only when there is a
