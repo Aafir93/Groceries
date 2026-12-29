@@ -1375,3 +1375,6 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .petrol-bar.actual{background:var(--green-700,#177245)}
 .petrol-bar.actual.over{background:#c0392b}
 .petrol-chart-val{font-size:.82rem;font-weight:700;white-space:nowrap}
+
+/* v42: long Groceries & Dine Out top-tab label */
+.section-switcher button{font-size:.92rem;line-height:1.15;padding:11px 6px}

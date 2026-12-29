@@ -1,22 +1,24 @@
 # Our Family Basket — your own installable family app
 
-**Food • Petrol • Money** — one shared basket for the whole family.
+**Groceries & Dine Out • Petrol • Money** — Groceries & Dine Out is the only shareable tab; Petrol and Money are owner-only.
 
 A shared family grocery list that:
 
 - installs on iPhone/Android home screens like a real app (it's a PWA),
 - syncs live between family members' phones,
 - keeps working offline and syncs when you're back online,
-- has three top-level sections — **🍽️ Food** (inner **🛒 Groceries**
-  Add/List/Shop/Products/History + **🍽️ Dine Out**, one shared Food
-  budget pool), **⛽ Petrol** (owner only, linked to Money
-  Transportation → Petrol budget/actual with dated fill records)
-  and **💰 Money** (income, expenses, loans, investment) — with
-  separate budgets per category and one overall monthly budget
-  monitoring everything. Food and Petrol months follow the same
-  freeze procedure as Money: past months auto-freeze 7 days after
-  month end, 🔓 Unfreeze opens 7 days, ✓ Confirm & Freeze closes
-  the month (owner confirms Food; editors see the frozen state),
+- has three top-level sections — **🛒 Groceries & Dine Out**
+  (the only shareable tab; inner **🛒 Groceries**
+  Add/List/Shop/Products/History + **🍽️ Dine Out**, one shared
+  Groceries & Dine Out budget), **⛽ Petrol** (owner only, linked
+  to Money Transportation → Petrol budget/actual with dated fill
+  records) and **💰 Money** (owner only; income, expenses, loans,
+  investment) — with separate budgets per category and one overall
+  monthly budget monitoring everything. Groceries & Dine Out and
+  Petrol months follow the same freeze procedure as Money: past
+  months auto-freeze 7 days after month end, 🔓 Unfreeze opens
+  7 days, ✓ Confirm & Freeze closes the month (owner confirms
+  Groceries & Dine Out; editors see the frozen state),
 - is protected by a family username + password login.
 
 It's plain HTML/CSS/JavaScript — no build step. The website is hosted
@@ -847,3 +849,15 @@ Money remains owner-only.
 
 ## v39
 - Removed all "Adjustment to [next month] starting" trace text/rows everywhere (summary, freeze bar, hero), before and after Confirm & Freeze. Only a simple ⏳ pending / ✓ confirmed label shows; no next-month adjustment line. Chain logic unchanged (adjustment still reaches next month starting only after Confirm & Freeze).
+
+## v40
+- Groceries + Dine Out under one Food top tab (inner Groceries | Dine Out); new owner-only Petrol tab linked to Money Transportation → Petrol; proper headings; Food monthly freeze/confirm/unfreeze like Money.
+
+## v41
+- Transfers are linked to bank accounts and adjust automatically: an SL transfer asks "From Saudi account" (SAB / SNB / Al Rajhi / Barq / STC Bank / On Hand (KSA) / Others), deducts SAR sent + charges from that account, credits the LKR received to SL Bank, and records the charge in Money → SL Bank Charge (row 136). Money Transfer rows (135/136/139), the SL ledger final amount and weighted average rate update from the same entry.
+- General account-to-account transfers adjust both accounts; their charges record as Internal Bank Charge (Misc). Total in hand and End Balance move together, so Variance stays correct with no offset and nothing double-counts.
+- Editing a transfer (amount inline, or From/To/amount/rate/charges in its details) re-derives every linked amount; deleting reverses both accounts; undo/redo restores exactly. Imported Excel transfers stay ledger-only and are never re-applied to balances; movements on/before an account's anchor date stay inside that anchor.
+
+## v42
+- Renamed the Food top tab/headings to **Groceries & Dine Out** everywhere user-visible (top tab, Groceries & Dine Out Budget card/dialog, freeze bar, toasts, login subtitle "Groceries & Dine Out • Petrol • Money"). Internal keys unchanged (`food`, `foodPool`, `foodInner`, freeze fields), and the Excel Money row keeps its sheet name "Food/Living Expense".
+- Share panel now states only the Groceries & Dine Out tab is shareable; Petrol and Money are owner-only (already enforced in UI + Firestore rules).

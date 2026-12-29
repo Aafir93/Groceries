@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v40";
+const APP_VERSION = "v42";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -1858,8 +1858,8 @@ function sharePanelHtml() {
       (!state.ownerUid && state.members.length === 1);
     return `<div class="money-sub-row">
       <span class="money-sub-name">${esc(label)}${isSelf ? " (you)" : ""}
-        <small class="money-area">${isFamOwner ? "👑 owner · sees Money"
-          : "✏️ editor · Groceries + Dine Out only"}</small></span>
+        <small class="money-area">${isFamOwner ? "👑 owner · sees Petrol + Money"
+          : "✏️ editor · Groceries & Dine Out only"}</small></span>
       ${owner && !isSelf ? `<button type="button" class="btn btn-small btn-ghost"
         data-remove-member="${esc(uid)}">Remove</button>` : ""}
     </div>`;
@@ -1891,10 +1891,11 @@ function sharePanelHtml() {
       owner. Changes here update live for everyone in this
       workspace.</p>
     ${switcher}
-    <p class="hint" style="margin:0">Editors can view and edit
-      🛒 Groceries and 🍽️ Dine Out. <strong>💰 Money is visible
-      only to the owner</strong> — enforced by the database rules,
-      not just hidden.</p>
+    <p class="hint" style="margin:0"><strong>Only the
+      🛒 Groceries &amp; Dine Out tab is shareable</strong> — editors
+      can view and edit it. <strong>⛽ Petrol and 💰 Money are
+      owner-only</strong> — enforced by the database rules, not
+      just hidden.</p>
     <div>${memberRows || `<p class="hint">Loading members…</p>`}</div>
     ${owner ? `<div class="form-row">
         <button type="button" class="btn btn-small" data-create-invite>
@@ -2667,10 +2668,16 @@ function startInlineEdit(el) {
       (doc.name || doc.sub ? " — " + (doc.name || doc.sub) : "");
     const beforePatch = captureUndoPatch(
       { docs: { [collection]: [id] } });
-    // Editing a transfer amount keeps received amount in sync.
+    // Editing a transfer amount keeps every linked field in
+    // sync (received, SAR sent, LKR received, charges SAR), so
+    // both account balances, Money rows and the SL ledger move
+    // together — and undo/delete reverses them exactly.
     if (collection === "money" && field === "amount" &&
-        doc.type === "transfer" && Number(doc.rate) > 0)
-      patch.receivedAmount = Math.round(value * Number(doc.rate) * 100) / 100;
+        doc.type === "transfer") {
+      const derived = transferDerived(doc.fromAccount,
+        doc.toAccount, value, doc.rate, doc.charges);
+      if (derived) Object.assign(patch, derived);
+    }
     await updateDocById(collection, id, patch);
     pushUndoEntry(undoLabel, beforePatch);
     // Renamed to something recognizable while sitting in Produce/
@@ -2869,14 +2876,14 @@ function foodFreezeInfo(ym) {
 const isFoodMonthFrozen = (ym) => foodFreezeInfo(ym).frozen;
 function guardFoodMonthOpen(ym) {
   if (!isFoodMonthFrozen(ym)) return true;
-  toast(`🔒 Food — ${monthLabel(ym)} is frozen` +
+  toast(`🔒 Groceries & Dine Out — ${monthLabel(ym)} is frozen` +
     (isOwner() ? " — tap 🔓 Unfreeze to edit"
                : " — ask the owner to unfreeze"));
   return false;
 }
 async function setFoodFreeze(ym, action) {
   if (!isOwner() && !DEMO_MODE) {
-    toast("Only the owner can confirm / unfreeze a Food month");
+    toast("Only the owner can confirm / unfreeze a Groceries & Dine Out month");
     return;
   }
   const now = Date.now();
@@ -2915,8 +2922,8 @@ async function setFoodFreeze(ym, action) {
     }
   }
   toast(action === "unfreeze"
-    ? `🔓 Food — ${monthLabel(ym)} unfrozen for 7 days`
-    : `✓ Food — ${monthLabel(ym)} confirmed & frozen`);
+    ? `🔓 Groceries & Dine Out — ${monthLabel(ym)} unfrozen for 7 days`
+    : `✓ Groceries & Dine Out — ${monthLabel(ym)} confirmed & frozen`);
   render();
 }
 function foodFreezeBarHtml(ym) {
@@ -2925,13 +2932,13 @@ function foodFreezeBarHtml(ym) {
     ? ` <button type="button" class="btn btn-small ${cls}"
         data-food-freeze="${action}">${label}</button>` : "";
   if (fi.frozen)
-    return `<div class="card freeze-bar">🔒 <strong>Food — ${
+    return `<div class="card freeze-bar">🔒 <strong>Groceries &amp; Dine Out — ${
       esc(monthLabel(ym))} frozen</strong> ${
       fi.confirmed ? "(confirmed)" : "(auto after 7 days)"}${
       ownerBtn("unfreeze", "🔓 Unfreeze")}${
       isOwner() ? "" : " · ask the owner to unfreeze"}</div>`;
   if (ym > currentMonthKey()) return "";
-  return `<div class="card freeze-bar">🟢 <strong>Food — ${
+  return `<div class="card freeze-bar">🟢 <strong>Groceries &amp; Dine Out — ${
     esc(monthLabel(ym))} open</strong>${
     fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}${
     ownerBtn("confirm", "✓ Confirm &amp; Freeze month", "btn-primary")}</div>`;
@@ -3399,29 +3406,38 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
     // + currency + rateUsed keep the LKR record. Past = frozen.
     const amt = Number(e.amountSar ?? e.amount) || 0;
     if (e.type === "transfer") {
-      // Sheet Transfer rows: 135 to SL (SAR sent), 136 bank
-      // charges, 139 From Qatar = -(sent x rate / base rate).
-      // KSA->KSA internal transfers move account balances only.
+      // Sheet Transfer rows: 135 to SL (SAR sent), 136 SL Bank
+      // Charge, 139 From Qatar = -(LKR received / manual rate).
+      // The Saudi account is deducted sent + charges and SL Bank
+      // is credited the LKR (accountBalance), so Total in hand
+      // and End Balance move by the same amount and Variance
+      // stays correct with no offset. KSA->KSA transfers move
+      // both balances; their charges are an Internal Bank Charge
+      // (Misc) so Variance still tallies.
       const toSl = e.toAccount === "sl-bank";
       const fromSl = e.fromAccount === "sl-bank";
-      const rate = Number(e.rate) || 0;
-      const sarValue = e.receivedAmount != null && rate > 0
-        ? amt * rate / (Number(state.slBaseRate) || 80)
-        : (rate > 0 ? amt * rate / (Number(state.slBaseRate) || 80) : amt);
+      const manual = Number(state.slBaseRate) || 80;
+      const chargesSar = Number(e.chargesSar ??
+        (fromSl ? (Number(e.charges) || 0) / manual
+                : Number(e.charges) || 0)) || 0;
       const addRow = (r, v) => {
         comp[r] = comp[r] || { budget: 0, actual: 0 };
         comp[r].actual += v;
       };
       if (toSl && !fromSl) {
+        const lkr = Number(e.lkrReceived ?? e.receivedAmount) || 0;
         addRow(135, amt);
-        addRow(136, Number(e.charges) || 0);
-        addRow(139, -sarValue);
+        addRow(136, chargesSar);
+        addRow(139, -(lkr / manual));
       } else if (fromSl && !toSl) {
         // Reverse: SAR received back from SL.
-        const sar = Number(e.receivedAmount) || amt;
+        const sar = Number(e.receivedAmount) || 0;
+        const lkr = Math.abs(Number(e.lkrReceived ?? amt) || 0);
         addRow(135, -sar);
-        addRow(136, Number(e.charges) || 0);
-        addRow(139, sarValue);
+        addRow(136, chargesSar);
+        addRow(139, lkr / manual);
+      } else if (chargesSar) {
+        customByGroup.misc = (customByGroup.misc || 0) + chargesSar;
       }
       continue;
     }
@@ -3863,7 +3879,7 @@ async function editFoodPoolBudget() {
   if (!guardFoodMonthOpen(ym)) return;
   const status = foodPoolStatus(ym);
   const entered = await amountDialog({
-    title: "🍽️ Food/Living budget — " + monthLabel(ym),
+    title: "🛒 Groceries & Dine Out Budget — " + monthLabel(ym),
     message: "One shared budget pool for Groceries + Dine Out " +
       "together. This is the Daily Living → Food/Living Expense " +
       "budget in Money — editing it here or in Money changes the " +
@@ -3904,7 +3920,7 @@ async function editFoodPoolBudget() {
       }
       render();
     }
-    toast(value ? "Food/Living budget saved ✓" : "Food budget cleared");
+    toast(value ? "Groceries & Dine Out budget saved ✓" : "Groceries & Dine Out budget cleared");
   } catch (err) {
     console.error(err);
     toast("Could not save budget — only the owner can set budgets.");
@@ -3917,7 +3933,7 @@ function foodPoolCardHtml() {
     ? `<button type="button" class="btn btn-small ${st.budget ? "btn-ghost" : ""}"
          data-edit-food-pool>${st.budget ? "Edit" : "Set budget"}</button>`
     : "";
-  const head = `<div class="budget-head"><span>🍽️ Food Budget (Groceries + Dine Out) —
+  const head = `<div class="budget-head"><span>🛒 Groceries &amp; Dine Out Budget —
     ${esc(monthLabel(ym))}</span>${editBtn}</div>`;
   const numbers = `<div class="pool-numbers">
       <span>🛒 ${money(st.groceries)}</span>
@@ -3991,7 +4007,7 @@ function budgetCardHtml() {
 function foodInnerSwitchHtml() {
   const inner = state.section === "dineout" ? "dineout" : "groceries";
   return `<div class="food-inner-switch" role="tablist"
-      aria-label="Food">
+      aria-label="Groceries & Dine Out">
     <button type="button" role="tab" aria-selected="${inner === "groceries"}"
       class="${inner === "groceries" ? "active" : ""}"
       data-food-inner="groceries">🛒 Groceries</button>
@@ -4011,8 +4027,8 @@ function bindBudget() {
     const ym = selectedFoodMonth();
     const action = b.dataset.foodFreeze;
     const msg = action === "unfreeze"
-      ? `Unfreeze Food — ${monthLabel(ym)} for 7 days?`
-      : `Confirm Food — ${monthLabel(ym)}? Groceries + Dine Out ` +
+      ? `Unfreeze Groceries & Dine Out — ${monthLabel(ym)} for 7 days?`
+      : `Confirm Groceries & Dine Out — ${monthLabel(ym)}? Groceries + Dine Out ` +
         "for this month will freeze.";
     if (await confirmDialog(msg,
         action === "unfreeze" ? "Unfreeze" : "Confirm & Freeze"))
@@ -4060,7 +4076,7 @@ function render(opts) {
   });
   const switcher = $(".section-switcher");
   if (switcher) switcher.style.gridTemplateColumns =
-    isOwner() ? "1fr 1fr 1fr" : "1fr";
+    isOwner() ? "1.7fr 1fr 1fr" : "1fr";
   const tabBar = $(".tab-bar");
   if (tabBar) tabBar.hidden = state.section !== "groceries";
   document.body.classList.toggle("dineout-section",
@@ -4976,10 +4992,10 @@ async function finishShopping() {
     }
     if (remainingAfter != null) {
       toast(remainingAfter >= 0
-        ? `Saved 🎉 Food pool: ${money(remainingAfter)} remaining`
-        : `Saved 🎉 Food pool: ${money(-remainingAfter)} over budget`);
+        ? `Saved 🎉 Groceries & Dine Out budget: ${money(remainingAfter)} remaining`
+        : `Saved 🎉 Groceries & Dine Out budget: ${money(-remainingAfter)} over budget`);
     } else {
-      toast("Shopping saved to History 🎉 recorded in Money Food/Living");
+      toast("Shopping saved to History 🎉 recorded in Money");
     }
     state.tab = "history";
     state.foodMonth = null; // trip is in the current month
@@ -5394,7 +5410,7 @@ function historyView() {
                 inputmode="decimal" value="${esc(trip.total ?? "")}"></label>
           </div>
           <p class="hint">Moving the date moves this trip's total to
-            that month in Money Food/Living. ✨ Auto-saves as you
+            that month's Groceries &amp; Dine Out budget in Money. ✨ Auto-saves as you
             edit — ↩ Undo / Ctrl+Z brings it back.</p>
           <div class="confirm-actions">
             <button type="button" class="btn btn-primary" data-trip-cancel>Done</button>
@@ -5425,7 +5441,7 @@ function bindHistory() {
       }, async (patch) => {
         if (!guardFoodMonthOpen(monthKeyOf(trip.date)) ||
             !guardFoodMonthOpen(monthKeyOf(patch.date)))
-          throw new Error("Food month frozen");
+          throw new Error("Groceries & Dine Out month frozen");
         const before = captureUndoPatch(
           { docs: { history: [trip.id] } });
         await updateDocById("history", trip.id, patch);
@@ -5447,7 +5463,7 @@ function bindHistory() {
     if (await confirmDialog(
       `Delete this trip (${money(trip?.total || 0)}) from ` +
       `${monthLabel(monthKeyOf(trip?.date || Date.now()))} History? ` +
-      "That month's Money Food/Living will reduce.", "Delete")) {
+      "That month's Money total will reduce.", "Delete")) {
       await deleteDocById("history", b.dataset.delTrip);
       toast("Trip deleted");
     }
@@ -5532,9 +5548,8 @@ function dineoutView() {
       <button class="btn btn-primary btn-block" type="submit">
         Add dine out</button>
       <p class="hint" style="margin:0">Counts into the shared
-        Food/Living pool above (same budget as Groceries) and
-        records automatically as Daily Living → Food/Living
-        Expense in 💰 Money.</p>
+        Groceries &amp; Dine Out budget above (same budget as
+        Groceries) and records automatically in 💰 Money.</p>
     </form>
     ${monthlyFoodStripHtml()}
     <div class="total-bar"><span>🍽️ Dine out ${esc(monthLabel(ym))}</span>
@@ -5630,11 +5645,11 @@ function bindDineout() {
       state.foodMonth = monthKeyOf(date) === currentMonthKey()
         ? null : monthKeyOf(date);
       toast(poolBefore.budget
-        ? `Dine out recorded 🍽️ Food pool: ${
+        ? `Dine out recorded 🍽️ Groceries & Dine Out budget: ${
             poolBefore.remaining - amount >= 0
               ? money(poolBefore.remaining - amount) + " remaining"
               : money(amount - poolBefore.remaining) + " over budget"}`
-        : "Dine out recorded 🍽️ in Money Food/Living");
+        : "Dine out recorded 🍽️ in Money");
       render();
     } catch (err) {
       console.error(err);
@@ -5662,7 +5677,7 @@ function bindDineout() {
           (x) => x.id === form.dataset.dineoutDetails);
         if ((curE && !guardFoodMonthOpen(monthKeyOf(curE.date))) ||
             !guardFoodMonthOpen(monthKeyOf(patch.date)))
-          throw new Error("Food month frozen");
+          throw new Error("Groceries & Dine Out month frozen");
         const before = captureUndoPatch(
           { docs: { dineout: [form.dataset.dineoutDetails] } });
         await updateDocById("dineout", form.dataset.dineoutDetails, patch);
@@ -6980,10 +6995,18 @@ function moneySearchResultsHtml(ym, s) {
 }
 const INTERNAL_CHARGE_KEY = "bank-charge:internal";
 function internalChargeItem(ym) {
+  // Plus charges on account-to-account (non-SL) transfers,
+  // which feed Misc in computePlanRows the same way.
+  const transferCharges = round2(state.money
+    .filter((e) => e.type === "transfer" && !e.ledgerOnly &&
+      e.toAccount !== "sl-bank" && e.fromAccount !== "sl-bank" &&
+      inMonth(e.date, ym))
+    .reduce((t, e) => t + (Number(e.chargesSar ?? e.charges) || 0), 0));
   return decorateQuickItem({ name: "Internal Bank Charge",
     group: "misc", groupName: "Misc Expense", type: "expense",
     customKey: INTERNAL_CHARGE_KEY, virtual: true, budget: 0,
-    actual: customEntriesTotal(ym, INTERNAL_CHARGE_KEY) }, ym);
+    actual: round2(customEntriesTotal(ym, INTERNAL_CHARGE_KEY) +
+      transferCharges) }, ym);
 }
 function budgetVsActualHtml(ym, s) {
   const plan = s.plan;
@@ -7340,29 +7363,48 @@ async function maybeHealAccounts() {
 // The weighted average transfer rate (88.09) is information
 // only, shown in the Transfer tab ledger.
 function slSarEquivalent(lkr){ return lkrToSar(lkr, slRate()); }
-// App-recorded SL transfers (after the SL anchor, so imported
-// history is not double-counted) do not change the Saudi
-// balance (v34 rule), but sheet rows 135/136/139 move End
-// Balance by -(sent + charges - sent x rate/manual). Without
-// this offset a recorded transfer would leave a false
-// +sent variance; with it, a recorded transfer tallies to 0
-// and only genuinely unrecorded money moves Variance.
-function recordedSlTransferOffset() {
-  const sl = accountById("sl-bank");
-  const anchor = sl?.anchorDate || 0;
-  let total = 0;
-  for (const e of state.money) {
-    if (e.type !== "transfer" || e.ledgerOnly ||
-        String(e.id || "").startsWith("import-sl-") ||
-        !(Number(e.date) > anchor)) continue;
-    const toSl = e.toAccount === "sl-bank";
-    const fromSl = e.fromAccount === "sl-bank";
-    if (!toSl && !fromSl) continue;
-    const sent = Number(e.sarSent ?? (toSl ? e.amount : -e.receivedAmount)) || 0;
-    total += sent + (toSl ? (Number(e.charges) || 0)
-                           : -(Number(e.charges) || 0));
-  }
-  return Math.round(total * 100) / 100;
+// Saudi (KSA) accounts an SL transfer can come from / go to.
+const SAUDI_ACCOUNT_IDS = ["sab", "snb", "al-rajhi", "barq",
+  "stc-bank", "on-hand", "others"];
+// One source of truth for a transfer's linked amounts (v41).
+// amount = sent in the From currency; charges are also in the
+// From currency and deduct from that same account. Rate is
+// always LKR per 1 SAR for SL transfers. Returns the derived
+// fields stored on the entry, or null if invalid (same account,
+// SL transfer without a Saudi side, cross-currency without a
+// rate). Balances/rows/ledger all derive from these fields, so
+// editing or deleting the entry reverses every account exactly.
+function transferDerived(fromId, toId, amount, rate, charges) {
+  const from = accountById(fromId), to = accountById(toId);
+  const amt = Math.round((Number(amount) || 0) * 100) / 100;
+  const chg = Number.isFinite(Number(charges))
+    ? Math.round(Number(charges) * 100) / 100 : 0;
+  if (!from || !to || from.id === to.id || !(amt > 0) || chg < 0)
+    return null;
+  const toSl = to.id === "sl-bank", fromSl = from.id === "sl-bank";
+  if ((toSl && !SAUDI_ACCOUNT_IDS.includes(from.id)) ||
+      (fromSl && !SAUDI_ACCOUNT_IDS.includes(to.id))) return null;
+  let r = Number(rate) || 0;
+  if (r > 0 && r < 1) r = 1 / r; // legacy SL->SAR rate was SAR/LKR
+  let received;
+  if (from.currency === to.currency) received = amt;
+  else if (!(r > 0)) return null;
+  else received = toSl ? Math.round(amt * r * 100) / 100
+                       : Math.round(amt / r * 100) / 100;
+  // LKR charges convert at the manual rate (his conversion
+  // rule), so Total in hand and End Balance move together.
+  const chargesSar = from.currency === "LKR"
+    ? Math.round(chg / slRate() * 100) / 100 : chg;
+  return {
+    sub: toSl ? "To SL" : fromSl ? "From SL" : "Between accounts",
+    amount: amt, receivedAmount: received,
+    sarSent: toSl ? amt : fromSl ? -received : null,
+    lkrReceived: toSl ? received : fromSl ? -amt : null,
+    slLedger: toSl || fromSl,
+    rate: from.currency === to.currency ? null
+      : Math.round(r * 10000) / 10000,
+    charges: chg, chargesSar,
+    chargesCurrency: from.currency };
 }
 function inHandTotal() {
   if (!accountsReady()) return null;
@@ -7387,12 +7429,11 @@ function tallyVariance() {
   for (const k of availableMoneyMonths())
     if (/^\d{4}-\d{2}$/.test(k) && k >= cur)
       ends += all[k]?.comp[5]?.actual || 0;
-  // Recorded SL transfers (Saudi balance unchanged) are offset
-  // so only unrecorded income/expense moves Variance; with SL
-  // Bank at the manual rate, Variance is naturally 0 when
-  // balances match the sheet/import.
-  return Math.round((inHandTotal() - ends -
-    recordedSlTransferOffset()) * 100) / 100;
+  // Transfers adjust both bank accounts AND the Money rows by
+  // the same amount (v41), so Variance is naturally 0 when
+  // balances match the sheet/import — no offset needed. Only
+  // genuinely unrecorded income/expense moves it.
+  return Math.round((inHandTotal() - ends) * 100) / 100;
 }
 function accountList() {
   const saved = Array.isArray(state.accounts) ? state.accounts : [];
@@ -7411,12 +7452,17 @@ function accountBalance(acct) {
   for (const e of state.money) {
     if (e.type !== "transfer" || e.ledgerOnly || !(Number(e.date) > (acct.anchorDate || 0)))
       continue;
-    // SL transfers do NOT change the Saudi account balance:
-    // only the SL Bank LKR side is recorded/added.
-    const slTransfer = e.toAccount==="sl-bank" || e.fromAccount==="sl-bank";
-    if (e.fromAccount === acct.id && !(slTransfer && acct.currency==="SAR"))
+    // Every transfer adjusts BOTH accounts automatically (v41):
+    // From is deducted amount + charges (its own currency),
+    // To is credited the received amount. This includes SL
+    // transfers — the chosen Saudi account is deducted SAR sent
+    // + charges and SL Bank is credited the LKR received.
+    // Imported ledger-only transfers are excluded above and
+    // movements on/before the anchor date are already inside
+    // the anchor balance, so history is never double-counted.
+    if (e.fromAccount === acct.id)
       bal -= (Number(e.amount) || 0) + (Number(e.charges) || 0);
-    if (e.toAccount === acct.id && !(slTransfer && acct.currency==="SAR"))
+    if (e.toAccount === acct.id)
       bal += Number(e.receivedAmount ?? e.amount) || 0;
   }
   return Math.round(bal * 100) / 100;
@@ -7587,7 +7633,7 @@ function slTransferLedger(ym) {
       : monthKeyOf(e.date);
     return { e, ym: m, sar, rate,
       lkr: out ? -Math.abs(lkr) : lkr,
-      charges: Number(e.charges)||0, out,
+      charges: Number(e.chargesSar ?? e.charges)||0, out,
       imported: !!(e.ledgerOnly ||
         String(e.id || "").startsWith("import-sl-")) };
   }).filter((r) => !(r.imported && planMonths.has(r.ym)));
@@ -7606,7 +7652,7 @@ function slTransferLedgerHtml(ym) {
   const L = slTransferLedger(ym);
   if (moneyCatTab().key !== "transfer") return ""; // details in Transfer tab only
   const row = (r) => `<div class="account-row"><span class="account-name">${esc(new Date(r.e.date).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}))} ${r.out?"🇱🇰→ SAR":"SAR → 🇱🇰"}${r.e.note?" · "+esc(r.e.note):""}</span>
-    <span class="account-bal">${mny(r.sar," SAR")} × ${r.rate?r.rate.toFixed(2):"—"} = ${mny(r.lkr," LKR")}${r.charges?` · charges ${mny(r.charges)}`:""}</span></div>`;
+    <span class="account-bal">${mny(r.sar," SAR")} × ${r.rate?r.rate.toFixed(2):"—"} = ${mny(r.lkr," LKR")}${r.charges?` · charges ${mny(r.charges," SAR")}`:""}</span></div>`;
   return `<div class="card accounts-card sl-ledger">
     <div class="budget-head"><span>🇱🇰 Sri Lanka Transfer Ledger — ${esc(planLabel(ym))}</span>
     <span class="meta">average transfer rate ${L.avgRate?L.avgRate.toFixed(2):"—"} (info only) · SAR at manual rate ${slRate()}</span></div>
@@ -7703,7 +7749,9 @@ function accountsHtml() {
       <span class="account-bal ${tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
 mnySigned(tally, " SAR")}</span></div>
     <p class="hint" style="margin:6px 0 0">Tap a balance to set it.
-      Transfers update both accounts automatically. Splitwise
+      Transfers update both accounts automatically — an SL
+      transfer deducts SAR sent + charges from the Saudi account
+      you choose and adds the LKR to SL Bank. Splitwise
       balance updates Loan → Short Term (Splitwise) in the current
       month (actual + budget) and next month budget automatically,
       exactly as your sheet equation. Splitwise is not counted in
@@ -8158,8 +8206,8 @@ function templatesEditorHtml(ym) {
       🇱🇰 SL items (To Selma, SLT, Sathka, To Home) show LKR +
       SAR at 1 SAR = ${slRate()} LKR — tap to edit the LKR amount;
       changing the rate updates template SAR and forecast.
-      Food/Living becomes that month's shared Groceries + Dine Out
-      pool budget. Edits auto-save (tap away / Enter); ↩ Undo /
+      The Food/Living Expense row becomes that month's shared
+      Groceries &amp; Dine Out budget. Edits auto-save (tap away / Enter); ↩ Undo /
       Ctrl+Z recalls template edits and Apply.</p>
     ${applyPanel}
     <div class="tpl-row tpl-head"><span class="tpl-name">Item</span>
@@ -8469,8 +8517,17 @@ function moneyView() {
   if (!groupSubs.includes(f.sub)) f.sub = groupSubs[0];
   const todayStr = dateInputValue(Date.now());
   const accts = accountList();
+  // SL transfers must have a Saudi account on the other side.
+  if (f.toAccount === "sl-bank" &&
+      !SAUDI_ACCOUNT_IDS.includes(f.fromAccount)) f.fromAccount = "sab";
+  if (f.fromAccount === "sl-bank" &&
+      !SAUDI_ACCOUNT_IDS.includes(f.toAccount)) f.toAccount = "sab";
   const fromAcct = accountById(f.fromAccount) || accts[0];
   const toAcct = accountById(f.toAccount) || accts[accts.length - 1];
+  const saudiAccts = accts.filter((a) =>
+    SAUDI_ACCOUNT_IDS.includes(a.id));
+  const fromOptions = f.toAccount === "sl-bank" ? saudiAccts : accts;
+  const toOptions = f.fromAccount === "sl-bank" ? saudiAccts : accts;
   const crossCurrency = fromAcct && toAcct &&
     fromAcct.currency !== toAcct.currency;
 
@@ -8518,6 +8575,29 @@ function moneyView() {
       </div>
     </div>
     ${expanded ? `<form class="card details-form" data-money-details="${esc(e.id)}">
+      ${isTransfer ? `<div class="form-row">
+        <label class="field">From account
+          <select name="fromAccount">${acctOptions(e.fromAccount,
+            e.toAccount === "sl-bank" ? saudiAccts : accts)}</select></label>
+        <label class="field">To account
+          <select name="toAccount">${acctOptions(e.toAccount,
+            e.fromAccount === "sl-bank" ? saudiAccts : accts)}</select></label>
+      </div>
+      <div class="form-row">
+        <label class="field">Amount sent (${esc(accountById(e.fromAccount)?.currency || "")})
+          <input name="amount" type="text" data-amount-input inputmode="decimal"
+                 value="${esc(e.amount ?? "")}"></label>
+        <label class="field">Exchange rate (1 SAR = ? LKR)
+          <input name="rate" type="text" data-amount-input inputmode="decimal"
+                 value="${esc(e.rate ?? "")}" placeholder="e.g. 88.10"></label>
+        <label class="field">Bank charges (${esc(e.chargesCurrency ||
+            accountById(e.fromAccount)?.currency || "")})
+          <input name="charges" type="text" data-amount-input inputmode="decimal"
+                 value="${esc(e.charges ?? "")}" placeholder="0.00"></label>
+      </div>
+      <p class="hint" style="margin:0">Editing adjusts both bank
+        accounts, Money Transfer rows and the SL ledger
+        automatically. Delete reverses them; ↩ Undo restores.</p>` : ""}
       <div class="form-row">
         <label class="field">Date
           <input name="date" type="date" value="${esc(dateInputValue(e.date))}"></label>
@@ -8557,7 +8637,7 @@ function moneyView() {
       <button type="button" data-living="family"
         class="${living === "family" ? "active" : ""}">👨‍👩‍👧 Family</button>
     </div>` : "";
-  const acctOptions = (selected) => accts.map((a) =>
+  const acctOptions = (selected, list = accts) => list.map((a) =>
     `<option value="${esc(a.id)}" ${a.id === selected ? "selected" : ""}>${
       a.emoji || "🏦"} ${esc(a.name)} (${esc(a.currency)})</option>`).join("");
 
@@ -8657,16 +8737,18 @@ function moneyView() {
             `<option value="${v}" ${f.type === v ? "selected" : ""}>${l}</option>`
           ).join("")}</select></label>
         ${f.type === "transfer" ? `
-        <label class="field">From account
-          <select id="money-from">${acctOptions(f.fromAccount)}</select></label>`
+        <label class="field">${f.toAccount === "sl-bank"
+            ? "From Saudi account" : "From account"}
+          <select id="money-from">${acctOptions(f.fromAccount, fromOptions)}</select></label>`
         : `<label class="field">Category
           <select id="money-group">${groups.map((g) =>
             `<option value="${esc(g.key)}" ${f.group === g.key ? "selected" : ""}>${
               g.emoji} ${esc(g.name)}</option>`).join("")}</select></label>`}
       </div>
       ${f.type === "transfer" ? `
-      <label class="field">To account
-        <select id="money-to">${acctOptions(f.toAccount)}</select></label>`
+      <label class="field">${f.fromAccount === "sl-bank"
+          ? "To Saudi account" : "To account"}
+        <select id="money-to">${acctOptions(f.toAccount, toOptions)}</select></label>`
       : `<label class="field">Item
         <select id="money-sub">${groupSubs.map((sub) =>
           `<option value="${esc(sub)}" ${f.sub === sub ? "selected" : ""}>${
@@ -8691,16 +8773,20 @@ function moneyView() {
           <input id="money-date" type="date" value="${todayStr}"></label>
       </div>
       ${f.type === "transfer" && crossCurrency ? `<div class="form-row">
-        <label class="field">Exchange rate (1 ${esc(fromAcct.currency)} = ? ${esc(toAcct.currency)})
+        <label class="field">Exchange rate (1 SAR = ? LKR)
           <input id="money-rate" type="text" data-amount-input
                  inputmode="decimal" placeholder="e.g. 88.10"></label>
-        <label class="field">Bank charges (${esc(fromAcct.currency)}, optional)
+        <label class="field">${toAcct.id === "sl-bank"
+            ? "SL Bank Charge" : "Bank charges"} (${esc(fromAcct.currency)}, optional)
           <input id="money-charges" type="text" data-amount-input
                  inputmode="decimal" placeholder="0.00"></label>
       </div>
-      <p class="hint" style="margin:0">SL transfer: Saudi balance does not change; LKR is added to SL Bank and SAR value uses average transfer rate to date.</p>` : ""}
+      <p class="hint" style="margin:0">${toAcct.id === "sl-bank"
+        ? `Automatic: ${esc(fromAcct.name)} is deducted SAR sent + charges, SL Bank is credited the LKR received, and the charge records in Money → SL Bank Charge.`
+        : `Automatic: SL Bank is deducted LKR sent + charges and ${esc(toAcct.name)} is credited the SAR received.`}</p>` : ""}
       ${f.type === "transfer" && !crossCurrency ? `<label class="field">
-        Bank charges (optional)
+        Bank charges (${esc(fromAcct.currency)}, optional — Internal Bank Charge)
+        <span class="hint">Both accounts adjust automatically.</span>
         <input id="money-charges" type="text" data-amount-input
                inputmode="decimal" placeholder="0.00"></label>` : ""}
       <label class="field">Note (optional)
@@ -8725,28 +8811,18 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
   if (!(amt > 0) || !MONEY_TYPES[type]) return null;
   if (type === "transfer") {
     const from = accountById(fromAccount), to = accountById(toAccount);
-    if (!from || !to || from.id === to.id) return null;
-    const r = Number(rate) || 0;
-    const received = from.currency === to.currency ? amt
-      : (r > 0 ? Math.round(amt * r * 100) / 100 : null);
-    if (received == null) return null;
+    const derived = transferDerived(fromAccount, toAccount,
+      amount, rate, charges);
+    if (!from || !to || !derived) return null;
     const { doc: savedTransfer } = createDocOptimistic("money", {
-      type, group: "transfer",
-      sub: to.id === "sl-bank" ? "To SL"
-        : from.id === "sl-bank" ? "From SL" : "Between accounts",
-      direction: "", amount: amt, receivedAmount: received,
-      sarSent: to.id==="sl-bank" ? amt : -received,
-      lkrReceived: to.id==="sl-bank" ? received : -amt,
-      slLedger: to.id==="sl-bank" || from.id==="sl-bank",
+      type, group: "transfer", ...derived, direction: "",
       fromAccount: from.id, toAccount: to.id,
-      rate: r || null,
-      charges: Math.round((Number(charges) || 0) * 100) / 100,
       date: Number(date) || Date.now(),
       note: String(note || "").trim(),
       addedBy: state.user ? state.user.username : "",
       createdAt: Date.now() });
     if (savedTransfer?.id) pushUndoEntry(
-      `Transfer ${from.name} → ${to.name} ${money(amt)}`,
+      `Transfer ${from.name} \u2192 ${to.name} ${money(derived.amount)}`,
       { docs: { money: { [savedTransfer.id]: null } } });
     return savedTransfer;
   }
@@ -9282,10 +9358,18 @@ function bindMoney() {
         subSel = $("#money-sub"), dirSel = $("#money-direction"),
         fromSel = $("#money-from"), toSel = $("#money-to");
   if (fromSel) fromSel.onchange = () => {
-    state.moneyForm.fromAccount = fromSel.value; render();
+    state.moneyForm.fromAccount = fromSel.value;
+    if (fromSel.value === "sl-bank" &&
+        state.moneyForm.toAccount === "sl-bank")
+      state.moneyForm.toAccount = "sab";
+    render();
   };
   if (toSel) toSel.onchange = () => {
-    state.moneyForm.toAccount = toSel.value; render();
+    state.moneyForm.toAccount = toSel.value;
+    if (toSel.value === "sl-bank" &&
+        state.moneyForm.fromAccount === "sl-bank")
+      state.moneyForm.fromAccount = "sab";
+    render();
   };
   if (typeSel) typeSel.onchange = () => {
     state.moneyForm.type = typeSel.value;
@@ -9380,10 +9464,23 @@ function bindMoney() {
         const dateVal = get("date");
         const cur = state.money.find(
           (x) => x.id === formEl.dataset.moneyDetails);
-        return { note: get("note").trim(),
+        const patch = { note: get("note").trim(),
           date: dateVal ? new Date(dateVal + "T12:00:00").getTime()
                         : (cur?.date || Date.now()) };
+        if (cur?.type === "transfer" &&
+            formEl.querySelector('[name="fromAccount"]')) {
+          const fromId = get("fromAccount"), toId = get("toAccount");
+          const derived = transferDerived(fromId, toId,
+            parseAmountInput(get("amount")),
+            parseAmountInput(get("rate")),
+            parseAmountInput(get("charges")));
+          if (!derived) return null; // invalid — keep editing
+          Object.assign(patch, derived,
+            { fromAccount: fromId, toAccount: toId });
+        }
+        return patch;
       }, async (patch) => {
+        if (!patch) { toast("Check transfer accounts / rate"); return; }
         const before = captureUndoPatch(
           { docs: { money: [formEl.dataset.moneyDetails] } });
         await updateDocById("money", formEl.dataset.moneyDetails, patch);
