@@ -54,8 +54,8 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v80";
-const SEED_VERSION = 3;
+const APP_VERSION = "v81";
+const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
@@ -820,6 +820,20 @@ const docRef = (name, id) =>
   fb.fsMod.doc(fb.db, "families", activeFamilyId(), name, id);
 const familyDocRef = () => fb.fsMod.doc(fb.db, "families", activeFamilyId());
 const isOwner = () => state.role === "owner";
+// v81: the build version is shown to the owner only — never on the
+// login screen (role unknown) and never to shared editors. Internal
+// APP_VERSION / service-worker cache versioning is unchanged.
+const versionBadgeHtml = () => isOwner()
+  ? `<span class="app-version">${APP_VERSION}</span>` : "";
+function syncVersionVisibility() {
+  const show = isOwner();
+  $$(".app-version").forEach((el) => {
+    el.textContent = show ? APP_VERSION : "";
+    el.hidden = !show;
+  });
+  const wrap = $("#header-version-wrap");
+  if (wrap) wrap.hidden = !show;
+}
 // Snapshot churn guard: metadata-only snapshots (pending-write
 // stamps) used to re-render constantly, replacing the DOM between
 // finger-down and click — taps were lost ("all freeze"). Identical
@@ -1186,10 +1200,9 @@ function sharedWorkspaceBannerHtml() {
 // Live-sharing indicator: workspace + role + last server snapshot.
 function liveBadgeHtml() {
   if (!state.role) return `<div class="live-badge" role="status">
-    <span class="live-dot"></span><span class="live-text">Loading workspace…</span>
-    <span class="app-version">${APP_VERSION}</span></div>`;
+    <span class="live-dot"></span><span class="live-text">Loading workspace…</span></div>`;
   if (DEMO_MODE) return `<div class="live-badge"><span class="live-text">🧪 Demo · this phone only</span>
-    <span class="app-version">${APP_VERSION}</span></div>`;
+    ${versionBadgeHtml()}</div>`;
   const t = state.lastSyncAt
     ? new Date(state.lastSyncAt).toLocaleTimeString(undefined,
         { hour: "numeric", minute: "2-digit" })
@@ -1207,7 +1220,7 @@ function liveBadgeHtml() {
     <button type="button" class="live-refresh"
       data-refresh-sync title="Reconnect live updates"
       aria-label="Refresh live updates">↻</button>
-    <span class="app-version">${APP_VERSION}</span></div>`;
+    ${versionBadgeHtml()}</div>`;
 }
 
 // Generic create/update/remove that works in both modes.
@@ -1305,6 +1318,7 @@ async function deleteDocById(collection, id) {
 //  Auth
 // ============================================================
 function showLogin() {
+  syncVersionVisibility(); // role unknown here: version stays hidden
   $("#app-screen").hidden = true;
   $("#login-screen").hidden = false;
   $("#demo-banner").hidden = !DEMO_MODE;
@@ -1317,6 +1331,7 @@ function showApp() {
   $("#demo-pill").hidden = !DEMO_MODE;
   $("#header-user").textContent = state.user
     ? "Signed in as " + state.user.username : "";
+  syncVersionVisibility();
   renderNet();
   render();
 }
@@ -4335,6 +4350,7 @@ function bindBudget() {
 //  Rendering
 // ============================================================
 function render(opts) {
+  syncVersionVisibility(); // owner sees the version, editors never
   if (!state.user) return;
   // Don't yank an in-place editor out from under the user's fingers
   // when a sync snapshot arrives; re-render when editing finishes.
@@ -5694,10 +5710,13 @@ async function maybeMergeSeed() {
   try {
     const hadCatalogue = state.products.length > 0;
     // A family with products but no marker predates the marker:
-    // treat them as already on seed v2 so only v80's new items
-    // merge and anything they deleted earlier stays deleted.
-    const baseline = state.seedVersion ||
-      (hadCatalogue ? SEED_VERSION - 1 : 0);
+    // treat them as already on seed v2 (the last pre-marker
+    // catalogue — a FIXED baseline, not SEED_VERSION - 1, or a
+    // family that skipped v80 would never receive its seed-v3
+    // items once v81 raised SEED_VERSION to 4). So v80 + v81
+    // items merge for them, and anything deleted from the old
+    // catalogue stays deleted.
+    const baseline = state.seedVersion || (hadCatalogue ? 2 : 0);
     const added = await addMissingSeed(true, baseline);
     if (added > 0) {
       toast(hadCatalogue
@@ -13417,7 +13436,7 @@ function bindGlobalTaps() {
 async function boot() {
   renderNet();
   bindGlobalTaps();
-  $$(".app-version").forEach((el) => el.textContent = APP_VERSION);
+  syncVersionVisibility();
   $("#login-form").addEventListener("submit", handleLogin);
   $("#demo-button").addEventListener("click", () => {
     localStorage.setItem("familyGroceriesDemoUser", "demo");
@@ -13507,7 +13526,7 @@ async function boot() {
         if (nw) nw.addEventListener("statechange", () => {
           if (nw.state === "installed" &&
               navigator.serviceWorker.controller)
-            toast("✨ App updated to " + APP_VERSION + " — reloading…");
+            toast(isOwner() ? "✨ App updated to " + APP_VERSION + " — reloading…" : "✨ App updated — reloading…");
         });
       });
     }).catch((e) =>

@@ -1087,3 +1087,24 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
   receive only the new v80 items once, duplicates are skipped by
   normalized name, renamed categories are honoured, and items
   deleted before the update are not brought back.
+
+## v81
+- Grocery tabs readable when unselected: in dark mode the
+  unselected Groceries/Dine Out switch and category tabs could
+  show near-white text on a white/light surface (invisible).
+  Unselected labels are now pinned dark-on-light (light mode) /
+  light-on-dark (dark mode); the selected tab stays the green
+  pill. Item names, search suggestions and chips likewise use
+  explicit ink colours.
+- Electronics: generic **Cable** added (catalogue 766 → 767
+  items, SEED_VERSION 4) alongside Charging cable, USB-C /
+  Micro USB / Phone / Fast charging cable, HDMI cable and Aux
+  cable. Existing families auto-merge only the new item once;
+  a family that skipped v80 (no seed marker) now also receives
+  the v80 seed-v3 items — the no-marker baseline is fixed at
+  seed v2 instead of SEED_VERSION − 1. Deleted items stay
+  deleted and duplicates are skipped by normalized name.
+- The app version stamp is shown to the owner only — hidden on
+  the login screen and for shared editors everywhere (header,
+  live badge, update toast). Internal version/cache bump
+  unchanged (v81).

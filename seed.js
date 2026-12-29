@@ -725,6 +725,7 @@ window.SEED_PRODUCTS = [
   { name: "Sanitary liners", emoji: "🌸", category: "personal care", unit: "pack", seedVersion: 3 },
   { name: "Tampons", emoji: "🌸", category: "personal care", unit: "pack", seedVersion: 3 },
   // ---- More Electronics (v80) ----
+  { name: "Cable", emoji: "🔌", category: "electronics", unit: "pcs", seedVersion: 4 },
   { name: "Charging cable", emoji: "🔌", category: "electronics", unit: "pcs", seedVersion: 3 },
   { name: "USB-C charging cable", emoji: "🔌", category: "electronics", unit: "pcs", seedVersion: 3 },
   { name: "Micro USB cable", emoji: "🔌", category: "electronics", unit: "pcs", seedVersion: 3 },

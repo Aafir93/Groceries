@@ -1813,3 +1813,28 @@ button.end-full-row:active{transform:none}
 .loan-add-amt-btn:active{transform:scale(.96)}
 .loan-cf-row .loan-add-amt-btn{height:32px}
 @media(max-width:520px){.loan-person-info{font-size:.68rem}.loan-amt-wrap{grid-template-columns:minmax(0,1fr) 24px}.loan-add-amt-btn{width:24px}}
+
+/* v81: unselected grocery tabs/items must stay readable.
+   Root cause: in dark mode --ink turns near-white (#e8f3ec), but
+   the unselected Groceries/Dine Out switch kept a white surface
+   (background:var(--surface,#fff) — --surface is never defined)
+   with color:inherit, so its label was white-on-white; the
+   sticky category-tab bar likewise kept a light background while
+   unselected tabs took the dark-mode near-white text. Pin both
+   states explicitly in both colour schemes; selected stays the
+   green pill with white text. Item names/suggestions/chips get
+   explicit ink colours so no selected/white colour can leak. */
+.food-inner-switch button{background:#ffffff;color:#0a2e23}
+.food-inner-switch button.active{background:var(--green-700,#177245);color:#ffffff}
+.cat-tab{background:rgba(255,255,255,.92);color:#0a2e23}
+.cat-tab.selected{background:linear-gradient(135deg,var(--green-700),var(--green-500));color:#ffffff}
+.row .name,.row-tap,.need-buy-chip,.chip{color:var(--ink)}
+.suggest-name{color:var(--ink)}
+@media (prefers-color-scheme:dark){
+  .food-inner-switch button{background:rgba(255,255,255,.08);color:#dff3e7;border-color:rgba(255,255,255,.16)}
+  .food-inner-switch button.active{background:var(--green-700,#177245);color:#ffffff}
+  .cat-tabs:not(.money-cat-tabs){background:rgba(11,23,18,.94)}
+  .cat-tab{background:rgba(255,255,255,.08);color:#dff3e7}
+  .cat-tab.selected{background:linear-gradient(135deg,var(--green-700),var(--green-500));color:#ffffff}
+  .shop-delete{background:rgba(255,255,255,.08)}
+}
