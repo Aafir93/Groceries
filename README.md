@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v74:** Loan tab — top person + amount + month one-line add, narrow people list (tap to expand Budget/Actual/End + records), records inline edit/delete, no descriptions.
+
 ## Part 1 — Create your Firebase project (the shared database + login)
 
 1. Go to <https://console.firebase.google.com> and sign in with a Google account.

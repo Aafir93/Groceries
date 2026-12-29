@@ -1746,3 +1746,18 @@ button.end-full-row:active{transform:none}
 .plain-text-edit{background:none!important;border:0!important;box-shadow:none!important;padding:0!important;cursor:pointer;text-decoration:none!important}
 .plain-text-edit:hover{background:none!important;border:0!important;text-decoration:none!important}
 .account-bal.plain-text-edit{font-weight:700}
+
+/* v74: Loan easy — one-line top add, narrow persons tap-expand. */
+.loan-top-form{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.9fr) minmax(0,1fr) 40px;gap:5px;align-items:center}
+.loan-top-form input,.loan-top-form select{min-height:36px;padding:5px 7px;font-size:16px;border:1.5px solid var(--sage-200,#d8e2da);border-radius:9px;background:var(--surface,#fff);color:inherit;min-width:0;width:100%}
+.loan-top-form .btn{min-height:36px;padding:4px 0;font-size:1.05rem}
+.loan-more{margin-top:5px}
+.loan-more summary{font-size:.78rem;font-weight:700;color:var(--muted);cursor:pointer;padding:2px 0}
+.loan-summary-line{display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:.8rem;font-variant-numeric:tabular-nums}
+.loan-summary-line .loan-drag-handle{margin-left:auto;padding:3px 7px}
+.loan-person-row{border-top:1px solid var(--sage-200)}
+.loan-person-line{display:flex;align-items:center;gap:7px;padding:3px 0;font-variant-numeric:tabular-nums}
+.loan-person-toggle{flex:1;min-width:0;display:flex;justify-content:space-between;gap:8px;align-items:center;background:none;border:0;color:inherit;font:inherit;font-size:.88rem;font-weight:700;text-align:left;cursor:pointer;padding:5px 0}
+.loan-person-toggle small{color:var(--muted);font-weight:600;font-size:.74rem;white-space:nowrap}
+.loan-person-body{padding:2px 0 7px 14px}
+@media(max-width:520px){.loan-top-form{grid-template-columns:minmax(0,1.1fr) minmax(0,.85fr) minmax(0,1fr) 38px;gap:4px}.loan-person-body{padding-left:6px}}
