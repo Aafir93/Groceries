@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v95:** Owner Bank balances still "missing" on one phone while loaded on the server: auto-clear corrupt Firestore persistence once (terminate + clearIndexedDbPersistence + reload, online + known owner + our-family only), preserving Firebase Auth login; one-time marker prevents reload loops.
+>
 > **v94:** Bank Restore/save accounts writes sanitized — no undefined fields can fail Firestore with invalid-argument (whitelist account fields, finite rate/marker only, `ignoreUndefinedProperties`); Restore falls back to a direct server read if the local cache read fails.
 >
 > **v93:** Bank Restore balances (owner only, confirm first) writes known balances to our-family only and forces that workspace; small workspace diagnostic on Accounts. Excel accounts reset also writes our-family only for the owner.

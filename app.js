@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v94";
+const APP_VERSION = "v95";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -1184,6 +1184,54 @@ let accountsFetchTimer = null;
 let accountsLoadGen = 0;
 let moneyServerSnapshotFor = null; // fid with a server money snap
 let lastAccountsErrorCode = null;
+// v95: the owner's phone can keep showing balances "missing"
+// even though the server doc is loaded elsewhere: a corrupt
+// Firestore persistence layer / stale pending-write overlay on
+// that one device masks __accounts__. When the known owner in
+// our-family settles as missing while online, clear ONLY
+// Firestore's IndexedDB persistence once (terminate first, as
+// the SDK requires), then reload so balances re-fetch from the
+// server. Firebase Auth persistence is a separate store and is
+// deliberately untouched, so the login survives. A per-user
+// localStorage marker makes this strictly one-time for v95 —
+// if balances are genuinely missing afterwards, no reload loop.
+let firestorePersistenceClearInFlight = false;
+async function maybeClearCorruptFirestorePersistence(fid) {
+  if (DEMO_MODE || !fb || firestorePersistenceClearInFlight) return;
+  if (!fid || fid !== state.familyId ||
+      fid !== DEFAULT_FAMILY_ID || !isOwner() ||
+      !isKnownOwnerIdentity(state.user) ||
+      hasAccountAnchors(state.accounts) ||
+      accountsServerMissingFor !== fid ||
+      !navigator.onLine) return;
+  const uid = state.user && state.user.uid;
+  if (!uid) return;
+  const marker = "fgFirestorePersistenceCleared:v95:" + uid;
+  try {
+    if (localStorage.getItem(marker)) return;
+    // Mark BEFORE clearing/reloading: even if clear fails
+    // (e.g. another tab holds persistence), never loop.
+    localStorage.setItem(marker, String(Date.now()));
+  } catch (e) { return; }
+  firestorePersistenceClearInFlight = true;
+  toast("Refreshing balances…");
+  try { stopSubscriptions(); } catch (e) {}
+  try {
+    if (fb.fsMod.terminate)
+      await withTimeout(fb.fsMod.terminate(fb.db), 5000,
+        "firestore terminate");
+  } catch (e) { console.warn("firestore terminate", e); }
+  try {
+    if (fb.fsMod.clearIndexedDbPersistence)
+      await withTimeout(
+        fb.fsMod.clearIndexedDbPersistence(fb.db), 8000,
+        "firestore persistence clear");
+  } catch (e) {
+    console.warn("firestore persistence clear", e);
+  }
+  // Reload either way: fresh Firestore instance, auth intact.
+  location.reload();
+}
 function applyAccountsData(data, fid, fromServer) {
   if (!data || !hasAccountAnchors(data.accounts)) return false;
   const merged = mergeAccountsWithBackup(data.accounts,
@@ -1230,6 +1278,7 @@ async function loadAccounts(fid, attempt = 0) {
     if (moneyServerSnapshotFor === fid) {
       accountsServerMissingFor = fid; // truly missing: Set balance
       state.accountsLoadError = null;
+      void maybeClearCorruptFirestorePersistence(fid);
     } else {
       state.accountsLoadError = lastAccountsErrorCode ||
         state.authErrorCode || "snapshot-timeout";
@@ -1308,6 +1357,7 @@ function ensureMoneySubscription() {
         accountsServerMissingFor = fid;
         state.accountsLoadError = null;
         state.accountsLoaded = true;
+        void maybeClearCorruptFirestorePersistence(fid);
       }
     }
     // Dedupe is keyed by workspace, and never drops a snapshot
