@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v54";
+const APP_VERSION = "v55";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -4588,18 +4588,31 @@ function sectionHeroHtml(kind) {
   </div>`;
   // No live badge here: render() prepends the single badge.
 }
+// v55: no big summary in Grocery Add. Only a compact
+// need-to-buy strip (tap -> Shop), then search + categories.
+// The small budget stays in the sticky top slot (render()).
+function needToBuyHtml() {
+  const open = (state.items || []).filter((i) => !i.checked);
+  const chips = open.map((i) => `<button type="button"
+      class="need-buy-chip" data-need-buy-shop
+      title="Open in Shop">${esc(i.emoji || "🛒")} ${esc(i.name)}
+      <strong>× ${esc(i.quantity)} ${esc(i.unit || "pcs")}</strong></button>`).join("");
+  return `<div class="need-buy">
+    <div class="need-buy-head"><span>🛒 Need to buy</span>
+      <strong>${open.length} item${open.length === 1 ? "" : "s"}</strong></div>
+    ${open.length ? `<div class="need-buy-list">${chips}</div>`
+      : `<div class="need-buy-empty">Nothing yet — tap an item below.</div>`}
+  </div>`;
+}
 function addView() {
-  return sectionHeroHtml("groceries") + `
-    <h2>🛒 Add Groceries</h2>
-    <div class="card form-grid">
-      <label class="field">Search products
-        <input id="add-search" placeholder="Type name — e.g. milk, chkn… tap suggestion or Enter"
+  return needToBuyHtml() + `
+    <div class="card form-grid add-compact">
+      <label class="field"><span class="sr-only">Search products</span>
+        <input id="add-search" aria-label="Search products"
+               placeholder="🔎 Search — e.g. milk, chkn… tap or Enter"
                value="${esc(state.addSearch)}" autocomplete="off">
       </label>
       ${categoryTabsHtml(state.addCategory, "add-cat")}
-      <p class="hint" style="margin:0">Each category tab shows its own
-        list. Tap a product to add it with its preset details; tap a
-        price or quantity to edit it right there. ✏️ renames a category.</p>
     </div>
     ${state.showNewProduct ? newProductFormHtml() : ""}
     <div id="add-results">${addResultsHtml()}</div>
@@ -4692,6 +4705,9 @@ function bindAddResults() {
 }
 
 function bindAdd() {
+  $$("[data-need-buy-shop]").forEach((b) => b.onclick = () => {
+    state.tab = "shop"; render();
+  });
   const search = $("#add-search");
   search.addEventListener("keydown", async (e) => {
     if (e.key !== "Enter") return;

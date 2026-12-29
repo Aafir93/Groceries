@@ -914,3 +914,7 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 ## v54
 - Inside Groceries & Dine Out, the top part is frozen/sticky under the app header while scrolling BOTH inner tabs: Groceries | Dine Out inner tabs + month selector + budget card + freeze pane stay visible together, compact (smaller tabs/month/budget/freeze rows). Grocery category tabs stick below the frozen top, not behind it.
+
+
+## v55
+- Grocery Add: big summary/hero card removed. Add now shows only a compact “Need to buy” strip (unchecked items as small chips, tap opens Shop), search and category tabs, then the compact item list. The small budget remains in the sticky/frozen top with Groceries | Dine Out tabs, month and freeze pane.

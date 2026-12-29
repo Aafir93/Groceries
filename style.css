@@ -1591,3 +1591,16 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
     background:rgba(11,23,18,.94);
     border-bottom-color:rgba(255,255,255,.10)}
 }
+
+
+/* v55: Grocery Add — no big summary, compact need-to-buy */
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.need-buy{margin:2px 0 8px}
+.need-buy-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:900;font-size:.92rem;margin:0 2px 5px}
+.need-buy-head strong{font-size:.82rem;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.need-buy-list{display:flex;flex-wrap:wrap;gap:5px}
+.need-buy-chip{border:1.5px solid var(--sage-200,#d8e2da);background:rgba(20,122,77,.07);color:inherit;font:inherit;font-size:.82rem;font-weight:700;border-radius:999px;padding:4px 9px;cursor:pointer;line-height:1.25}
+.need-buy-chip strong{font-variant-numeric:tabular-nums;white-space:nowrap}
+.need-buy-empty{font-size:.82rem;color:var(--muted);margin:0 2px}
+.add-compact{padding:9px 10px;margin-bottom:8px;gap:7px}
+.add-compact .field{gap:0}
