@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0e3b2e">
-  <meta name="description" content="Our Family Basket — groceries & dine out, petrol and budget. Groceries & Dine Out is shared by the whole family; Petrol and Money are owner-only. Syncs in real time and works offline.">
+  <meta name="description" content="Our Family Basket — groceries & dine out, petrol and budget. Groceries & Dine Out is shared by the whole family; Petrol, Money and Bank are owner-only. Syncs in real time and works offline.">
   <title>Our Family Basket</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon-192.png">
@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=44">
+  <link rel="stylesheet" href="style.css?v=47">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="login-card">
       <img class="login-logo" src="icons/icon-192.png" alt="" width="84" height="84">
       <h1>Our Family Basket</h1>
-      <p class="login-sub">Groceries &amp; Dine Out • Petrol • Money<br><span id="login-mode-sub">Sign in with your family login</span></p>
+      <p class="login-sub">Groceries &amp; Dine Out • Petrol • Money • Bank<br><span id="login-mode-sub">Sign in with your family login</span></p>
 
       <div id="demo-banner" class="demo-banner" hidden>
         <strong>Demo mode</strong> — Firebase is not set up yet, so data
@@ -52,7 +52,7 @@
       <button id="demo-button" class="btn btn-ghost btn-block" type="button" hidden>
         Try the demo
       </button>
-      <p class="login-net"><span class="app-version">v44</span> · <span id="login-net-dot" class="net-dot"></span>
+      <p class="login-net"><span class="app-version">v45</span> · <span id="login-net-dot" class="net-dot"></span>
         <span id="login-net-text">Online</span></p>
     </div>
   </main>
@@ -65,7 +65,7 @@
         <img src="icons/icon-192.png" alt="" width="26" height="26">
         <div>
           <strong>Our Family Basket</strong>
-          <small><span id="header-user"></span> · <span class="app-version">v44</span></small>
+          <small><span id="header-user"></span> · <span class="app-version">v45</span></small>
         </div>
       </div>
       <div class="header-actions">
@@ -91,6 +91,8 @@
         ⛽ Petrol</button>
       <button type="button" data-section="money">
         💰 Money</button>
+      <button type="button" data-section="bank">
+        🏦 Bank</button>
     </div>
     </div>
     <div id="budget-slot" class="budget-slot"></div>
@@ -149,8 +151,21 @@
     <div id="template-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=44"></script>
-  <script src="seed.js?v=44"></script>
-  <script type="module" src="app.js?v=44"></script>
+  <!-- Total Expenses window: click End Balance any month -->
+  <dialog id="expense-dialog" class="template-dialog expense-dialog"
+          aria-label="Total Expenses breakdown">
+    <div class="template-dialog-head">
+      <strong id="expense-dialog-title">🧾 Total Expenses</strong>
+      <span class="save-indicator save-indicator-inline"
+        role="status" aria-live="polite" hidden></span>
+      <button id="expense-dialog-close" class="btn btn-small btn-ghost"
+              type="button" aria-label="Close">✕</button>
+    </div>
+    <div id="expense-dialog-body" class="template-dialog-body"></div>
+  </dialog>
+
+  <script src="config.js?v=47"></script>
+  <script src="seed.js?v=47"></script>
+  <script type="module" src="app.js?v=47"></script>
 </body>
 </html>

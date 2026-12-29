@@ -1,6 +1,6 @@
 # Our Family Basket — your own installable family app
 
-**Groceries & Dine Out • Petrol • Money** — Groceries & Dine Out is the only shareable tab; Petrol and Money are owner-only.
+**Groceries & Dine Out • Petrol • Money • Bank** — Groceries & Dine Out is the only shareable tab; Petrol, Money and Bank are owner-only.
 
 A shared family grocery list that:
 
@@ -869,3 +869,16 @@ Money remains owner-only.
 ## v44
 - SL transfer exchange rate is now clearly visible and editable in both directions (Saudi → SL and SL → Saudi), prefilled with the manual rate (1 SAR = 80 LKR), with a live preview: LKR amount sent / SAR received (LKR ÷ rate), charges, and exactly what each bank account will do. Accounts, Money Transfer rows and the SL ledger still adjust automatically; editing a transfer shows its rate (prefilled manual if missing).
 - Groceries & Dine Out graph split fixed: individual 🛒/🍽️ values no longer show misleading 0 while combined is nonzero. Recorded app split is shown; when one side is recorded and the combined sheet total is known, the remainder is the other side (Dec 2026: dine out 100 recorded, groceries = 2,773.52 − 100 = 2,673.52). Past sheet-only months with no recorded split show combined only, labelled "split not recorded"; manual/sheet remainder is labelled unallocated. Same split in the budget pool card and month strip.
+
+## v45
+- Click End Balance for any month (frozen hero, Money Summary hero / Total Expenses / End Balance stats, forecast chips + list, End Balance chart bars) opens a Total Expenses window for that month: End Balance + Total Expenses (forecasted) summary, then every expense item grouped as in the sheet (Living Country, Wedding, Other, Investment, Transfer, Budget Adjustment) with Budget / Actual / Bal. Budget and Actual are editable instantly in the window (auto-save + ↩ Undo, Total Expenses and End Balance update live; actual edits adjust the sheet base so recorded entries never double-count; transfer/adjustment actuals are derived and read-only). Frozen months open read-only with a 🔒 note.
+- Click outside any open window/panel hides it back to the UI: Total Expenses / template / confirm / amount dialogs (backdrop), month picker, share panel, Money More, Add entry, quick-add panel, Money search results, expanded detail forms, new-item / new-product forms, forecast list. Esc closes panels too; clicks inside a panel or on its opener button never close it.
+- Scroll position is remembered per tab/section/inner tab/month view (Groceries tabs, Dine Out, Petrol month, Money month + category): scroll somewhere, go to another tab, come back and the same scroll area shows instead of jumping to the top.
+
+## v46
+- Groceries & Dine Out history graph moved to the LAST part (bottom) of both inner tabs, not the top under the budget card.
+- End Balance strip is narrow/compact: a grid of small chips with month + rounded amount + ▲/▼ delta, 12 months visible at once on a phone (6 across × 2 rows; 4 × 3 on very small phones, 7 across on wider screens). Extra months scroll/drag vertically inside the strip; full amount is in the chip title and the Total Expenses window a tap still opens. Scroll position of the strip is preserved across re-renders.
+
+## v47
+- Bank details have their own owner-only top tab (Groceries & Dine Out | Petrol | Money | Bank): all accounts, Total in hand / Variance, transfer form (From/To, 1 SAR = ? LKR, charges with 0.57/1.15 internal presets), SL transfer ledger and manual exchange rate. Bank card removed from Money main; a compact Bank link with Total/Variance jumps there.
+- Money sheet very compact: tighter rows/cards/spacing and compact summary, still readable; frozen header/search/category tabs preserved.

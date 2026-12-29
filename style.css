@@ -1387,3 +1387,94 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .food-chart-val{font-size:.78rem;font-weight:700;white-space:nowrap}
 .petrol-bar.groceries{background:#2e9e62}
 .petrol-bar.dineout{background:#e08a1e}
+
+/* v45: End Balance -> Total Expenses window, outside-click close,
+   scroll memory per tab/section/month */
+.endbar-click{background:none;border:0;color:inherit;text-align:left;cursor:pointer;padding:0;font:inherit;min-width:0}
+.endbar-click:active{opacity:.85}
+.summary-hero-click{display:block;width:100%;text-align:left;border:0;cursor:pointer;font:inherit}
+.summary-stat-click strong{display:block}.summary-stat-click{text-align:left;border:0;cursor:pointer;font:inherit;color:inherit;width:100%}
+.end-bar-click{background:none;border:0;cursor:pointer;font:inherit;color:inherit;padding:0}
+.expense-dialog{width:min(96vw,640px)}
+.expense-summary{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin:12px 0 4px}
+.expense-summary>div{background:var(--surface-2,#f4f7f5);border-radius:12px;padding:10px;min-width:0}
+.expense-summary span,.expense-summary small{display:block;color:var(--muted);font-size:.72rem;font-weight:700}
+.expense-summary strong{display:block;font-size:1.02rem;margin:2px 0;font-variant-numeric:tabular-nums;white-space:nowrap}
+.expense-frozen{background:#fff3cd;border:1.5px solid #e0a800;color:#664d03;border-radius:12px;padding:10px 12px;font-weight:600}
+.expense-row{display:grid;grid-template-columns:minmax(0,1.5fr) .95fr .95fr .8fr;gap:6px;align-items:center;padding:5px 0;border-top:1px solid var(--sage-200);font-size:.9rem}
+.expense-head{position:sticky;top:0;z-index:3;background:#fff;font-weight:800;color:var(--green-900);border-top:0;border-bottom:2px solid var(--sage-200);padding:8px 0}
+.expense-head .expense-cell{text-align:right}
+.expense-name{min-width:0;overflow-wrap:anywhere}
+.expense-cell{text-align:right;font-variant-numeric:tabular-nums;min-width:0}
+.expense-amt{width:100%;max-width:118px;text-align:right;font:inherit;font-weight:700;padding:6px 8px;min-height:36px}
+.expense-ro{display:inline-block;padding:6px 2px;color:var(--muted);font-weight:700}
+.expense-bal{font-weight:700}
+.expense-section{margin-top:14px}
+.expense-section-head{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-weight:900;color:var(--green-900);background:rgba(20,122,77,.08);border-radius:10px;padding:8px 10px;font-variant-numeric:tabular-nums}
+.expense-group-head{font-weight:800;margin:10px 0 2px;color:var(--green-700)}
+.expense-total{display:grid;grid-template-columns:minmax(0,1.5fr) .95fr .95fr .8fr;gap:6px;position:sticky;bottom:0;background:#0f5132;color:#fff;font-weight:900;border-radius:12px;padding:12px 10px;margin:14px 0 4px;font-variant-numeric:tabular-nums}
+.expense-total span:not(:first-child){text-align:right}
+@media(max-width:520px){.expense-summary{grid-template-columns:1fr}.expense-row,.expense-total{grid-template-columns:minmax(0,1.25fr) .95fr .95fr .75fr;font-size:.84rem}.expense-amt{padding:6px 5px}}
+@media(prefers-color-scheme:dark){.expense-head{background:#14261e}.expense-summary>div{background:rgba(255,255,255,.06)}}
+
+/* v46: narrow End Balance grid — 12 months visible on a phone
+   (6 across x 2 rows; 4 x 3 on very small phones), amounts
+   rounded/readable, extra months scroll/drag vertically.
+   Groceries & Dine Out graph sits at the bottom (app.js). */
+.forecast-strip{margin:0 0 10px}
+.forecast-strip-head{margin:0 2px 5px}
+.forecast-strip-title{font-size:.85rem}
+.forecast-chips{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));
+  gap:5px;overflow-y:auto;overflow-x:hidden;max-height:112px;
+  padding:2px;scroll-snap-type:y proximity;scrollbar-width:thin;
+  touch-action:pan-y}
+.forecast-chips::-webkit-scrollbar{display:block;width:4px}
+.forecast-chip{padding:5px 2px;border-radius:10px;text-align:center;
+  gap:0;min-width:0;box-shadow:none;scroll-snap-align:start;
+  align-content:center}
+.forecast-chip.selected{box-shadow:0 4px 12px rgba(20,122,77,.25)}
+.fc-month{font-size:.62rem;white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis;line-height:1.25}
+.fc-end{font-size:.74rem;white-space:nowrap;line-height:1.25;
+  font-variant-numeric:tabular-nums}
+.fc-add-month{font-size:.68rem;color:var(--green-700)}
+.fc-delta{font-size:.58rem;white-space:nowrap;line-height:1.25;
+  font-variant-numeric:tabular-nums}
+.forecast-hint{font-size:.72rem;margin-top:3px}
+@media(max-width:380px){
+  .forecast-chips{grid-template-columns:repeat(4,minmax(0,1fr));
+    max-height:168px}
+  .fc-month{font-size:.68rem}.fc-end{font-size:.82rem}
+  .fc-delta{font-size:.64rem}
+}
+@media(min-width:640px){
+  .forecast-chips{grid-template-columns:repeat(7,minmax(0,1fr))}
+  .fc-end{font-size:.85rem}.fc-month{font-size:.7rem}
+}
+
+/* v47 — Bank tab + very compact Money sheet (readable) */
+.section-switcher button{font-size:.86rem;padding:10px 2px;white-space:nowrap}
+.bank-jump{margin:0 0 10px;padding:8px;font-weight:700}
+.bank-sheet .card{padding:10px 12px;margin-bottom:10px}
+.money-sheet{font-size:.92rem}
+.money-sheet .card{padding:9px 11px;margin-bottom:8px;border-radius:14px}
+.money-sheet .summary-prev{padding:11px}
+.money-sheet .summary-prev-head{margin-bottom:6px}
+.money-sheet .summary-hero{padding:10px 12px;margin-bottom:8px;border-radius:12px}
+.money-sheet .summary-hero strong{font-size:1.45rem;margin:2px 0}
+.money-sheet .summary-stats{gap:6px;margin-bottom:8px}
+.money-sheet .summary-stat{padding:7px 9px;border-radius:10px}
+.money-sheet .summary-stat strong{font-size:.98rem}
+.money-sheet .bva-row{padding:4px 3px;font-size:.86rem;gap:4px}
+.money-sheet .group-title,.money-sheet .section-label{margin:10px 0 4px;font-size:.9rem}
+.money-sheet .row{padding:6px 8px;margin-bottom:5px}
+.money-sheet .money-actions{gap:5px;margin:6px 0}
+.money-sheet .money-actions .btn,.money-sheet .btn-small{padding:5px 9px;font-size:.82rem}
+.money-sheet .freeze-bar{padding:7px 10px;font-size:.86rem}
+.money-sheet .forecast-strip{margin-bottom:8px}
+.money-sheet .form-grid{gap:7px}
+.money-sheet .field{gap:3px;font-size:.85rem}
+.money-sheet input,.money-sheet select{padding:8px 9px}
+@media(max-width:480px){.section-switcher button{font-size:.78rem}
+ .money-sheet .bva-row{font-size:.8rem;padding:3px 2px}
+ .money-sheet .summary-hero strong{font-size:1.3rem}}
