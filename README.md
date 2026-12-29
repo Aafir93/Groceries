@@ -1,6 +1,6 @@
 # Our Family Basket — your own installable family app
 
-**Groceries & Dine Out • Petrol • Money • Bank** — Groceries & Dine Out is the only shareable tab; Petrol, Money and Bank are owner-only.
+**Groceries & Dine Out • Petrol • Money • Loan • Bank** — Groceries & Dine Out is the only shareable tab; Petrol, Money, Loan and Bank are owner-only.
 
 A shared family grocery list that:
 
@@ -9,7 +9,7 @@ A shared family grocery list that:
 - keeps working offline and syncs when you're back online,
 - has three top-level sections — **🛒 Groceries & Dine Out**
   (the only shareable tab; inner **🛒 Groceries**
-  Add/List/Shop/Products/History + **🍽️ Dine Out**, one shared
+  Add/Shop/History + **🍽️ Dine Out**, one shared
   Groceries & Dine Out budget), **⛽ Petrol** (owner only, linked
   to Money Transportation → Petrol budget/actual with dated fill
   records) and **💰 Money** (owner only; income, expenses, loans,
@@ -889,3 +889,17 @@ Money remains owner-only.
 
 ## v49
 Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze status; End Balance window recorded items only + Add expense search; compact grocery rows.
+
+
+## v50
+- 🤝 Loan top tab (owner-only): per-person borrowed/repaid/cumulative balance, forecast repayment/borrowing schedule by month, detail records (date, amount, SAR/LKR, rate, actual/forecast, note). Posting to Money creates the signed loan entry (actual) or adjusts that month's Loan Budget (forecast repayment negative); uncheck post for sheet items already recorded (detail only, no double-count). Rate-change adjustment: LKR principal borrowed at one rate, returned at another — gain/loss SAR = LKR/borrowed rate − LKR/return rate, recorded in Income → Loan-Rate Change (row 16), actual or forecast. Delete reverses the posting; Undo restores.
+- Money shows ONE Loan line (balance, forecast repay/borrow, month Budget/Actual) linking to the Loan tab; per-person rows no longer clutter Money.
+- Groceries inner tabs are Add | Shop | History only — List and Products tabs removed, no data loss (catalogue presets still power Add search/select, items still tick off in Shop, History Buy again returns items to Shop).
+- Groceries & Dine Out: compact budget card + small 6-month graph at the TOP.
+- Freeze verified: Confirm & Freeze (Money only) freezes budget + actual + Loan detail + Groceries/Dine Out + Petrol for that month; past months auto-freeze budget too.
+- End Balance window: frozen top (summary + all forecast End Balance chips, tap to switch month) and a Loan detail section for the month included in the forecast totals.
+
+## v51
+
+- Removed Variance (Actual End − Budget End) display everywhere (summary, hero, adjustment row); bank Variance tally kept.
+- Confirm & Freeze / Unfreeze button at right corner of Money freeze bar.

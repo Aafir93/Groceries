@@ -1489,3 +1489,46 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .row .icon-btn,.row .add-btn{min-width:38px;min-height:38px}
 .suggest-row{padding:7px 10px;margin-bottom:5px;min-height:40px}
 .expense-add{margin:12px 0;padding:10px;border:1px dashed var(--border,#ccc);border-radius:12px}
+
+/* v50: Loan tab, compact top budget+graph, expense window frozen top */
+.food-top-budget{padding:8px 11px;margin-bottom:6px}
+.food-top-budget-row{display:flex;align-items:center;gap:8px}
+.food-top-budget-title{font-weight:900;font-size:.9rem;flex:1;min-width:0}
+.food-top-budget-row strong{font-variant-numeric:tabular-nums;white-space:nowrap}
+.food-top-progress{height:6px;margin:6px 0 4px}
+.food-top-budget-nums{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.8rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.food-top-graph{padding:8px 11px;margin-bottom:6px}
+.food-top-head{display:flex;justify-content:space-between;gap:8px;font-weight:900;font-size:.85rem;margin-bottom:4px}
+.food-top-head small{color:var(--muted);font-weight:600;font-size:.7rem}
+.food-mini-row{display:grid;grid-template-columns:52px 1fr auto;gap:8px;align-items:center;width:100%;padding:3px 4px;background:none;border:none;border-radius:8px;cursor:pointer;color:inherit;text-align:left;font:inherit}
+.food-mini-row.selected{background:rgba(23,114,69,.10)}
+.food-mini-month{font-weight:800;font-size:.78rem;white-space:nowrap}
+.food-mini-track{display:flex;flex-direction:column;gap:2px;min-width:0}
+.food-mini-track .petrol-bar{height:5px}
+.food-mini-val{font-size:.76rem;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
+.food-mini-val small{color:var(--muted);font-weight:600}
+.loan-one-line{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;text-align:left;background:rgba(20,122,77,.07);border:1.5px solid var(--sage-200,#d8e2da);border-radius:12px;padding:9px 11px;margin:0 0 10px;font:inherit;font-weight:800;color:inherit;cursor:pointer;font-variant-numeric:tabular-nums}
+.loan-one-line small{display:block;color:var(--muted);font-weight:600;font-size:.76rem}
+.money-budget-card .loan-one-line{margin:4px 0}
+.loan-person-field{flex:1;min-width:140px}
+.loan-person-nums{display:flex;gap:12px;flex-wrap:wrap;font-size:.85rem;font-variant-numeric:tabular-nums;margin:4px 0}
+.loan-sched{font-size:.84rem;font-variant-numeric:tabular-nums}
+.loan-sched-head,.loan-sched-row{display:grid;grid-template-columns:1.2fr 1fr 1fr 1fr;gap:6px;padding:4px 2px}
+.loan-sched-head{font-weight:900;color:var(--muted);border-bottom:1.5px solid var(--sage-200)}
+.loan-sched-row{border-top:1px solid var(--sage-200)}
+.loan-sched-row span:not(:first-child),.loan-sched-head span:not(:first-child){text-align:right}
+.loan-post-check{display:flex;gap:8px;align-items:flex-start;font-size:.88rem;font-weight:600}
+.loan-post-check input{width:20px;height:20px;flex:none}
+.expense-top{position:sticky;top:0;z-index:5;background:#fff;padding:8px 0 6px;border-bottom:1.5px solid var(--sage-200)}
+.expense-top .expense-summary{margin-top:0}
+.expense-fc-strip{display:flex;gap:5px;overflow-x:auto;padding:6px 2px 2px;scrollbar-width:thin}
+.expense-fc-chip{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;gap:0;padding:5px 8px;border-radius:10px;border:1.5px solid var(--sage-200);background:var(--surface-2,#f4f7f5);color:inherit;font:inherit;cursor:pointer;font-variant-numeric:tabular-nums}
+.expense-fc-chip span{font-size:.68rem;font-weight:800;color:var(--muted);white-space:nowrap}
+.expense-fc-chip strong{font-size:.8rem;white-space:nowrap}
+.expense-fc-chip.selected{border-color:var(--green-700,#177245);background:rgba(23,114,69,.12)}
+@media(max-width:520px){.expense-summary{grid-template-columns:1fr 1fr 1fr}.expense-summary strong{font-size:.86rem}.loan-sched-head,.loan-sched-row{grid-template-columns:1.1fr .9fr .9fr .9fr;font-size:.78rem}.section-switcher button{font-size:.72rem}}
+@media(prefers-color-scheme:dark){.expense-top{background:#14261e}.expense-fc-chip{background:rgba(255,255,255,.06)}}
+
+/* v51: Confirm & Freeze right corner */
+.money-freeze-bar{position:relative}
+.freeze-corner-btn{margin-left:auto;flex:0 0 auto}

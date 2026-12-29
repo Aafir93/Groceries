@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v49";
+const APP_VERSION = "v51";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -65,7 +65,8 @@ const state = {
   foodInner: "groceries",  // last inner Food tab: groceries | dineout
   petrolMonth: null,       // "YYYY-MM" shown in Petrol, null = current
   expandedPetrolId: null,  // petrol record with edit form open
-  tab: "list",
+  tab: "add", // v50: Add | Shop | History (List/Products tabs removed, data kept)
+  loanMonth: null, loanPerson: "all",
   user: null,              // { uid, username }
   products: [],
   items: [],
@@ -153,7 +154,7 @@ let renderPending = false;
 let lastTypingAt = 0;
 let deferredRenderTimer = null;
 function isMoneyTypingField(el) {
-  return !!(el && (state.section === "money" || state.section === "petrol" || state.section === "bank") &&
+  return !!(el && (state.section === "money" || state.section === "petrol" || state.section === "bank" || state.section === "loan") &&
     (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ||
      el.isContentEditable) &&
     document.querySelector("#view")?.contains(el));
@@ -189,12 +190,14 @@ function scrollViewKey() {
     return "petrol|" + (state.petrolMonth || currentMonthKey());
   if (sec === "bank")
     return "bank|" + (state.moneyMonth || currentMonthKey());
+  if (sec === "loan")
+    return "loan|" + (state.loanMonth || currentMonthKey()) + "|" + state.loanPerson;
   if (sec === "dineout")
     return "dineout|" + (state.foodMonth || currentMonthKey());
   return "groceries|" + state.tab + "|" +
     (state.foodMonth || currentMonthKey()) + "|" +
     (state.tab === "add" ? state.addCategory
-      : state.tab === "products" ? state.productCategory : "");
+      : "");
 }
 let moneyUnsub = null;      // owner-only Money listener (dynamic)
 let moneyFamilyId = null;
@@ -1902,7 +1905,7 @@ function sharePanelHtml() {
       (!state.ownerUid && state.members.length === 1);
     return `<div class="money-sub-row">
       <span class="money-sub-name">${esc(label)}${isSelf ? " (you)" : ""}
-        <small class="money-area">${isFamOwner ? "👑 owner · sees Petrol + Money + Bank"
+        <small class="money-area">${isFamOwner ? "👑 owner · sees Petrol + Money + Loan + Bank"
           : "✏️ editor · Groceries & Dine Out only"}</small></span>
       ${owner && !isSelf ? `<button type="button" class="btn btn-small btn-ghost"
         data-remove-member="${esc(uid)}">Remove</button>` : ""}
@@ -1937,7 +1940,7 @@ function sharePanelHtml() {
     ${switcher}
     <p class="hint" style="margin:0"><strong>Only the
       🛒 Groceries &amp; Dine Out tab is shareable</strong> — editors
-      can view and edit it. <strong>⛽ Petrol, 💰 Money and 🏦 Bank are
+      can view and edit it. <strong>⛽ Petrol, 💰 Money, 🤝 Loan and 🏦 Bank are
       owner-only</strong> — enforced by the database rules, not
       just hidden.</p>
     <div>${memberRows || `<p class="hint">Loading members…</p>`}</div>
@@ -2792,7 +2795,9 @@ const MONEY_STRUCTURE = [
   { type: "loan", groups: [
     { key: "loan", name: "Loan", emoji: "🤝", subs: [
       "Dheen", "Safnas", "Hafik", "Rasad", "Rayees", "Mufazir",
-      "Abdullah", "Short Term (Splitwise)", "Father", "Selma", "Mujees",
+      "Abdullah", "Short Term (Splitwise)", "Rasad SL", "Dheen (other)",
+      "Mufazir SL", "Father", "Ashri", "Saheer bro", "Selma", "Asam",
+      "Fahad", "Abi", "Nafi", "Hafrath", "Mujees",
       "Rusana Aunty", "Deposit", "Other"] } ] },
   { type: "investment", groups: [
     { key: "investment", name: "Investment", emoji: "📈", subs: [
@@ -3249,6 +3254,20 @@ const SUB_ROW = { "Salary":13,"Item Sold":14,"Selma's Income":15,
   "Degree":117,"Professional (MRICS & etc)":118,"Sathka / Zakath":121,
   "Real Estate":128,"Vellamai":129 };
 const LOAN_ROW_START = 24;
+// Sheet loan rows 24-47 in order (Father is row 35, not 32 —
+// the short person list must never be index-mapped blindly).
+const LOAN_SHEET_ROWS = { "Dheen":24, "Safnas":25, "Hafik":26,
+  "Rasad":27, "Rayees":28, "Mufazir":29, "Abdullah":30,
+  "Short Term (Splitwise)":31, "Rasad SL":32, "Dheen (other)":33,
+  "Mufazir SL":34, "Father":35, "Ashri":36, "Saheer bro":37,
+  "Selma":38, "Asam":39, "Fahad":40, "Abi":41, "Nafi":42,
+  "Hafrath":43, "Mujees":44, "Rusana Aunty":45, "Deposit":46,
+  "Other":47 };
+function loanSheetRow(sub) {
+  const hit = Object.entries(LOAN_SHEET_ROWS).find(([n]) =>
+    n.toLowerCase() === String(sub || "").toLowerCase());
+  return hit ? hit[1] : null;
+}
 function eqSum(rows, field, comp) {
   return (SHEET_EQ[rows] || []).reduce((t, r) => {
     let v = comp[r] ? (Number(comp[r][field]) || 0) : 0;
@@ -3373,7 +3392,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
     for (const g of allMoneyGroups())
       for (const sub of g.subs) {
         const r = SUB_ROW[sub] ||
-          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
+          (g.key === "loan" ? loanSheetRow(sub) : null);
         if (r && !comp[r]) comp[r] = {
           budget: Number(state.budgets[budgetKey(g.key, sub)]) || 0,
           actual: 0 };
@@ -4005,6 +4024,8 @@ async function editFoodPoolBudget() {
 // Out actuals are shown separately plus combined vs budget.
 // Tap a month to view it.
 function foodHistoryChartHtml() {
+  // v50: SMALL graph at the TOP (own compact design) — one line
+  // per month: combined bar vs budget + split amounts.
   const cur = currentMonthKey(), sel = selectedFoodMonth();
   const rows = [];
   for (let i = 5; i >= 0; i--) {
@@ -4013,58 +4034,46 @@ function foodHistoryChartHtml() {
     const f = foodSplitDisplay(ym, st);
     rows.push({ ym, budget: st.budget || 0, spent: st.spent || 0,
                 groceries: f.groceries, dineout: f.dineout,
-                splitUnavailable: f.splitUnavailable,
-                unallocated: f.unallocated, derived: f.derived });
+                splitUnavailable: f.splitUnavailable });
   }
-  const max = Math.max(1, ...rows.flatMap((r) =>
-    [r.budget, r.spent, r.groceries, r.dineout]));
-  const bar = (cls, v) => `<span class="petrol-bar ${cls}" style="width:${Math.round(v / max * 100)}%"></span>`;
-  const line = (label, cls, v, extra = "") => `<span class="food-chart-line"><span class="food-chart-label">${label}</span><span class="food-chart-track">${bar(cls, v)}</span><span class="food-chart-val">${money(v)}${extra}</span></span>`;
-  return `<div class="card">
-    <div class="section-label" style="margin:0">📊 Groceries &amp; Dine Out History — Last 6 Months</div>
+  const max = Math.max(1, ...rows.flatMap((r) => [r.budget, r.spent]));
+  return `<div class="card food-top-graph" aria-label="Groceries and Dine Out last 6 months">
+    <div class="food-top-head"><span>📊 Last 6 months</span>
+      <small>light = budget · dark = spent · tap month</small></div>
     ${rows.map((r) => `<button type="button"
-      class="petrol-chart-row food-chart-row ${r.ym === sel ? "selected" : ""}"
+      class="food-mini-row ${r.ym === sel ? "selected" : ""}"
       data-food-month-set="${r.ym}">
-      <span class="petrol-chart-name">${esc(monthLabel(r.ym).replace(/ (\d{4})$/, " ’$1").replace(/(\w{3})\w*/, "$1"))}</span>
-      <span class="petrol-chart-bars">
-        ${r.splitUnavailable
-          ? `<span class="food-chart-line"><span class="food-chart-label">🛒🍽️</span><span class="food-chart-track"></span><span class="food-chart-val">split not recorded</span></span>`
-          : `${line("🛒", "groceries", r.groceries)}${line("🍽️", "dineout", r.dineout)}${Math.abs(r.unallocated) > 0.005 ? `<span class="food-chart-line"><span class="food-chart-label">＋</span><span class="food-chart-track"></span><span class="food-chart-val">sheet/manual ${money(r.unallocated)} unallocated</span></span>` : ""}`}
-        <span class="food-chart-line"><span class="food-chart-label">Σ</span><span class="food-chart-track">${bar("budget", r.budget)}${bar("actual" + (r.spent > r.budget && r.budget ? " over" : ""), r.spent)}</span><span class="food-chart-val">${money(r.spent)}${r.budget ? " / " + money(r.budget) : ""}</span></span>
+      <span class="food-mini-month">${esc(monthLabel(r.ym).replace(/ (\d{4})$/, " ’$1").replace(/(\w{3})\w*/, "$1"))}</span>
+      <span class="food-mini-track">
+        <span class="petrol-bar budget" style="width:${Math.round(r.budget / max * 100)}%"></span>
+        <span class="petrol-bar actual${r.spent > r.budget && r.budget ? " over" : ""}" style="width:${Math.round(r.spent / max * 100)}%"></span>
       </span>
+      <span class="food-mini-val">${money(r.spent)}${r.budget ? " / " + money(r.budget) : ""}${
+        r.splitUnavailable ? "" : ` <small>🛒${money(r.groceries)} 🍽️${money(r.dineout)}</small>`}</span>
     </button>`).join("")}
-    <p class="hint" style="margin:6px 0 0">🛒 Groceries actual · 🍽️ Dine Out actual · Σ combined: light bar = budget, dark bar = actual. Past sheet months with no app split show combined only. Tap a month to view it.</p>
   </div>`;
 }
-
 function foodPoolCardHtml() {
+  // v50 compact top budget: one small line + thin progress.
   const ym = selectedFoodMonth();
   const st = foodPoolStatus(ym);
-  const editBtn = isOwner()
-    ? `<button type="button" class="btn btn-small ${st.budget ? "btn-ghost" : ""}"
-         data-edit-food-pool>${st.budget ? "Edit" : "Set budget"}</button>`
-    : "";
-  const head = `<div class="budget-head"><span>🛒 Groceries &amp; Dine Out Budget —
-    ${esc(monthLabel(ym))}</span>${editBtn}</div>`;
   const split = foodSplitDisplay(ym, st);
-  const numbers = `<div class="pool-numbers">
-      ${split.splitUnavailable
-        ? `<span>🛒🍽️ split not recorded</span>`
-        : `<span>🛒 ${money(split.groceries)}</span>
-      <span>🍽️ ${money(split.dineout)}</span>${Math.abs(split.unallocated) > 0.005 ? `<span>＋ ${money(split.unallocated)} unallocated</span>` : ""}`}
-      <span>Spent <strong>${money(st.spent)}</strong>${
-        st.budget ? ` / ${money(st.budget)}` : ""}</span>
-    </div>`;
-  if (!st.budget) return `<div class="card budget-card">${head}${numbers}</div>`;
-  const remaining = st.remaining;
-  const pct = Math.min(100, Math.round(st.spent / st.budget * 100));
-  return `<div class="card budget-card">${head}
-    <div class="budget-remaining ${remaining < 0 ? "over" : ""}">
-      ${remaining < 0 ? mnySigned(remaining) + " remaining"
-                       : money(remaining) + " remaining"}</div>
-    <div class="progress-wrap"><div class="progress-bar ${remaining < 0 ? "over" : ""}"
-      style="width:${pct}%"></div></div>
-    ${numbers}</div>`;
+  const pct = st.budget ? Math.min(100, Math.round(st.spent / st.budget * 100)) : 0;
+  return `<div class="card budget-card food-top-budget">
+    <div class="food-top-budget-row">
+      <span class="food-top-budget-title">🛒🍽️ ${esc(monthLabel(ym))} budget</span>
+      <strong class="${st.remaining < 0 ? "neg" : ""}">${
+        st.budget ? mnySigned(st.remaining) + " left" : "no budget"}</strong>
+      ${isOwner() ? `<button type="button" class="btn btn-small btn-ghost"
+        data-edit-food-pool>${st.budget ? "Edit" : "Set"}</button>` : ""}
+    </div>
+    ${st.budget ? `<div class="progress-wrap food-top-progress"><div class="progress-bar ${st.remaining < 0 ? "over" : ""}" style="width:${pct}%"></div></div>` : ""}
+    <div class="food-top-budget-nums">
+      <span>Spent <strong>${money(st.spent)}</strong>${st.budget ? " / " + money(st.budget) + " (" + pct + "%)" : ""}</span>
+      ${split.splitUnavailable ? `<span>split not recorded</span>`
+        : `<span>🛒 ${money(split.groceries)} · 🍽️ ${money(split.dineout)}</span>`}
+    </div>
+  </div>`;
 }
 async function editBudget() {
   const entered = await amountDialog({
@@ -4166,8 +4175,12 @@ function render(opts) {
   // Editors never see Petrol/Money (Money rules enforce it
   // server-side too; Petrol records live in Money).
   if (!isOwner() && (state.section === "money" ||
-      state.section === "petrol" || state.section === "bank"))
+      state.section === "petrol" || state.section === "bank" ||
+      state.section === "loan"))
     state.section = "groceries";
+  // v50: List/Products tabs removed — old state lands on Add.
+  if (state.tab === "list" || state.tab === "products")
+    state.tab = "add";
   const viewKey = scrollViewKey();
   const viewChanged = lastScrollKey !== null && viewKey !== lastScrollKey;
   if (viewChanged) scrollPositions[lastScrollKey] = window.scrollY;
@@ -4180,17 +4193,19 @@ function render(opts) {
   $$("[data-section]").forEach((b) => {
     b.hidden = (b.dataset.section === "money" ||
       b.dataset.section === "petrol" ||
-      b.dataset.section === "bank") && !isOwner();
+      b.dataset.section === "bank" ||
+      b.dataset.section === "loan") && !isOwner();
     b.classList.toggle("active", b.dataset.section === topSection);
   });
   const switcher = $(".section-switcher");
   if (switcher) switcher.style.gridTemplateColumns =
-    isOwner() ? "1.55fr .8fr .85fr .8fr" : "1fr";
+    isOwner() ? "1.5fr .72fr .78fr .72fr .72fr" : "1fr";
   const tabBar = $(".tab-bar");
   if (tabBar) tabBar.hidden = state.section !== "groceries";
   document.body.classList.toggle("dineout-section",
     state.section === "dineout" || state.section === "money" ||
-    state.section === "petrol" || state.section === "bank");
+    state.section === "petrol" || state.section === "bank" ||
+    state.section === "loan");
   $$(".tab-bar button").forEach((b) =>
     b.classList.toggle("active", b.dataset.tab === state.tab));
   const open = state.items.filter((i) => !i.checked).length;
@@ -4202,9 +4217,11 @@ function render(opts) {
   // (same budget, same spent/remaining in both). Money has its
   // own End Balance hero; no duplicate budget card there.
   const slotHtml = (state.section === "money" ||
-      state.section === "petrol" || state.section === "bank") ? "" :
+      state.section === "petrol" || state.section === "bank" ||
+      state.section === "loan") ? "" :
     foodInnerSwitchHtml() + foodMonthSelectorHtml() +
-    foodPoolCardHtml() + foodFreezeBarHtml(selectedFoodMonth());
+    foodPoolCardHtml() + foodHistoryChartHtml() +
+    foodFreezeBarHtml(selectedFoodMonth());
 
   // Compose the WHOLE view first, set innerHTML ONCE, then bind.
   // The old order bound handlers and THEN prepended the live
@@ -4229,21 +4246,16 @@ function render(opts) {
     contentHtml = moneyView(); binder = bindMoney;
   } else if (state.section === "bank") {
     contentHtml = bankView(); binder = bindBank;
-  } else if (state.tab === "add") {
-    contentHtml = addView(); binder = bindAdd;
-  } else if (state.tab === "list") {
-    contentHtml = listView(); binder = bindList;
+  } else if (state.section === "loan") {
+    contentHtml = loanView(); binder = bindLoan;
   } else if (state.tab === "shop") {
     contentHtml = shopView(); binder = bindShop;
-  } else if (state.tab === "products") {
-    contentHtml = productsView(); binder = bindProducts;
   } else if (state.tab === "history") {
     contentHtml = historyView(); binder = bindHistory;
+  } else {
+    contentHtml = addView(); binder = bindAdd;
   }
-  // v46: Groceries & Dine Out graph is the LAST part of both
-  // inner tabs (bottom), never at the top under the budget card.
-  if (state.section === "groceries" || state.section === "dineout")
-    contentHtml += foodHistoryChartHtml();
+  // v50: small graph + compact budget are at the TOP (slotHtml).
   const viewHtml = shareHtml + bannerHtml + liveHtml + contentHtml;
 
   // Metadata-only snapshots (sync stamps, badge clock) must not
@@ -4375,7 +4387,7 @@ function productRowHtml(prod, freq) {
   const onList = onListItem(prod);
   return `<div class="row">
     <button type="button" class="row-tap" data-add-preset="${esc(prod.id)}"
-            aria-label="Add ${esc(prod.name)} to list">
+            aria-label="Add ${esc(prod.name)} to Shop">
       <span class="emoji">${esc(prod.emoji || "🛒")}</span>
       <span class="main"><span class="name">${esc(prod.name)}</span>
         <span class="meta">per ${esc(prod.unit || "pcs")} ·
@@ -4383,7 +4395,7 @@ function productRowHtml(prod, freq) {
             Number(prod.price) > 0 ? money(prod.price) : "+ price"}</span>
           ${freq ? ` · bought ×${freq.count}` : ""}
           ${prod.shop ? " · " + esc(prod.shop) : ""}
-          ${onList ? ` · <strong>on list × ${esc(onList.quantity)}</strong>` : ""}
+          ${onList ? ` · <strong>in Shop × ${esc(onList.quantity)}</strong>` : ""}
         </span></span>
     </button>
     ${onList ? `<div class="stepper">
@@ -4392,7 +4404,7 @@ function productRowHtml(prod, freq) {
       <button type="button" data-preset-inc="${esc(prod.id)}" aria-label="More">+</button>
     </div>` : `<button type="button" class="icon-btn add-btn"
       data-add-preset="${esc(prod.id)}"
-      aria-label="Add ${esc(prod.name)} to list">➕</button>`}
+      aria-label="Add ${esc(prod.name)} to Shop">➕</button>`}
   </div>`;
 }
 function addResultsHtml() {
@@ -4546,7 +4558,7 @@ function sectionHeroHtml(kind) {
 }
 function addView() {
   return sectionHeroHtml("groceries") + `
-    <h2>🛒 Add Groceries to List</h2>
+    <h2>🛒 Add Groceries</h2>
     <div class="card form-grid">
       <label class="field">Search products
         <input id="add-search" placeholder="Type name — e.g. milk, chkn… tap suggestion or Enter"
@@ -4573,12 +4585,12 @@ async function addPreset(product, delta = 1) {
     // must never look like a dead tap.
     if (qty <= 0) {
       state.items = state.items.filter((i) => i.id !== existing.id);
-      toast(product.name + " removed from list"); render();
+      toast(product.name + " removed from Shop"); render();
       try { await deleteDocById("items", existing.id); }
       catch (err) { console.error(err); toast("Could not remove — check connection."); render(); }
     } else {
       existing.quantity = qty;
-      toast(product.name + " × " + qty + " on list"); render();
+      toast(product.name + " × " + qty + " in Shop"); render();
       try { await updateDocById("items", existing.id, { quantity: qty }); }
       catch (err) { console.error(err); toast("Could not save — check connection."); }
     }
@@ -4592,7 +4604,7 @@ async function addPreset(product, delta = 1) {
       quantity: 1, unit: product.unit || "pcs", shop: product.shop || "",
       price: product.price ?? "", note: ""
     });
-    toast(product.name + " added to list");
+    toast(product.name + " added to Shop");
     return;
   }
   const temp = { id: "tmp-" + uid(), productId: product.id,
@@ -4603,7 +4615,7 @@ async function addPreset(product, delta = 1) {
     createdAt: Date.now(),
     createdBy: state.user ? state.user.username : "" };
   state.items.push(temp);
-  toast(product.name + " added to list"); render();
+  toast(product.name + " added to Shop"); render();
   try {
     const { id: _tempId, ...tempData } = temp;
     const saved = await createDoc("items", tempData);
@@ -4633,7 +4645,7 @@ function bindAddResults() {
     if (!s) return;
     await addItem({ name: s.name, emoji: s.emoji, category: s.category,
       quantity: 1, unit: s.unit, shop: "", price: s.price ?? "", note: "" });
-    toast(s.name + " added to list ✓");
+    toast(s.name + " added to Shop ✓");
     render();
   });
   $$("[data-add-new]").forEach((b) => b.onclick = () => {
@@ -4729,7 +4741,7 @@ function bindAdd() {
           await addPreset(existing, data.quantity);
         } else {
           await addItem({ ...data, note: "" });
-          toast(name + " saved to Products and added to list");
+          toast(name + " saved and added to Shop");
         }
         state.showNewProduct = false;
         state.newProductName = "";
@@ -6267,7 +6279,7 @@ async function setPlanRowAmount(ym, row, field, value) {
     for (const g of allMoneyGroups())
       for (const sub of g.subs) {
         const r = SUB_ROW[sub] ||
-          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
+          (g.key === "loan" ? loanSheetRow(sub) : null);
         if (r === row) found = { type: g.type, group: g.key,
                                  groupName: g.name, sub };
       }
@@ -6477,21 +6489,18 @@ async function addForecastMonth(which = null) {
 function budgetAdjustmentHtml(ym, s) {
   const a = s.adjustment || {};
   const carry = a.carry || 0;
-  const varianceRow = `<div class="bva-row"><span class="bva-name">Variance (Actual End − Budget End)</span>
-      <span class="bva-cell"></span>
-      <span class="bva-cell ${s.variance < 0 ? "money-over" : ""}">${mny(s.variance)}</span>
-      <span class="bva-cell"></span></div>`;
+  // v51: Variance (Actual End - Budget End) display removed.
   // v39: no next-month adjustment trace row/text anywhere.
   // Simple pending/confirmed label only; chain logic unchanged.
   if (isFutureMonth(ym)) {
     const from = s.adjustmentFromPrev;
-    if (!from) return varianceRow;
+    if (!from) return "";
     return `<div class="bva-row bva-adjustment">
       <span class="bva-name">⚖️ Budget Adjustment</span>
       <span class="bva-cell"></span>
       <span class="bva-cell">${from.confirmed ? "✓ confirmed" : "⏳ pending"}</span>
       <span class="bva-cell"></span></div>
-    ${varianceRow}`;
+`;
   }
   return `<div class="bva-row bva-adjustment">
       <span class="bva-name">⚖️ Budget Adjustment
@@ -6507,7 +6516,7 @@ mnySigned(carry)}</span>
       <span class="bva-cell">${a.manual
         ? `<button type="button" class="btn btn-small btn-ghost"
              data-reset-adjustment="${esc(ym)}">↺ auto</button>` : ""}</span></div>
-    ${varianceRow}`;
+`;
 }
 
 // ---------- ＋ New item in Money (custom item per group) ----------
@@ -7064,7 +7073,7 @@ function moneySearchResultsHtml(ym, s) {
       for (const sub of g.subs) {
         if (!sub.toLowerCase().includes(q)) continue;
         const r = SUB_ROW[sub] ||
-          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null);
+          (g.key === "loan" ? loanSheetRow(sub) : null);
         if (!r || seenRows.has(r)) continue;
         seenRows.add(r);
         const v = comp[r] || { budget: 0, actual: 0 };
@@ -7243,16 +7252,29 @@ function budgetVsActualHtml(ym, s) {
     let currentGroup = null, currentKey = null, rows = "";
     const flush = () => {
       if (currentGroup && rows && groupInMoneyTab(currentKey)) {
-        const g = moneyGroupByKey(currentKey) ||
+        const g = currentKey === "loan" ? null
+          : moneyGroupByKey(currentKey) ||
           allMoneyGroups().find((x) => x.name === currentGroup);
         if (g) shownGroups.add(g.key);
         html += groupCard(currentGroup, g, rows);
       }
       rows = "";
     };
+    let loanLineInserted = false;
     for (const l of plan.lines) {
       if (l.isHeader || l.group === "sheet-header") continue;
       if (l.row >= 143) continue; // derived plugs, see summary
+      // v50: Loan detail lives in Loan tab — Money one line only.
+      if (l.group === "loan") {
+        if (!loanLineInserted && groupInMoneyTab("loan")) {
+          if ("Loan" !== currentGroup) {
+            flush(); currentGroup = "Loan"; currentKey = "loan";
+          }
+          rows += loanOneLineHtml(ym, s);
+          loanLineInserted = true;
+        }
+        continue;
+      }
       if (q && !String(l.sub).toLowerCase().includes(q) &&
           !String(l.groupName || "").toLowerCase().includes(q)) continue;
       const gName = l.groupName || l.group;
@@ -7324,6 +7346,11 @@ function budgetVsActualHtml(ym, s) {
   // custom items and ＋ New item per group.
   for (const g of allMoneyGroups()) {
     if (!groupInMoneyTab(g.key)) continue;
+    if (g.key === "loan") {
+      html += groupCard(g.emoji + " " + g.name, null,
+        loanOneLineHtml(ym, s));
+      continue;
+    }
     if (g.type === "transfer" && moneyCatTab().key === "all") continue;
     const subs = g.subs.filter((sub) =>
       !q || sub.toLowerCase().includes(q));
@@ -7349,7 +7376,7 @@ function budgetVsActualHtml(ym, s) {
                 { header: true, close: true })}</div>` : "");
         }
         const r = sub === "SL Bank Charge" ? 136 : (SUB_ROW[sub] ||
-          (g.key === "loan" ? LOAN_ROW_START + g.subs.indexOf(sub) : null));
+          (g.key === "loan" ? loanSheetRow(sub) : null));
         return r ? rowHtml(sub, r, { editable: true,
           item: { name: sub, group: g.key, groupName: g.name,
                   type: g.type } }) : "";
@@ -7378,7 +7405,7 @@ function loanCumulativeHtml(ym) {
   return `<div class="card money-budget-card">
     <div class="budget-head"><span>🤝 Loan balances (cumulative to ${esc(planLabel(ym))})</span></div>
     <p class="hint" style="margin:4px 0">Positive = received / owed back ·
-      negative = paid out more than received.</p>` +
+      negative = paid out more than received. Full detail in 🤝 Loan tab.</p>` +
     rows.map(([name, v]) => `<div class="money-sub-row">
       <span class="money-sub-name">${esc(name)}</span>
       <span class="money-sub-spent ${v < 0 ? "money-over" : "money-in"}">${mny(v)}</span>
@@ -8635,7 +8662,44 @@ function expenseWindowHtml(ym) {
               esc(g.group.name)}</div>` : ""}
         ${g.items.map(rowHtml).join("")}`).join("")}
     </div>`).join("");
+  const allMonths = computeAllMonths();
+  const fcKeys = availableMoneyMonths()
+    .filter((k) => k === currentMonthKey() || isFutureMonth(k));
+  const fcStrip = `<div class="expense-fc-strip" aria-label="Forecast end balances">
+    ${fcKeys.map((k) => {
+      const c = allMonths[k]?.comp[5] || { budget: 0, actual: 0 };
+      const endV = isFutureMonth(k) ? c.budget : c.actual;
+      const short = new Date(k + "-15T12:00:00").toLocaleDateString(
+        undefined, { month: "short", year: "2-digit" });
+      return `<button type="button" class="expense-fc-chip ${k === ym ? "selected" : ""}"
+        data-expense-month="${esc(k)}" title="${esc(planLabel(k))} End ${money(endV)} SAR">
+        <span>${k === currentMonthKey() ? "📍" : "🔮"}${esc(short)}</span>
+        <strong class="${endV < 0 ? "neg" : ""}">${mny(Math.round(endV))}</strong>
+      </button>`;
+    }).join("")}</div>`;
+  const loanT = loanTotals(allMonths, ym);
+  const loanRows = loanT.people.filter((pp) => {
+    const mv = loanPersonMonth(pp.person, ym, allMonths);
+    return Math.abs(mv.budget) > 0.004 || Math.abs(mv.actual) > 0.004 ||
+      Math.abs(pp.cumulative) > 0.004;
+  }).map((pp) => {
+    const mv = loanPersonMonth(pp.person, ym, allMonths);
+    return `<div class="expense-row"><span class="expense-name">🤝 ${esc(pp.person)}
+        <small class="money-area">balance ${mny(pp.cumulative)}</small></span>
+      <span class="expense-cell">${mny(mv.budget)}</span>
+      <span class="expense-cell">${mny(mv.actual)}</span>
+      <span class="expense-cell">${mny(mv.budget - mv.actual)}</span></div>`;
+  }).join("");
+  const loanSection = `<div class="expense-section expense-loan">
+    <div class="expense-section-head"><span>🤝 Loan detail — ${esc(planLabel(ym))}</span>
+      <span>Budget ${mny(s.comp[49]?.budget || 0)} · Actual ${mny(s.comp[49]?.actual || 0)}</span></div>
+    ${loanRows || `<p class="hint" style="margin:6px 0">No loan balance this month.</p>`}
+    <p class="hint" style="margin:6px 0">Balance cumulative ${mny(loanT.cumulative)} SAR ·
+      forecast repay ${mny(loanT.forecastRepay)} · forecast borrow ${mny(loanT.forecastBorrow)}.
+      Loan is inside Total Income / End Balance above — proper forecast includes it.
+      Full schedule in 🤝 Loan tab.</p></div>`;
   return `
+    <div class="expense-top">
     <div class="expense-summary">
       <div><span>${future ? "🔮 Projected End Balance" : "⚖️ End Balance"}</span>
         <strong class="${end < 0 ? "neg" : ""}">${mny(end)}</strong>
@@ -8654,6 +8718,8 @@ function expenseWindowHtml(ym) {
           · Income ${mny(future ? s.totalIncome.budget
                                  : s.totalIncome.actual)}</small></div>
     </div>
+    ${fcStrip}
+    </div>
     ${frozen ? `<p class="expense-frozen">🔒 ${esc(planLabel(ym))} is
       frozen — budget + actual are read-only. Tap 🔓 Unfreeze in
       Money to edit.</p>`
@@ -8665,6 +8731,7 @@ function expenseWindowHtml(ym) {
       <span class="expense-cell">Budget</span>
       <span class="expense-cell">Actual</span>
       <span class="expense-cell">Bal</span></div>
+    ${loanSection}
     ${sections || `<p class="hint">No recorded expenses this month yet — add one below.</p>`}
     ${frozen ? "" : `<div class="expense-add">
       <div class="section-label">＋ Add expense item</div>
@@ -8769,6 +8836,11 @@ function renderExpenseWindow() {
   }
 }
 function bindExpenseWindowControls(root) {
+  $$("[data-expense-month]", root).forEach((b) => b.onclick = () => {
+    state.expenseWindowMonth = b.dataset.expenseMonth;
+    expenseWindowSig = null;
+    renderExpenseWindow();
+  });
   const addSearch = root.querySelector("#expense-add-search");
   if (addSearch) {
     const ym = state.expenseWindowMonth;
@@ -8895,8 +8967,6 @@ function endBalanceHeroHtml(ym, s) {
       : cell(adj.confirmed ? "Adjustment ✓ confirmed"
           : "Adjustment ⏳ pending", mnySigned(adj.carry || 0),
           (adj.carry || 0) < 0 ? "money-over" : "money-in")}
-    ${cell("Variance", mnySigned(s.variance),
-      s.variance < 0 ? "money-over" : "money-in")}
   </div>`;
 }
 // Spacious summary card (previous layout): roomy rows below the
@@ -8925,7 +8995,7 @@ function moneySummaryCardHtml(ym, s) {
     <div class="summary-prev-head"><span>📊 Money Summary — ${esc(planLabel(ym))}</span><span class="meta">${s.plan?.livingWith?"Living: "+esc(s.plan.livingWith):""}</span></div>
     <button type="button" class="summary-hero summary-hero-click" data-end-balance-month="${esc(ym)}" title="Tap: Total Expenses breakdown — identify & edit instantly"><span>${future?"🔮 Projected End Balance":"⚖️ End Balance"} · tap: expenses ›</span>
       <strong class="${main<0?"neg":""}">${mny(main)}</strong>
-      <small>Budget end ${mny(s.endBalance.budget)} · Actual end ${mny(s.endBalance.actual)} · Variance ${mnySigned(s.variance)}</small></button>
+      <small>Budget end ${mny(s.endBalance.budget)} · Actual end ${mny(s.endBalance.actual)}</small></button>
     <div class="summary-stats">
       ${stat("Starting",s.starting)}${stat("Total Income",s.totalIncome)}
       ${stat("Total Expenses",s.totalExpenses,true)}${stat("End Balance",s.endBalance,true)}
@@ -9015,6 +9085,427 @@ function forecastStripHtml(ym) {
       <strong>${esc(monthLabel(nextForecastMonthKey()))}</strong>
       <span></span></button>` : ""}</div>`;
 }
+// ---------- Loan tab (v50, owner-only, detailed) ----------
+// Money keeps ONE Loan line; every person/schedule detail lives
+// here. Sheet signs: borrowed/received +, repaid/given −
+// (rows 24–47, subtotal row 49 inside Total Income). Forecast
+// repayment = negative Budget in that future month; forecast
+// borrowing = positive Budget. Detail records are money docs
+// type:"loanDetail" ledgerOnly (never double-counted); when
+// "post to Money" is on, actuals also create the signed loan
+// entry and forecasts adjust the plan Budget — one undo for all.
+// Rate change (borrowed in SL, returned at another rate): the
+// SAR gain/loss = LKR/borrowRate − LKR/returnRate, recorded in
+// Income → Loan-Rate Change (sheet row 16), actual or forecast.
+function loanDetailRecords() {
+  return state.money.filter((e) => e.type === "loanDetail")
+    .sort((a, b) => (a.date || 0) - (b.date || 0));
+}
+function loanPersonRow(person) {
+  const sheetRow = loanSheetRow(person);
+  if (sheetRow) return sheetRow;
+  for (const plan of Object.values(state.monthPlans))
+    for (const l of plan?.lines || [])
+      if (l.group === "loan" && l.row && !l.isSubtotal &&
+          String(l.sub).toLowerCase() === String(person).toLowerCase())
+        return l.row;
+  return null;
+}
+function loanPersons() {
+  const names = new Map();
+  const add = (n) => { const t = String(n || "").trim();
+    if (t && !names.has(t.toLowerCase())) names.set(t.toLowerCase(), t); };
+  for (const sub of moneyGroups("loan")[0]?.subs || []) add(sub);
+  for (const plan of Object.values(state.monthPlans))
+    for (const l of plan?.lines || [])
+      if (l.group === "loan" && !l.isSubtotal) add(l.sub);
+  for (const e of state.money)
+    if (e.type === "loan" || e.type === "loanDetail") add(e.sub || e.person);
+  return [...names.values()];
+}
+// Budget/actual for one person in one month, from computed rows
+// (plan base + posted entries exactly once; custom persons from
+// their custom lines + entries).
+function loanPersonMonth(person, ym, all) {
+  const c = all[ym];
+  if (!c) return { budget: 0, actual: 0 };
+  const row = loanPersonRow(person);
+  if (row) { const v = c.comp[row] || {};
+    return { budget: round2(v.budget), actual: round2(v.actual) }; }
+  let budget = 0, actual = 0;
+  for (const l of c.lines || [])
+    if (l.custom && l.group === "loan" &&
+        String(l.sub).toLowerCase() === String(person).toLowerCase()) {
+      budget += Number(l.budget) || 0; actual += Number(l.actual) || 0; }
+  for (const e of c.entries || [])
+    if (e.type === "loan" &&
+        String(e.sub).toLowerCase() === String(person).toLowerCase())
+      actual += (e.direction === "borrowed" ? 1 : -1) *
+        Math.abs(Number(e.amountSar ?? e.amount) || 0);
+  return { budget: round2(budget), actual: round2(actual) };
+}
+function loanPersonSummary(person, all, uptoYm) {
+  const months = availableMoneyMonths();
+  let borrowed = 0, repaid = 0, cumulative = 0;
+  let forecastBorrow = 0, forecastRepay = 0;
+  const schedule = [];
+  for (const ym of months) {
+    const v = loanPersonMonth(person, ym, all);
+    if (!/^previous/.test(ym) && ym <= uptoYm) {
+      if (v.actual > 0) borrowed += v.actual;
+      else repaid += -v.actual;
+      cumulative += v.actual;
+    } else if (/^previous/.test(ym)) {
+      cumulative += v.actual;
+      if (v.actual > 0) borrowed += v.actual; else repaid += -v.actual;
+    }
+    if (/^\d{4}-\d{2}$/.test(ym) && ym >= currentMonthKey()) {
+      if (v.budget > 0) forecastBorrow += v.budget;
+      else forecastRepay += -v.budget;
+      if (Math.abs(v.budget) > 0.004 || Math.abs(v.actual) > 0.004)
+        schedule.push({ ym, ...v });
+    }
+  }
+  return { person, borrowed: round2(borrowed), repaid: round2(repaid),
+    cumulative: round2(cumulative),
+    forecastBorrow: round2(forecastBorrow),
+    forecastRepay: round2(forecastRepay), schedule };
+}
+function loanTotals(all, uptoYm) {
+  const people = loanPersons().map((p) =>
+    loanPersonSummary(p, all, uptoYm));
+  const sum = (k) => round2(people.reduce((t, p) => t + p[k], 0));
+  return { people, borrowed: sum("borrowed"), repaid: sum("repaid"),
+    cumulative: sum("cumulative"),
+    forecastBorrow: sum("forecastBorrow"),
+    forecastRepay: sum("forecastRepay") };
+}
+// One-line Loan summary for Money (detail in Loan tab).
+function loanOneLineHtml(ym, s) {
+  const all = computeAllMonths();
+  const t = loanTotals(all, ym);
+  const bal = t.cumulative;
+  return `<button type="button" class="loan-one-line" data-goto-loan
+    title="Open Loan tab — per-person detail & schedule">
+    <span>🤝 Loan · balance ${mny(bal)} SAR
+      <small>${bal > 0.004 ? "owed back" : bal < -0.004 ? "paid extra" : "settled"}
+      · forecast repay ${mny(t.forecastRepay)} · borrow ${mny(t.forecastBorrow)}</small></span>
+    <span>Budget ${mny(s.comp[49]?.budget || 0)} · Actual ${
+      mny(s.comp[49]?.actual || 0)} ›</span></button>`;
+}
+function loanRateGain(lkr, borrowRate, returnRate) {
+  if (!(lkr > 0) || !(borrowRate > 0) || !(returnRate > 0)) return null;
+  return round2(lkr / borrowRate - lkr / returnRate);
+}
+function loanView() {
+  const ym = state.loanMonth || currentMonthKey();
+  const all = computeAllMonths();
+  const t = loanTotals(all, ym);
+  const sel = state.loanPerson || "all";
+  const people = t.people.filter((p) => sel === "all" ||
+    p.person.toLowerCase() === sel.toLowerCase());
+  const active = people.filter((p) =>
+    Math.abs(p.cumulative) > 0.004 || Math.abs(p.borrowed) > 0.004 ||
+    Math.abs(p.repaid) > 0.004 || p.forecastBorrow > 0.004 ||
+    p.forecastRepay > 0.004 || p.schedule.length);
+  const details = loanDetailRecords().filter((e) => sel === "all" ||
+    String(e.person || e.sub).toLowerCase() === sel.toLowerCase());
+  const personOptions = ["all", ...loanPersons()].map((p) =>
+    `<option value="${esc(p)}" ${p === sel ? "selected" : ""}>${
+      p === "all" ? "All people" : esc(p)}</option>`).join("");
+  const stat = (label, v, sub = "") => `<div class="summary-stat">
+    <span>${label}</span><strong class="${v < 0 ? "neg" : ""}">${mny(v)}</strong>
+    <small>${sub}</small></div>`;
+  const schedRows = (p) => p.schedule.length ? `
+    <div class="loan-sched"><div class="loan-sched-head"><span>Month</span>
+      <span>Forecast Budget</span><span>Actual</span><span>Meaning</span></div>
+    ${p.schedule.map((r) => `<div class="loan-sched-row">
+      <span>${esc(planLabel(r.ym))}${r.ym === currentMonthKey() ? " 📍" : " 🔮"}</span>
+      <span>${mny(r.budget)}</span><span>${mny(r.actual)}</span>
+      <span>${r.budget < -0.004 ? "repay / give" :
+        r.budget > 0.004 ? "borrow / receive" : "—"}</span></div>`).join("")}
+    </div>` : `<p class="hint" style="margin:4px 0">No forecast schedule yet — add a forecast repayment/borrowing below.</p>`;
+  const detailRows = details.length ? details.slice().reverse().map((e) => {
+    const d = new Date(e.date || Date.now());
+    const kindLabel = e.kind === "rate-change" ? "⚖️ Rate-change adjustment"
+      : e.kind === "repayment" ? "↩️ Repayment / given" : "🤝 Borrowed / received";
+    return `<div class="row loan-detail-row"><div class="main">
+      <div class="name">${esc(e.person || e.sub)} · ${kindLabel}
+        <small class="money-area">${e.status === "forecast" ? "🔮 forecast" : "actual"}${
+          e.posted ? " · in Money ✓" : " · detail only"}</small></div>
+      <div class="meta">${esc(d.toLocaleDateString(undefined,
+        { day: "numeric", month: "short", year: "numeric" }))}
+        · ${esc(planLabel(monthKeyOf(e.date || Date.now())))}
+        ${e.currency === "LKR" || e.kind === "rate-change"
+          ? ` · ${mny(e.amountOriginal, " LKR")}` : ""}
+        ${e.kind === "rate-change"
+          ? ` · borrowed @ ${esc(e.borrowRate)} → return @ ${esc(e.returnRate)}`
+          : e.rateUsed ? ` · @ ${esc(e.rateUsed)}` : ""}
+        ${e.note ? " · " + esc(e.note) : ""}</div></div>
+      <div class="dineout-amount ${Number(e.amountSar) < 0 ? "neg" : "money-in"}">${
+        mnySigned(e.amountSar, " SAR")}</div>
+      <div class="row-actions"><button type="button" class="icon-btn"
+        data-del-loan-detail="${esc(e.id)}" aria-label="Delete loan detail">🗑️</button></div>
+    </div>`;
+  }).join("") : `<p class="hint">No loan detail records yet. Sheet history above is shown from Money; add borrowed/repayment/rate-change records below.</p>`;
+  return `<div class="money-sheet loan-sheet">
+    <h2>🤝 Loan — Detail &amp; Schedule</h2>
+    <div class="money-month-nav">
+      <button type="button" class="month-arrow" data-loan-month="-1" aria-label="Previous month">‹</button>
+      ${monthPickerHtml("loan", availableMoneyMonths(), ym, planLabel)}
+      <button type="button" class="month-arrow" data-loan-month="1" aria-label="Next month">›</button>
+      <label class="field loan-person-field">Person
+        <select id="loan-person-filter">${personOptions}</select></label>
+    </div>
+    <div class="card summary-prev"><div class="summary-stats">
+      ${stat("Balance (cumulative)", t.cumulative, t.cumulative > 0 ? "owed back" : "settled / paid extra")}
+      ${stat("Borrowed / received", t.borrowed, "actual to " + planLabel(ym))}
+      ${stat("Repaid / given", t.repaid, "actual to " + planLabel(ym))}
+      ${stat("Forecast repay", t.forecastRepay, "budget, current + future")}
+      ${stat("Forecast borrow", t.forecastBorrow, "budget, current + future")}
+    </div>
+    <p class="hint" style="margin:0">Money shows one Loan line; detail is here.
+      Borrowed +, repaid −. Forecast repayments are negative Budget in that
+      month and already count in forecast End Balance. 🔒 Freeze is only in
+      Money — freezing a month freezes Loan detail for that month too.</p></div>
+    ${active.length ? active.map((p) => `<div class="card loan-person-card">
+      <div class="budget-head"><span>🤝 ${esc(p.person)}</span>
+        <span>Balance <strong class="${p.cumulative < 0 ? "neg" : ""}">${mny(p.cumulative)} SAR</strong></span></div>
+      <div class="loan-person-nums">
+        <span>Borrowed ${mny(p.borrowed)}</span><span>Repaid ${mny(p.repaid)}</span>
+        <span>Forecast repay ${mny(p.forecastRepay)}</span>
+        <span>Forecast borrow ${mny(p.forecastBorrow)}</span></div>
+      ${schedRows(p)}</div>`).join("")
+      : `<div class="card empty">No loan balance or schedule for this selection.</div>`}
+    <form id="loan-detail-form" class="card form-grid">
+      <div class="section-label" style="margin:0">＋ Add loan detail</div>
+      <div class="form-row">
+        <label class="field">Person
+          <select name="person">${loanPersons().map((p) =>
+            `<option value="${esc(p)}" ${sel !== "all" &&
+              p.toLowerCase() === sel.toLowerCase() ? "selected" : ""}>${esc(p)}</option>`).join("")}
+            <option value="__new__">＋ New person…</option></select></label>
+        <label class="field">New person name
+          <input name="newPerson" autocomplete="off" placeholder="only if new"></label>
+        <label class="field">Kind
+          <select name="kind">
+            <option value="borrowed">Borrowed / received (+)</option>
+            <option value="repayment">Repayment / given (−)</option>
+            <option value="rate-change">⚖️ Rate-change adjustment (SL)</option>
+          </select></label>
+      </div>
+      <div class="form-row">
+        <label class="field">Date / forecast month
+          <input name="date" type="date" value="${esc(dateInputValue(Date.now()))}" required></label>
+        <label class="field">Status
+          <select name="status"><option value="actual">Actual (done)</option>
+            <option value="forecast">Forecast (planned)</option></select></label>
+        <label class="field">Amount
+          <input name="amount" type="text" data-amount-input inputmode="decimal"
+            required placeholder="0.00"></label>
+        <label class="field">Currency
+          <select name="currency"><option value="SAR">SAR</option>
+            <option value="LKR">LKR</option></select></label>
+        <label class="field">Rate (1 SAR = ? LKR)
+          <input name="rate" type="text" data-amount-input inputmode="decimal"
+            value="${slRate()}"></label>
+      </div>
+      <div class="form-row">
+        <label class="field">Rate-change: borrowed rate
+          <input name="borrowRate" type="text" data-amount-input inputmode="decimal"
+            placeholder="e.g. 88"></label>
+        <label class="field">Rate-change: return rate
+          <input name="returnRate" type="text" data-amount-input inputmode="decimal"
+            placeholder="e.g. 80"></label>
+        <label class="field">Note
+          <input name="note" autocomplete="off" placeholder="optional"></label>
+      </div>
+      <p class="hint" style="margin:0">Rate-change: Amount = LKR principal.
+        Adjustment SAR = LKR ÷ borrowed rate − LKR ÷ return rate
+        (gain + / loss −), recorded in Income → Loan-Rate Change.
+        Forecast repayment sets that month's Loan Budget negative.</p>
+      <label class="loan-post-check"><input type="checkbox" name="post" checked>
+        Post to Money (uncheck only if already in your sheet — detail only, no double-count)</label>
+      <button class="btn btn-primary btn-block" type="submit">Save loan detail</button>
+    </form>
+    <div class="section-label">🧾 Loan detail records</div>
+    ${detailRows}
+  </div>`;
+}
+async function adjustPlanBudgetDelta(ym, row, person, delta) {
+  let plan = state.monthPlans[ym];
+  if (!plan) {
+    plan = { month: ym, label: planLabel(ym),
+      kind: isFutureMonth(ym) ? "forecast" : "current", lines: [] };
+    state.monthPlans[ym] = plan;
+  }
+  if (!Array.isArray(plan.lines)) plan.lines = [];
+  ensurePlanDeltas(plan);
+  let line = row ? plan.lines.find((l) => l.row === row)
+    : plan.lines.find((l) => l.custom && l.group === "loan" &&
+        String(l.sub).toLowerCase() === String(person).toLowerCase());
+  if (!line) {
+    line = row === 16
+      ? { row: 16, type: "income", group: "income",
+          groupName: "Income", sub: "Loan-Rate Change",
+          budget: 0, actual: 0 }
+      : row ? { row, type: "loan", group: "loan", groupName: "Loan",
+          sub: person, budget: 0, actual: 0 }
+      : { custom: true, type: "loan", group: "loan",
+          groupName: "Loan", sub: person, budget: 0, actual: 0 };
+    plan.lines.push(line);
+    plan.lines.sort((a, b) => (a.row || 999) - (b.row || 999));
+  }
+  line.budget = round2((Number(line.budget) || 0) + delta);
+  plan.edited = true;
+  await saveMonthPlan(ym);
+}
+async function addLoanDetail(form) {
+  const fd = new FormData(form);
+  const person = String(fd.get("person")) === "__new__"
+    ? String(fd.get("newPerson") || "").trim()
+    : String(fd.get("person") || "").trim();
+  const kind = String(fd.get("kind") || "borrowed");
+  const status = String(fd.get("status") || "actual");
+  const date = new Date(String(fd.get("date")) + "T12:00:00").getTime();
+  const ym = monthKeyOf(date);
+  const amount = parseAmountInput(fd.get("amount"));
+  const currency = kind === "rate-change" ? "LKR"
+    : String(fd.get("currency") || "SAR");
+  const rate = parseAmountInput(fd.get("rate")) || slRate();
+  const borrowRate = parseAmountInput(fd.get("borrowRate"));
+  const returnRate = parseAmountInput(fd.get("returnRate"));
+  const post = !!fd.get("post");
+  if (!person) { toast("Enter the person name"); return; }
+  if (!Number.isFinite(date) || !(amount > 0)) {
+    toast("Enter date and a valid amount"); return; }
+  if (!guardMonthOpen(ym)) return;
+  let amountSar, signedSar;
+  if (kind === "rate-change") {
+    amountSar = loanRateGain(amount, borrowRate, returnRate);
+    if (amountSar == null || Math.abs(amountSar) < 0.004) {
+      toast("Enter LKR principal + borrowed and return rates (adjustment is not zero)");
+      return; }
+    signedSar = amountSar;
+  } else {
+    amountSar = currency === "LKR" ? lkrToSar(amount, rate)
+      : round2(amount);
+    signedSar = kind === "repayment" ? -amountSar : amountSar;
+  }
+  const beforePlan = state.monthPlans[ym]
+    ? cloneData(state.monthPlans[ym]) : null;
+  const detail = {
+    type: "loanDetail", ledgerOnly: true, group: "loan",
+    person, sub: person, kind, status, date, month: ym,
+    amount: amountSar, amountSar: signedSar,
+    amountOriginal: round2(amount), currency,
+    rateUsed: currency === "LKR" && kind !== "rate-change" ? rate : null,
+    borrowRate: kind === "rate-change" ? borrowRate : null,
+    returnRate: kind === "rate-change" ? returnRate : null,
+    note: String(fd.get("note") || "").trim(),
+    posted: post, linkedEntryId: null, forecastDelta: 0,
+    forecastRow: null, createdAt: Date.now(),
+    addedBy: state.user ? state.user.username : "" };
+  const { doc: savedDetail } = createDocOptimistic("money", detail);
+  const undoDocs = { [savedDetail.id]: null };
+  try {
+    if (post && status === "forecast") {
+      const row = kind === "rate-change" ? 16 : loanPersonRow(person);
+      await adjustPlanBudgetDelta(ym, row, person, signedSar);
+      const d = state.money.find((e) => e.id === savedDetail.id);
+      if (d) { d.forecastDelta = signedSar; d.forecastRow = row; }
+      await updateDocById("money", savedDetail.id,
+        { forecastDelta: signedSar, forecastRow: row });
+    } else if (post) {
+      const entry = kind === "rate-change"
+        ? { type: "income", group: "income", sub: "Loan-Rate Change",
+            row: 16, direction: "", amount: signedSar,
+            amountSar: signedSar, currency: "LKR",
+            amountOriginal: round2(amount), rateUsed: returnRate,
+            date, note: `Loan rate change — ${person}` +
+              (detail.note ? " · " + detail.note : ""),
+            loanDetailId: savedDetail.id, createdAt: Date.now(),
+            addedBy: detail.addedBy }
+        : { type: "loan", group: "loan", sub: person,
+            direction: kind === "repayment" ? "paid" : "borrowed",
+            amount: amountSar, amountSar, currency,
+            amountOriginal: round2(amount),
+            rateUsed: currency === "LKR" ? rate : null,
+            date, note: detail.note, loanDetailId: savedDetail.id,
+            createdAt: Date.now(), addedBy: detail.addedBy };
+      const { doc: savedEntry } = createDocOptimistic("money", entry);
+      undoDocs[savedEntry.id] = null;
+      const d = state.money.find((e) => e.id === savedDetail.id);
+      if (d) d.linkedEntryId = savedEntry.id;
+      await updateDocById("money", savedDetail.id,
+        { linkedEntryId: savedEntry.id });
+    }
+  } catch (err) {
+    console.error(err);
+    toast("Loan detail saved on this phone — will sync when online.");
+  }
+  pushUndoEntry(`Loan detail — ${person} ${kind} ${money(Math.abs(signedSar))}`,
+    { plans: { [ym]: beforePlan }, docs: { money: undoDocs } });
+  state.loanMonth = ym;
+  state.loanPerson = person;
+  toast(post
+    ? `Loan detail saved ✓ Money ${status === "forecast" ? "forecast Budget" : "actual"} updated`
+    : "Loan detail saved ✓ (detail only)");
+  render();
+}
+async function deleteLoanDetail(id) {
+  const detail = state.money.find((e) => e.id === id &&
+    e.type === "loanDetail");
+  if (!detail) return;
+  const ym = detail.month || monthKeyOf(detail.date || Date.now());
+  if (!guardMonthOpen(ym)) return;
+  if (!await confirmDialog(
+    `Delete this loan detail (${detail.person || detail.sub}, ` +
+    `${money(Math.abs(detail.amountSar || 0))} SAR)?` +
+    (detail.posted ? " Its Money posting will be reversed." : ""),
+    "Delete")) return;
+  const beforePlan = state.monthPlans[ym]
+    ? cloneData(state.monthPlans[ym]) : null;
+  const undoDocs = { [id]: cloneData(detail) };
+  if (detail.linkedEntryId) {
+    const linked = state.money.find((e) => e.id === detail.linkedEntryId);
+    if (linked) undoDocs[linked.id] = cloneData(linked);
+  }
+  state.money = state.money.filter((e) => e.id !== id &&
+    e.id !== detail.linkedEntryId);
+  render();
+  try {
+    if (detail.posted && detail.status === "forecast" &&
+        Number(detail.forecastDelta))
+      await adjustPlanBudgetDelta(ym, detail.forecastRow ?? null,
+        detail.person || detail.sub, -Number(detail.forecastDelta));
+    await deleteDocById("money", id);
+    if (detail.linkedEntryId)
+      await deleteDocById("money", detail.linkedEntryId);
+  } catch (err) { console.error(err); }
+  pushUndoEntry("Loan detail delete — " + (detail.person || detail.sub),
+    { plans: { [ym]: beforePlan }, docs: { money: undoDocs } });
+  toast("Loan detail deleted — Money reversed ✓");
+  render();
+}
+function bindLoan() {
+  $$("[data-loan-month]").forEach((b) => b.onclick = () => {
+    const cur = state.loanMonth || currentMonthKey();
+    state.loanMonth = shiftMonth(cur, Number(b.dataset.loanMonth));
+    render();
+  });
+  const filter = $("#loan-person-filter");
+  if (filter) filter.onchange = () => {
+    state.loanPerson = filter.value; render(); };
+  const form = $("#loan-detail-form");
+  if (form) form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await addLoanDetail(form);
+  });
+  $$("[data-del-loan-detail]").forEach((b) => b.onclick = () =>
+    deleteLoanDetail(b.dataset.delLoanDetail));
+}
+
 // ---------- Bank tab (v47, owner-only) ----------
 // All bank details in one tab: accounts, Total in hand /
 // Variance, transfer form + SL ledger, manual SL rate, charges.
@@ -9326,9 +9817,9 @@ function moneyView() {
       ${s.plan && isFutureMonth(ym) ? `<button type="button" class="btn btn-small btn-ghost" data-delete-forecast="${esc(ym)}">🗑️ Delete forecast month</button>` : ""}
     </div>
     ${(() => { const fi=monthFreezeInfo(ym); const adj=s.adjustment||{};
-      return `<div class="card freeze-bar">${fi.frozen
-        ? `🔒 <strong>${esc(planLabel(ym))} frozen</strong> budget + actual + Groceries/Dine Out + Petrol ${fi.confirmed?"(confirmed)":"(auto after 7 days)"} <button type="button" class="btn btn-small" data-month-freeze="unfreeze">🔓 Unfreeze</button>`
-        : ym<=currentMonthKey() ? `🟢 <strong>${esc(planLabel(ym))} open</strong> · Budget Adjustment ${mnySigned(adj.carry||0)} <em>${adj.pending?"⏳ pending":"✓ confirmed"}</em> <button type="button" class="btn btn-small btn-primary" data-month-freeze="confirm">✓ Confirm &amp; Freeze month</button>`
+      return `<div class="card freeze-bar money-freeze-bar">${fi.frozen
+        ? `🔒 <strong>${esc(planLabel(ym))} frozen</strong> budget + actual + Groceries/Dine Out + Petrol ${fi.confirmed?"(confirmed)":"(auto after 7 days)"} <button type="button" class="btn btn-small freeze-corner-btn" data-month-freeze="unfreeze">🔓 Unfreeze</button>`
+        : ym<=currentMonthKey() ? `🟢 <strong>${esc(planLabel(ym))} open</strong> · Budget Adjustment ${mnySigned(adj.carry||0)} <em>${adj.pending?"⏳ pending":"✓ confirmed"}</em> <button type="button" class="btn btn-small btn-primary freeze-corner-btn" data-month-freeze="confirm">✓ Confirm &amp; Freeze month</button>`
         : `🔮 Forecast month — editable, delete amount/month above`}</div>`; })()}
     ${livingToggle}
     ${moneySummaryCardHtml(ym, s)}
@@ -9337,6 +9828,7 @@ function moneyView() {
       data-goto-bank>🏦 Bank Accounts &amp; Balances · Total in hand ${
         inHandTotal()==null?"—":mny(inHandTotal()," SAR")} · Variance ${
         tallyVariance()==null?"—":mnySigned(tallyVariance()," SAR")} ›</button>
+    ${loanOneLineHtml(ym, s)}
     ${state.showMoneyMore ? `<div class="card form-grid money-more">
       <div class="section-label" style="margin:0">⚙️ Money Tools</div>
       <div class="form-row">
@@ -9507,6 +9999,10 @@ async function setAdjustmentOverride(ym, carry) {
     : "Budget Adjustment updated ✓ ⏳ pending");
 }
 function bindMoney() {
+  $$("[data-goto-loan]").forEach((b) => b.onclick = () => {
+    state.loanMonth = ym === currentMonthKey() ? null : ym;
+    state.section = "loan"; render();
+  });
   $$("[data-goto-bank]").forEach((b) => b.onclick = () => {
     state.section = "bank"; render();
   });
@@ -10339,6 +10835,8 @@ function bindGlobalTaps() {
         state.moneyMonth = target === currentMonthKey() ? null : target;
       else if (kind === "petrol")
         state.petrolMonth = target === currentMonthKey() ? null : target;
+      else if (kind === "loan")
+        state.loanMonth = target === currentMonthKey() ? null : target;
       else
         state.foodMonth = target === currentMonthKey() ? null : target;
       render();
@@ -10355,6 +10853,7 @@ function bindGlobalTaps() {
         const sel = kind === "money"
           ? (state.moneyMonth || currentMonthKey())
           : kind === "petrol" ? selectedPetrolMonth()
+          : kind === "loan" ? (state.loanMonth || currentMonthKey())
           : selectedFoodMonth();
         state.monthPickerYear = /^\d{4}-\d{2}$/.test(sel)
           ? Number(sel.slice(0, 4)) : new Date().getFullYear();
@@ -10477,8 +10976,8 @@ function bindGlobalTaps() {
           shop: i.shop || "", price: i.price ?? "", note: i.note || ""
         });
       }
-      toast("Trip items added back to your list");
-      state.tab = "list";
+      toast("Trip items added back — see Shop tab");
+      state.tab = "shop";
       render();
     }
   });
@@ -10535,7 +11034,7 @@ function bindGlobalTaps() {
         (t.tagName === "INPUT" && String(t.value || "").trim() &&
          !t.classList?.contains("quick-amount")));
       if (!typing && state.user &&
-          (state.section === "money" || state.section === "petrol" || state.section === "bank" || state.showTemplatePopup || state.expenseWindowMonth ||
+          (state.section === "money" || state.section === "petrol" || state.section === "bank" || state.section === "loan" || state.showTemplatePopup || state.expenseWindowMonth ||
            undoStack.length || redoStack.length)) {
         e.preventDefault();
         if (String(e.key).toLowerCase() === "y" || e.shiftKey)
