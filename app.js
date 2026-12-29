@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v43";
+const APP_VERSION = "v44";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -3099,14 +3099,15 @@ function monthlyFoodStripHtml() {
   const chips = [];
   for (let i = 5; i >= 0; i--) {
     const ym = shiftMonth(cur, -i);
-    const f = foodBreakdown(ym);
+    const f = foodSplitDisplay(ym);
     chips.push(`<button type="button"
       class="month-chip ${ym === sel ? "selected" : ""}"
       data-food-month-set="${ym}">
       <span class="month-chip-name">${esc(monthLabel(ym).replace(/ (\d{4})$/, " ’$1").replace(/(\w{3})\w*/, "$1"))}</span>
-      <span>🛒 ${money(f.groceries)}</span>
-      <span>🍽️ ${money(f.dineout)}</span>
-      <strong>${money(f.total)}</strong></button>`);
+      ${f.splitUnavailable ? `<span>🛒🍽️ split n/a</span>`
+        : `<span>🛒 ${money(f.groceries)}</span>
+      <span>🍽️ ${money(f.dineout)}</span>`}
+      <strong>${money(f.combined)}</strong></button>`);
   }
   return `<div class="month-strip" aria-label="Last 6 months">${chips.join("")}</div>`;
 }
@@ -3812,6 +3813,38 @@ function foodPoolStatus(ym = selectedFoodMonth()) {
            spent: food.total, remaining: budget - food.total,
            hasBaseline: false, staleMirror: !!(state.foodPool && !m) };
 }
+// Display split for graph/pool card (v44). App trips/dine-out
+// records are the known split; the imported sheet base is a
+// COMBINED Food/Living actual with no split. When one side is
+// recorded in the app (e.g. Dec dine out 100) and the combined
+// sheet total is known, the remainder is the other side
+// (Dec groceries 2,773.52 - 100 = 2,673.52). When neither side
+// is recorded, do NOT show misleading 0 / 0 — split unavailable,
+// combined only. Manual Food entries stay unallocated.
+function foodSplitDisplay(ym, st = foodPoolStatus(ym)) {
+  const knownG = round2(st.groceries || 0);
+  const knownD = round2(st.dineout || 0);
+  const manual = round2(st.manual || 0);
+  const combined = round2(st.spent ?? st.actual ?? 0);
+  const remainder = round2(combined - manual - knownG - knownD);
+  let groceries = knownG, dineout = knownD;
+  let unallocated = remainder, splitKnown = Math.abs(remainder) <= 0.005;
+  let derived = "";
+  if (remainder > 0.005 && knownD > 0 && knownG === 0) {
+    groceries = round2(knownG + remainder); unallocated = 0;
+    splitKnown = true; derived = "groceries = combined − recorded dine out";
+  } else if (remainder > 0.005 && knownG > 0 && knownD === 0 &&
+             ym >= currentMonthKey()) {
+    // Current/future: sheet base remainder after recorded
+    // groceries is dine out not yet entered in the app.
+    dineout = round2(knownD + remainder); unallocated = 0;
+    splitKnown = true; derived = "dine out = combined − recorded groceries";
+  }
+  if (manual) { splitKnown = splitKnown && false; unallocated = round2(unallocated + manual); }
+  return { groceries, dineout, combined, manual,
+           unallocated, splitKnown, derived,
+           splitUnavailable: !splitKnown && knownG === 0 && knownD === 0 && combined !== 0 };
+}
 let foodMirrorWriting = false;
 const foodBaselineAttempted = new Set();
 // Capture baselines for imported current/future plans that lack
@@ -3951,9 +3984,11 @@ function foodHistoryChartHtml() {
   for (let i = 5; i >= 0; i--) {
     const ym = shiftMonth(cur, -i);
     const st = foodPoolStatus(ym);
-    const f = foodBreakdown(ym);
+    const f = foodSplitDisplay(ym, st);
     rows.push({ ym, budget: st.budget || 0, spent: st.spent || 0,
-                groceries: f.groceries, dineout: f.dineout });
+                groceries: f.groceries, dineout: f.dineout,
+                splitUnavailable: f.splitUnavailable,
+                unallocated: f.unallocated, derived: f.derived });
   }
   const max = Math.max(1, ...rows.flatMap((r) =>
     [r.budget, r.spent, r.groceries, r.dineout]));
@@ -3966,12 +4001,13 @@ function foodHistoryChartHtml() {
       data-food-month-set="${r.ym}">
       <span class="petrol-chart-name">${esc(monthLabel(r.ym).replace(/ (\d{4})$/, " ’$1").replace(/(\w{3})\w*/, "$1"))}</span>
       <span class="petrol-chart-bars">
-        ${line("🛒", "groceries", r.groceries)}
-        ${line("🍽️", "dineout", r.dineout)}
+        ${r.splitUnavailable
+          ? `<span class="food-chart-line"><span class="food-chart-label">🛒🍽️</span><span class="food-chart-track"></span><span class="food-chart-val">split not recorded</span></span>`
+          : `${line("🛒", "groceries", r.groceries)}${line("🍽️", "dineout", r.dineout)}${Math.abs(r.unallocated) > 0.005 ? `<span class="food-chart-line"><span class="food-chart-label">＋</span><span class="food-chart-track"></span><span class="food-chart-val">sheet/manual ${money(r.unallocated)} unallocated</span></span>` : ""}`}
         <span class="food-chart-line"><span class="food-chart-label">Σ</span><span class="food-chart-track">${bar("budget", r.budget)}${bar("actual" + (r.spent > r.budget && r.budget ? " over" : ""), r.spent)}</span><span class="food-chart-val">${money(r.spent)}${r.budget ? " / " + money(r.budget) : ""}</span></span>
       </span>
     </button>`).join("")}
-    <p class="hint" style="margin:6px 0 0">🛒 Groceries actual · 🍽️ Dine Out actual · Σ combined: light bar = budget, dark bar = actual. Tap a month to view it.</p>
+    <p class="hint" style="margin:6px 0 0">🛒 Groceries actual · 🍽️ Dine Out actual · Σ combined: light bar = budget, dark bar = actual. Past sheet months with no app split show combined only. Tap a month to view it.</p>
   </div>`;
 }
 
@@ -3984,9 +4020,12 @@ function foodPoolCardHtml() {
     : "";
   const head = `<div class="budget-head"><span>🛒 Groceries &amp; Dine Out Budget —
     ${esc(monthLabel(ym))}</span>${editBtn}</div>`;
+  const split = foodSplitDisplay(ym, st);
   const numbers = `<div class="pool-numbers">
-      <span>🛒 ${money(st.groceries)}</span>
-      <span>🍽️ ${money(st.dineout)}</span>
+      ${split.splitUnavailable
+        ? `<span>🛒🍽️ split not recorded</span>`
+        : `<span>🛒 ${money(split.groceries)}</span>
+      <span>🍽️ ${money(split.dineout)}</span>${Math.abs(split.unallocated) > 0.005 ? `<span>＋ ${money(split.unallocated)} unallocated</span>` : ""}`}
       <span>Spent <strong>${money(st.spent)}</strong>${
         st.budget ? ` / ${money(st.budget)}` : ""}</span>
     </div>`;
@@ -8659,7 +8698,7 @@ function moneyView() {
                  value="${esc(e.amount ?? "")}"></label>
         <label class="field">Exchange rate (1 SAR = ? LKR)
           <input name="rate" type="text" data-amount-input inputmode="decimal"
-                 value="${esc(e.rate ?? "")}" placeholder="e.g. 88.10"></label>
+                 value="${esc(e.rate ?? (accountById(e.fromAccount)?.currency !== accountById(e.toAccount)?.currency ? slRate() : ""))}" placeholder="1 SAR = ? LKR"></label>
         <label class="field">Bank charges (${esc(e.chargesCurrency ||
             accountById(e.fromAccount)?.currency || "")})
           <input name="charges" type="text" data-amount-input inputmode="decimal"
@@ -8843,17 +8882,18 @@ function moneyView() {
           <input id="money-date" type="date" value="${todayStr}"></label>
       </div>
       ${f.type === "transfer" && crossCurrency ? `<div class="form-row">
-        <label class="field">Exchange rate (1 SAR = ? LKR)
+        <label class="field">🇱🇰 Exchange rate (1 SAR = ? LKR)
           <input id="money-rate" type="text" data-amount-input
-                 inputmode="decimal" placeholder="e.g. 88.10"></label>
+                 inputmode="decimal" value="${slRate()}"
+                 aria-label="Exchange rate, LKR per 1 SAR"></label>
         <label class="field">${toAcct.id === "sl-bank"
             ? "SL Bank Charge" : "Bank charges"} (${esc(fromAcct.currency)}, optional)
           <input id="money-charges" type="text" data-amount-input
                  inputmode="decimal" placeholder="0.00"></label>
       </div>
-      <p class="hint" style="margin:0">${toAcct.id === "sl-bank"
-        ? `Automatic: ${esc(fromAcct.name)} is deducted SAR sent + charges, SL Bank is credited the LKR received, and the charge records in Money → SL Bank Charge.`
-        : `Automatic: SL Bank is deducted LKR sent + charges and ${esc(toAcct.name)} is credited the SAR received.`}</p>` : ""}
+      <p class="hint" id="transfer-preview" style="margin:0">${toAcct.id === "sl-bank"
+        ? `Enter SAR amount — rate 1 SAR = ${slRate()} LKR. Automatic: ${esc(fromAcct.name)} is deducted SAR sent + charges, SL Bank is credited the LKR received, and the charge records in Money → SL Bank Charge.`
+        : `Enter LKR amount — rate 1 SAR = ${slRate()} LKR, SAR received = LKR ÷ rate. Automatic: SL Bank is deducted LKR sent + charges and ${esc(toAcct.name)} is credited the SAR received.`}</p>` : ""}
       ${f.type === "transfer" && !crossCurrency ? `<label class="field">
         Bank charges (${esc(fromAcct.currency)}, optional — Internal Bank Charge)
         <span class="hint">Both accounts adjust automatically.</span>
@@ -9459,6 +9499,35 @@ function bindMoney() {
   if (dirSel) dirSel.onchange = () => {
     state.moneyForm.direction = dirSel.value;
   };
+  // Live transfer preview (v44): amount / rate / charges typed
+  // in either direction (Saudi->SL or SL->Saudi) shows exactly
+  // what each bank account will do before recording.
+  const tpAmount = $("#money-amount"), tpRate = $("#money-rate"),
+        tpCharges = $("#money-charges"), tpPreview = $("#transfer-preview");
+  if (tpPreview && state.moneyForm.type === "transfer") {
+    const updatePreview = () => {
+      const from = accountById(state.moneyForm.fromAccount);
+      const to = accountById(state.moneyForm.toAccount);
+      const amt = parseAmountInput(tpAmount?.value || "") || 0;
+      const rate = parseAmountInput(tpRate?.value || "") || slRate();
+      const chg = parseAmountInput(tpCharges?.value || "") || 0;
+      if (!from || !to || from.currency === to.currency) return;
+      const derived = amt > 0
+        ? transferDerived(from.id, to.id, amt, rate, chg) : null;
+      tpPreview.textContent = derived
+        ? `${from.name} −${money(amt + chg)} ${from.currency} ` +
+          `(sent ${money(amt)} + charges ${money(chg)}) · ` +
+          `${to.name} +${money(derived.receivedAmount)} ${to.currency} · ` +
+          `rate 1 SAR = ${rate} LKR`
+        : `Enter ${from.currency} amount — rate 1 SAR = ${rate} LKR` +
+          (to.id === "sl-bank"
+            ? `, LKR received = SAR × rate.`
+            : `, SAR received = LKR ÷ rate.`);
+    };
+    [tpAmount, tpRate, tpCharges].forEach((el) =>
+      el?.addEventListener("input", updatePreview));
+    updatePreview();
+  }
 
   const entrySearch = $("#money-entry-search"),
         entrySug = $("#money-entry-suggest");
