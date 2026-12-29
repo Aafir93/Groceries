@@ -947,6 +947,19 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Bank Transfer is now TWO line items in Money → Expenses: **Bank Transfer (Manual)** — manual expense entries typed in Money only (＋ form: amount/date/note, own tap-to-edit budget, records edit/delete; bank accounts and Bank ledger do not move) — and **Bank Transfer (Linked)** — derived from the Bank transfer section (sheet row 141 net + linked charges; tap opens Bank, ＋ opens the Bank Record Transfer form). Separate Budget/Actual for each; Manual + Linked = row 141 exactly, so Total Expenses / End Balance / Variance tally never double-count. Existing entries typed manually in Money (pending/manual-row and Internal Bank Charge entries) classify as Manual; account-linked Bank transfers classify as Linked. Both lines also appear in the Total Expenses window, Bank Transfer Budget card, Money search and Add Entry search.
 - Internal Bank Charge preset amount chips (0.57 / 1.15) removed everywhere — charge amount is entered manually.
 
+## v68
+- End Balance (Total Expenses) window: visible **↩ Undo / ↪ Redo**
+  buttons in the window header (enabled only when there is a
+  change to recall), and **Ctrl+Z / Ctrl+Shift+Z works inside
+  the window**, including while an amount field is focused.
+- Instant loan add in the End Balance window: **person + signed
+  amount only** (+ borrow, − repay; existing people suggested,
+  new person typed). It plays on the selected window month —
+  forecast month goes to that month's Loan Budget, current/past
+  month to Actual — posts to Money and appears in the Loan tab
+  instantly. One Undo recalls it. The full loan form stays in
+  the Loan tab.
+
 ## v67
 - Bank transfer fix: SAB -> SL now deducts SAB and adds SL Bank
   immediately, whatever the transfer date. Root cause: balances

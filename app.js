@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v67";
+const APP_VERSION = "v68";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -9429,7 +9429,7 @@ function expenseWindowHtml(ym) {
       Loan is inside Total Income / End Balance — edits auto-save and update End instantly. ↩ Undo recalls.</p>
     ${loanDetails.length ? `<div class="section-label" style="margin:8px 0 2px">🧾 Loan records — tap to edit every field</div>
       ${loanDetails.slice().reverse().map(loanRecordRowHtml).join("")}` : ""}
-    ${frozen ? "" : loanAddFormHtml(ym, "all", "-window")}
+    ${frozen ? "" : loanInstantAddHtml(ym)}
     </div>`;
   return `
     <div class="expense-top">
@@ -9537,6 +9537,10 @@ function renderExpenseWindow() {
     return;
   }
   const html = expenseWindowHtml(ym);
+  loadUndoStacks();
+  const undoBtn = $("#expense-undo"), redoBtn = $("#expense-redo");
+  if (undoBtn) undoBtn.disabled = !undoStack.length;
+  if (redoBtn) redoBtn.disabled = !redoStack.length;
   const title = $("#expense-dialog-title");
   if (title) title.textContent =
     "🧾 Total Expenses — " + planLabel(ym) +
@@ -9576,12 +9580,29 @@ function renderExpenseWindow() {
 }
 function bindExpenseWindowControls(root) {
   bindLoanEditControls(root);
-  const loanForm = root.querySelector("#loan-detail-form-window");
+  const loanForm = root.querySelector("#loan-instant-form-window");
   if (loanForm) loanForm.addEventListener("submit", async (e) => {
     e.preventDefault();
-    await addLoanDetail(loanForm);
-    expenseWindowSig = null;
-    render();
+    const ym = state.expenseWindowMonth;
+    const rawPerson = String(
+      loanForm.querySelector('[name="person"]')?.value || "").trim();
+    const signed = parseAmountInput(
+      loanForm.querySelector('[name="amount"]')?.value);
+    if (!rawPerson) { toast("Enter the person name"); return; }
+    if (!Number.isFinite(signed) || Math.abs(signed) < 0.004) {
+      toast("Enter amount — + borrow, − repay"); return; }
+    // Reuse the existing person's exact spelling if there is one.
+    const person = loanPersons().find((p) =>
+      p.toLowerCase() === rawPerson.toLowerCase()) || rawPerson;
+    const ok = await addLoanDetail(loanForm, {
+      person, kind: signed < 0 ? "repayment" : "borrowed",
+      status: isFutureMonth(ym) ? "forecast" : "actual",
+      date: loanDefaultDateStr(ym), amount: Math.abs(signed),
+      currency: "SAR", post: "on", note: "" });
+    if (ok) {
+      expenseWindowSig = null;
+      render();
+    }
   });
   $$("[data-expense-month]", root).forEach((b) => b.onclick = () => {
     state.expenseWindowMonth = b.dataset.expenseMonth;
@@ -9674,6 +9695,15 @@ function bindExpenseWindowChrome() {
   dlg.dataset.bound = "1";
   $("#expense-dialog-close")?.addEventListener("click",
     closeExpenseWindow);
+  // v68: visible Undo/Redo inside the End Balance window.
+  $("#expense-undo")?.addEventListener("click", async () => {
+    await undoMoneyChange();
+    expenseWindowSig = null; render();
+  });
+  $("#expense-redo")?.addEventListener("click", async () => {
+    await redoMoneyChange();
+    expenseWindowSig = null; render();
+  });
   dlg.addEventListener("cancel", () => {
     state.expenseWindowMonth = null;
     expenseWindowSig = null;
@@ -10382,11 +10412,38 @@ function bindLoanEditControls(root) {
     (ev) => { ev.stopPropagation();
       deleteLoanPerson(b.dataset.delLoanPerson); });
 }
-// Shared ＋ Add loan form (Loan tab + End Balance window).
-function loanAddFormHtml(ym, sel, idSuffix = "") {
-  const dateVal = ym === currentMonthKey()
+function loanDefaultDateStr(ym) {
+  return ym === currentMonthKey()
     ? dateInputValue(Date.now())
     : ym + "-" + String(Math.min(new Date().getDate(), 28)).padStart(2, "0");
+}
+// v68: instant loan add in the End Balance window — person +
+// signed amount ONLY. It plays on the selected window month:
+// forecast month -> that month's Loan Budget, current/past ->
+// Actual. + borrow / − repay. The record is a normal loanDetail
+// posted to Money, so it appears in the Loan tab instantly.
+function loanInstantAddHtml(ym) {
+  const future = isFutureMonth(ym);
+  return `<form id="loan-instant-form-window" class="loan-instant-form">
+      <div class="section-label" style="margin:8px 0 2px">＋ Add loan — ${esc(planLabel(ym))}</div>
+      <div class="loan-instant-row">
+        <label class="field">Person
+          <input name="person" list="loan-persons-window" autocomplete="off"
+            placeholder="Person name" required></label>
+        <datalist id="loan-persons-window">${loanPersons().map((p) =>
+          `<option value="${esc(p)}"></option>`).join("")}</datalist>
+        <label class="field">Amount (SAR)
+          <input name="amount" type="text" data-amount-input
+            inputmode="decimal" placeholder="+500 / −500" required></label>
+        <button class="btn btn-primary" type="submit">＋ Add</button>
+      </div>
+      <p class="hint" style="margin:4px 0 0">Person + amount only — + borrow, − repay.
+        Applies to ${esc(planLabel(ym))} ${future ? "forecast Budget" : "Actual"} and shows in the Loan tab. ↩ Undo / Ctrl+Z recalls.</p>
+    </form>`;
+}
+// Shared ＋ Add loan form (Loan tab).
+function loanAddFormHtml(ym, sel, idSuffix = "") {
+  const dateVal = loanDefaultDateStr(ym);
   return `<form id="loan-detail-form${idSuffix}" class="card form-grid loan-add-form">
       <div class="section-label" style="margin:0">＋ Add loan</div>
       <div class="form-row">
@@ -10616,32 +10673,34 @@ async function adjustPlanBudgetDelta(ym, row, person, delta) {
   plan.edited = true;
   await saveMonthPlan(ym);
 }
-async function addLoanDetail(form) {
+async function addLoanDetail(form, overrides = null) {
   const fd = new FormData(form);
-  const person = String(fd.get("person")) === "__new__"
-    ? String(fd.get("newPerson") || "").trim()
-    : String(fd.get("person") || "").trim();
-  const kind = String(fd.get("kind") || "borrowed");
-  const status = String(fd.get("status") || "actual");
-  const date = new Date(String(fd.get("date")) + "T12:00:00").getTime();
+  const get = (k) => overrides && k in overrides ? overrides[k]
+    : fd.get(k);
+  const person = String(get("person")) === "__new__"
+    ? String(get("newPerson") || "").trim()
+    : String(get("person") || "").trim();
+  const kind = String(get("kind") || "borrowed");
+  const status = String(get("status") || "actual");
+  const date = new Date(String(get("date")) + "T12:00:00").getTime();
   const ym = monthKeyOf(date);
-  const amount = parseAmountInput(fd.get("amount"));
+  const amount = parseAmountInput(get("amount"));
   const currency = kind === "rate-change" ? "LKR"
-    : String(fd.get("currency") || "SAR");
-  const rate = parseAmountInput(fd.get("rate")) || slRate();
-  const borrowRate = parseAmountInput(fd.get("borrowRate"));
-  const returnRate = parseAmountInput(fd.get("returnRate"));
-  const post = !!fd.get("post");
-  if (!person) { toast("Enter the person name"); return; }
+    : String(get("currency") || "SAR");
+  const rate = parseAmountInput(get("rate")) || slRate();
+  const borrowRate = parseAmountInput(get("borrowRate"));
+  const returnRate = parseAmountInput(get("returnRate"));
+  const post = !!get("post");
+  if (!person) { toast("Enter the person name"); return false; }
   if (!Number.isFinite(date) || !(amount > 0)) {
-    toast("Enter date and a valid amount"); return; }
-  if (!guardMonthOpen(ym)) return;
+    toast("Enter date and a valid amount"); return false; }
+  if (!guardMonthOpen(ym)) return false;
   let amountSar, signedSar;
   if (kind === "rate-change") {
     amountSar = loanRateGain(amount, borrowRate, returnRate);
     if (amountSar == null || Math.abs(amountSar) < 0.004) {
       toast("Enter LKR principal + borrowed and return rates (adjustment is not zero)");
-      return; }
+      return false; }
     signedSar = amountSar;
   } else {
     amountSar = currency === "LKR" ? lkrToSar(amount, rate)
@@ -10658,7 +10717,7 @@ async function addLoanDetail(form) {
     rateUsed: currency === "LKR" && kind !== "rate-change" ? rate : null,
     borrowRate: kind === "rate-change" ? borrowRate : null,
     returnRate: kind === "rate-change" ? returnRate : null,
-    note: String(fd.get("note") || "").trim(),
+    note: String(get("note") || "").trim(),
     posted: post, linkedEntryId: null, forecastDelta: 0,
     forecastRow: null, createdAt: Date.now(),
     addedBy: state.user ? state.user.username : "" };
@@ -10708,6 +10767,7 @@ async function addLoanDetail(form) {
     ? `Loan detail saved ✓ Money ${status === "forecast" ? "forecast Budget" : "actual"} updated`
     : "Loan detail saved ✓ (detail only)");
   render();
+  return true;
 }
 async function deleteLoanDetail(id) {
   const detail = state.money.find((e) => e.id === id &&
@@ -12667,7 +12727,13 @@ function bindGlobalTaps() {
     if (mod && !e.altKey &&
         ["z", "y"].includes(String(e.key).toLowerCase())) {
       const t = e.target;
-      const typing = t && (t.tagName === "TEXTAREA" ||
+      // v68: inside the End Balance window, Ctrl+Z recalls the
+      // last saved change even while an amount field is focused
+      // (plain text fields there keep native text undo).
+      const inExpenseAmt = !!(state.expenseWindowMonth && t &&
+        t.closest?.("#expense-dialog") &&
+        t.dataset && "amountInput" in t.dataset);
+      const typing = !inExpenseAmt && t && (t.tagName === "TEXTAREA" ||
         t.tagName === "SELECT" || t.isContentEditable ||
         (t.tagName === "INPUT" && String(t.value || "").trim() &&
          !t.classList?.contains("quick-amount")));

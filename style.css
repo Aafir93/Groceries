@@ -1660,3 +1660,11 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .loan-sched-head,.loan-sched-row{grid-template-columns:1.1fr 1fr 1fr 40px;align-items:center}
 .loan-sched-row .loan-delete-btn{justify-self:end}
 @media(max-width:520px){.loan-sched-head,.loan-sched-row{grid-template-columns:.95fr .95fr .95fr 40px}}
+
+/* v68: End Balance window Undo/Redo + instant loan person+amount */
+.expense-undo-btns{display:inline-flex;gap:6px;margin-left:auto}
+.expense-undo-btns .btn:disabled{opacity:.4}
+.loan-instant-form{margin-top:6px}
+.loan-instant-row{display:grid;grid-template-columns:1fr .8fr auto;gap:8px;align-items:end}
+.loan-instant-row .btn{min-height:42px;white-space:nowrap}
+@media(max-width:520px){.loan-instant-row{grid-template-columns:1fr .8fr}.loan-instant-row .btn{grid-column:1/-1}}
