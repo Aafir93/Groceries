@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v78";
+const APP_VERSION = "v79";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -9743,13 +9743,9 @@ function expenseWindowHtml(ym) {
   const loanT = loanTotals(allMonths, ym);
   // v65: loan edits instantly here too — person Budget/Actual
   // inputs, tap a record for every field, ＋ Add loan below.
-  const loanCell = (person, field, v) =>
-    (frozen || isPastLoanMonth(ym) || /splitwise/i.test(person))
-      ? `<span class="expense-ro ${v < 0 ? "neg" : ""}">${mny(v)}</span>`
-      : `<input class="expense-amt" type="text" data-amount-input
-          inputmode="decimal" value="${money(v).replace(/,/g, "")}"
-          data-loan-person-amt="${esc(ym)}|${esc(person)}|${field}"
-          aria-label="${esc(person)} loan ${field}">`;
+  const loanCell = (person, field, v) => loanAmountCellHtml(ym, person,
+    field, v,
+    frozen || isPastLoanMonth(ym) || /splitwise/i.test(person));
   const monthEnd = loanMonthEndBalance(allMonths, ym);
   const loanRows = loanT.people.filter((pp) => {
     const mv = loanPersonMonth(pp.person, ym, allMonths);
@@ -9758,7 +9754,7 @@ function expenseWindowHtml(ym) {
     const mv = loanPersonMonth(pp.person, ym, allMonths);
     const sw = /splitwise/i.test(pp.person);
     return `<div class="loan-cf-row"><span class="expense-name">🤝 ${esc(pp.person)}
-        <small class="money-area">${esc(planLabel(ym))} · balance ${mny(pp.cumulative)}</small></span>
+        ${loanPersonInfoHtml(pp)}</span>
       <span class="expense-cell">${loanCell(pp.person, "budget", mv.budget)}</span>
       <span class="expense-cell">${loanCell(pp.person, "actual", mv.actual)}</span>
       <span class="expense-cell ${monthEnd < 0 ? "neg" : ""}">${mny(monthEnd)}</span>
@@ -10276,11 +10272,16 @@ function loanPersonSummary(person, all, uptoYm) {
       if (v.actual > 0) borrowed += v.actual; else repaid += -v.actual;
     }
     // v70: Splitwise schedule/forecast = current + next only.
+    // v79: Borrow/Settle plan is from the selected month onward
+    // (never before the current month), so checking a forecast
+    // month shows only the borrow/settle still ahead from there.
+    const planFrom = /^\d{4}-\d{2}$/.test(uptoYm || "") &&
+        uptoYm > currentMonthKey() ? uptoYm : currentMonthKey();
     const swOnly = /splitwise/i.test(person) &&
       ym !== currentMonthKey() &&
       ym !== shiftMonth(currentMonthKey(), 1);
     if (!swOnly && /^\d{4}-\d{2}$/.test(ym) &&
-        ym >= currentMonthKey()) {
+        ym >= planFrom) {
       if (v.budget > 0) forecastBorrow += v.budget;
       else forecastRepay += -v.budget;
       if (Math.abs(v.budget) > 0.004 || Math.abs(v.actual) > 0.004)
@@ -10288,7 +10289,10 @@ function loanPersonSummary(person, all, uptoYm) {
     }
   }
   return { person, borrowed: round2(borrowed), repaid: round2(repaid),
-    cumulative: round2(cumulative),
+    // v79 plain names for the under-name line: actual money
+    // Received (+) / Paid (−), Balance = Received − Paid.
+    received: round2(borrowed), paid: round2(repaid),
+    cumulative: round2(cumulative), balance: round2(cumulative),
     forecastBorrow: round2(forecastBorrow),
     forecastRepay: round2(forecastRepay), schedule };
 }
@@ -10300,6 +10304,35 @@ function loanTotals(all, uptoYm) {
     cumulative: sum("cumulative"),
     forecastBorrow: sum("forecastBorrow"),
     forecastRepay: sum("forecastRepay") };
+}
+// v79: borrow/settle information under every loan person's
+// name (Loan tab + End Balance window, same line):
+//   Borrow +plan · Settle −plan   (Budget, selected month on)
+//   Balance · Received · Paid     (Actual totals to selected)
+// Signs follow the sheet: received/borrow +, paid/settle −.
+function loanPersonInfoHtml(p) {
+  return `<small class="loan-person-info"><span>Borrow ${
+    mnySigned(p.forecastBorrow || 0)} · Settle ${
+    mnySigned(-(p.forecastRepay || 0))}</span><span>Balance ${
+    mny(p.cumulative || 0)} · Received ${mny(p.borrowed || 0)} · Paid ${
+    mny(p.repaid || 0)}</span></small>`;
+}
+// v79: Budget/Actual cell — the amount input edits the TOTAL
+// (type the full total); the ＋ beside it ADDS an amount to the
+// current total (increment, never replaces). Both stay possible.
+function loanAmountCellHtml(ym, person, field, val, locked, cls = "") {
+  if (locked)
+    return `<span class="${val < 0 ? "neg" : ""}">${mnySigned(val)}</span>`;
+  return `<span class="loan-amt-wrap"><input class="expense-amt ${cls}" type="text"
+      data-amount-input inputmode="decimal"
+      value="${money(val).replace(/,/g, "")}"
+      data-loan-person-amt="${esc(ym)}|${esc(person)}|${field}"
+      aria-label="Edit total — ${esc(person)} loan ${field}"
+      title="Edit total — type the full ${field} total"><button type="button"
+      class="loan-add-amt-btn"
+      data-loan-add-amt="${esc(ym)}|${esc(person)}|${field}|${Number(val) || 0}"
+      aria-label="Add amount to ${esc(person)} ${field} total"
+      title="＋ Add amount to the current ${field} total">＋</button></span>`;
 }
 // v70 Loan cash-flow: month End Balance shown with every loan
 // person row (End Balance window + Loan tab, same layout).
@@ -10763,6 +10796,48 @@ async function setLoanPersonAmount(ym, person, field, value) {
   expenseWindowSig = null;
   render();
 }
+// v79: ＋ Add amount — increments the person's CURRENT Budget
+// or Actual total for the month; it never replaces the total
+// (typing in the amount box still edits the full total). The
+// addition is a normal loan record posted to Money (Budget ->
+// forecast/Budget posting, Actual -> signed loan entry), so
+// Borrow/Settle, Balance, Received/Paid all move with it and
+// deleting the record reverses exactly this addition.
+async function addToLoanPersonAmount(ym, person, field, current) {
+  if (isPastLoanMonth(ym)) {
+    toast("🔒 Past month — frozen, no update"); render(); return;
+  }
+  if (!guardMonthOpen(ym)) return;
+  if (/splitwise/i.test(person)) {
+    toast("Splitwise follows its bank-account balance in 🏦 Bank");
+    render(); return;
+  }
+  const cur = round2(Number(current) || 0);
+  const entered = await amountDialog({
+    title: `＋ Add to ${person} — ${field}`,
+    message: `Current ${field} total ${money(cur)} SAR (${planLabel(ym)}). ` +
+      `Enter + borrow/received or − settle/paid — it adds to the ` +
+      `current total, it does not replace it.`,
+    okLabel: "＋ Add",
+    hint: `New total = ${money(cur)} + entered amount` });
+  if (entered === null) return;
+  const delta = parseAmountInput(entered);
+  if (!Number.isFinite(delta) || Math.abs(delta) < 0.004) {
+    toast("Enter amount — + borrow/received, − settle/paid"); return;
+  }
+  const ok = await addLoanDetail(document.createElement("form"), {
+    person, kind: delta < 0 ? "repayment" : "borrowed",
+    status: field === "budget" ? "forecast" : "actual",
+    date: loanDefaultDateStr(ym), amount: Math.abs(delta),
+    currency: "SAR", post: "on", note: "" });
+  if (ok) {
+    state.loanExpandedPerson = person;
+    expenseWindowSig = null;
+    toast(`✓ Added ${delta > 0 ? "+" : "−"}${money(Math.abs(delta))} · ` +
+      `${person} ${field} total now ${money(round2(cur + delta))} SAR`);
+    render();
+  }
+}
 function bindLoanEditControls(root) {
   $$("[data-loan-toggle]", root).forEach((el) => {
     const toggle = (ev) => {
@@ -10833,9 +10908,18 @@ function bindLoanEditControls(root) {
         expenseWindowSig = null; render(); return;
       }
       await setLoanPersonAmount(ym, person, field, value);
-      toast(`✓ ${person} ${field} saved — End Balance updated`);
+      toast(`✓ ${person} ${field} total ${money(value)} saved — End Balance updated`);
     });
   });
+  // v79: ＋ beside Budget/Actual adds to the current total.
+  $$("[data-loan-add-amt]", root).forEach((b) => b.onclick =
+    async (ev) => {
+      ev.stopPropagation();
+      const [ym, person, field, current] =
+        b.dataset.loanAddAmt.split("|");
+      await addToLoanPersonAmount(ym, person, field,
+        parseAmountInput(current));
+    });
   $$("[data-del-loan-detail]", root).forEach((b) => b.onclick =
     (ev) => { ev.stopPropagation();
       deleteLoanDetail(b.dataset.delLoanDetail); });
@@ -10871,9 +10955,10 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
             placeholder="Person name" value="${esc(presetPerson)}" ${presetPerson ? "readonly" : ""} required></label>
         <datalist id="loan-persons-${esc(suffix)}">${loanPersons().map((p) =>
           `<option value="${esc(p)}"></option>`).join("")}</datalist>
-        <label class="field">${budget ? "Budget amount (SAR)" : "Actual amount (SAR)"}
+        <label class="field">${budget ? "Add to Budget (SAR)" : "Add to Actual (SAR)"}
           <input name="amount" type="text" data-amount-input
-            inputmode="decimal" placeholder="+500 / −500" required></label>
+            inputmode="decimal" placeholder="Add +500 / −500"
+            title="Adds to the person's current total — does not replace it" required></label>
         <button class="btn btn-primary" type="submit">＋ Add</button>
       </div>
     </form>`;
@@ -10927,10 +11012,11 @@ function loanTopAddHtml(ym) {
     <datalist id="loan-persons-top">${loanPersons().map((p) =>
       `<option value="${esc(p)}"></option>`).join("")}</datalist>
     <input name="amount" type="text" data-amount-input
-      inputmode="decimal" placeholder="+500 / −500"
-      aria-label="Amount SAR" required>
+      inputmode="decimal" placeholder="Add +500 / −500"
+      aria-label="Add amount SAR — adds to current total"
+      title="Adds to the person's current total — does not replace it" required>
     <button class="btn btn-primary" type="submit"
-      aria-label="Add loan">＋</button>
+      aria-label="Add loan amount to current total">＋</button>
   </form>`;
 }
 // Shared ＋ Add loan form (Loan tab).
@@ -11075,11 +11161,14 @@ function loanView() {
         data-loan-end-month="${esc(k)}"><span>${k === cur ? "📍 " : ""}${esc(shortLabel(k))}</span>
         <strong class="${v < 0 ? "neg" : ""}">${mny(v)}</strong></button>`;
     }).join("") + `</div>`;
-  // One list: persons with Budget/Actual this month or a balance.
+  // One list: persons with Budget/Actual this month, a balance,
+  // or Borrow/Settle still planned from this month onward.
   const rowsData = t.people.map((p) => ({
       p, v: loanPersonMonth(p.person, ym, all) }))
     .filter(({ p, v }) => Math.abs(v.budget) > 0.004 ||
-      Math.abs(v.actual) > 0.004 || Math.abs(p.cumulative) > 0.004)
+      Math.abs(v.actual) > 0.004 || Math.abs(p.cumulative) > 0.004 ||
+      Math.abs(p.forecastBorrow) > 0.004 ||
+      Math.abs(p.forecastRepay) > 0.004)
     .sort((a, b) =>
       (Math.abs(b.v.budget) + Math.abs(b.v.actual)) -
         (Math.abs(a.v.budget) + Math.abs(a.v.actual)) ||
@@ -11090,21 +11179,16 @@ function loanView() {
   const rows = rowsData.map(({ p, v }) => {
     totBudget += v.budget; totActual += v.actual;
     const locked = frozenMonth || /splitwise/i.test(p.person);
-    const cell = (field, val) => locked
-      ? `<span class="${val < 0 ? "neg" : ""}">${mnySigned(val)}</span>`
-      : `<input class="expense-amt loan-simple-amt" type="text"
-          data-amount-input inputmode="decimal"
-          value="${money(val).replace(/,/g, "")}"
-          data-loan-person-amt="${esc(ym)}|${esc(p.person)}|${field}"
-          aria-label="${esc(p.person)} ${field}">`;
+    const cell = (field, val) => loanAmountCellHtml(ym, p.person,
+      field, val, locked, "loan-simple-amt");
     const mine = details.filter((e) =>
       String(e.person || e.sub).toLowerCase() ===
         p.person.toLowerCase());
     const open = state.loanExpandedPerson === p.person;
     return `<div class="loan-simple-row">
-        <button type="button" class="loan-simple-person"
+        <span class="loan-simple-person-wrap"><button type="button" class="loan-simple-person"
           data-loan-person-toggle="${esc(p.person)}"
-          aria-expanded="${open}">${mine.length ? (open ? "▾ " : "▸ ") : ""}${esc(p.person)}</button>
+          aria-expanded="${open}">${mine.length ? (open ? "▾ " : "▸ ") : ""}${esc(p.person)}</button>${loanPersonInfoHtml(p)}</span>
         <span class="expense-cell">${cell("budget", v.budget)}</span>
         <span class="expense-cell">${cell("actual", v.actual)}</span>
         <span class="expense-cell ${endV < 0 ? "neg" : ""}">${mny(endV)}</span>

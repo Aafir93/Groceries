@@ -1800,3 +1800,16 @@ button.end-full-row:active{transform:none}
 .loan-simple-total{font-weight:900;border-top:1.5px solid var(--sage-200)}
 .loan-simple-records{padding:2px 0 6px 12px;border-top:1px dashed var(--sage-200)}
 @media(max-width:520px){.loan-simple-row{grid-template-columns:minmax(0,1.1fr) .8fr .8fr .85fr 32px;font-size:.8rem;gap:4px}}
+
+/* v79 Loan: Borrow/Settle + Balance/Received/Paid under the
+   name; amount box edits the total, ＋ adds to current total. */
+.loan-simple-person-wrap{display:grid;min-width:0}
+.loan-simple-person-wrap .loan-simple-person{padding:4px 0 1px}
+.loan-person-info{display:grid;gap:0;color:var(--muted);font-size:.72rem;font-weight:600;line-height:1.3;font-variant-numeric:tabular-nums}
+.loan-person-info>span{white-space:normal;overflow-wrap:anywhere}
+.loan-amt-wrap{display:grid;grid-template-columns:minmax(0,1fr) 26px;gap:2px;align-items:center}
+.loan-amt-wrap .expense-amt{min-width:0;width:100%}
+.loan-add-amt-btn{width:26px;height:34px;padding:0;border:1.5px solid var(--sage-200,#d8e2da);border-radius:8px;background:var(--surface,#fff);color:inherit;font:inherit;font-size:1rem;font-weight:900;line-height:1;cursor:pointer}
+.loan-add-amt-btn:active{transform:scale(.96)}
+.loan-cf-row .loan-add-amt-btn{height:32px}
+@media(max-width:520px){.loan-person-info{font-size:.68rem}.loan-amt-wrap{grid-template-columns:minmax(0,1fr) 24px}.loan-add-amt-btn{width:24px}}
