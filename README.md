@@ -1142,6 +1142,9 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Settings (⚙️): Theme Dark / White / System, saved on the device.
 - Change password: previous password + new password twice, with Firebase re-authentication.
 
+## v90
+- Bank Retry/Loading stuck fix: balances paint instantly from this phone's backup + Firestore cache while the server confirms in parallel (server wins). No long retry gate — server fetch times out at 3.5s into a clear "Couldn't load balances" card with ↻ Retry (plus one quiet background retry), instead of endless Loading. One definitive server-missing answer shows Set balance only when no cache/backup anchors exist. Retry keeps on-screen balances and checks the owner workspace in parallel.
+
 ## v89
 - Bank balances missing on phone fix: owner workspace (our-family) is probed from the server with retry and wins over an empty personal workspace; "My workspace" no longer offers the empty personal workspace to the owner. Accounts are fetched with getDocFromServer (bypasses stale phone cache) with backoff retry; "Set balance" shows only after repeated definitive server answers, with a ↻ Retry button. Stale accounts backup/snapshot signature are cleared and rewritten from server anchors. Server balances are never overwritten from cache/backup.
 

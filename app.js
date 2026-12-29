@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v89";
+const APP_VERSION = "v90";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -103,7 +103,8 @@ const state = {
   historyLoaded: false,
   dineoutLoaded: false,
   moneyLoaded: false,
-  accountsLoaded: false, // __accounts__ snapshot confirmed (see below)
+  accountsLoaded: false, // balances shown or load settled (see below)
+  accountsLoadError: null, // clear timeout/error state, never stuck Loading
   familyId: null,          // workspace this user is currently in
   role: null,              // "owner" | "editor" (editor: no Money)
   ownerUid: null,
@@ -1063,105 +1064,113 @@ function subscribeAll() {
 // the role (previously checked once at subscribe time, before the
 // role was known, so Money could silently never load / editors
 // could keep a stale listener after a workspace switch).
-// v89: Bank balances must come from the SERVER, not a stale
-// phone cache. A cached money snapshot can carry __accounts__
-// with accounts:null (old-version write) or no accounts doc at
-// all, and the card then wrongly said "Set balance" for every
-// account while the server balances were correct. Fetch
-// families/{fid}/money/__accounts__ with getDocFromServer
-// (bypasses the persistent cache + pending local writes),
-// retry with backoff, and only declare balances missing after
-// repeated definitive server answers. NEVER writes accounts:
-// a missing/empty server doc is only healed from this phone's
-// backup anchors (merge-only), server anchors are never
-// overwritten by this fetch.
+// v90: Bank balances load FAST, in parallel — this phone's
+// backup + Firestore cache paint instantly, the server confirms
+// (and wins) alongside. No long retry gate: the server fetch
+// times out at 3.5s and settles into a clear error card with
+// Retry instead of stuck "Loading…". A definitive server
+// "missing" answer (one is enough) shows Set balance only when
+// no cache/backup anchors exist. NEVER writes accounts here.
 let accountsServerMissingFor = null; // fid confirmed missing on server
 let accountsFetchInFlightFor = null;
 let accountsFetchTimer = null;
-function clearStaleAccountsCache(fid) {
-  // Drop the in-memory snapshot signature so the next money
-  // snapshot always re-applies, and drop a stale on-phone
-  // backup for this workspace (rewritten fresh from the
-  // server anchors below). The server doc is untouched.
-  delete snapSigs["money:" + fid];
-  try { localStorage.removeItem(accountsBackupKey(fid)); }
-  catch (e) {}
+let accountsLoadGen = 0;
+function applyAccountsData(data, fid, fromServer) {
+  if (!data || !hasAccountAnchors(data.accounts)) return false;
+  const merged = mergeAccountsWithBackup(data.accounts,
+    readAccountsBackupFor(fid)?.accounts);
+  state.accounts = merged.accounts;
+  if (Number(data.slBaseRate) > 0)
+    state.slBaseRate = Number(data.slBaseRate);
+  if (data.splitwiseRolloverMonth)
+    state.splitwiseRolloverMonth = data.splitwiseRolloverMonth;
+  state.accountsLoaded = true;
+  state.accountsLoadError = null;
+  if (fromServer) {
+    accountsServerMissingFor = null;
+    backupAccounts(); // fresh backup from server anchors
+  }
+  scheduleRender();
+  return true;
+}
+function applyAccountsBackup(fid) {
+  const bak = readAccountsBackupFor(fid);
+  if (!bak) return false;
+  return applyAccountsData(bak, fid, false);
 }
 async function fetchAccountsFromServer(fid, attempt = 0) {
   if (DEMO_MODE || !fb || !fid || fid !== state.familyId ||
       !isOwner()) return;
   if (attempt === 0 && accountsFetchInFlightFor === fid) return;
+  const gen = ++accountsLoadGen;
   accountsFetchInFlightFor = fid;
-  const retry = (delay) => {
-    accountsFetchInFlightFor = null;
-    clearTimeout(accountsFetchTimer);
-    accountsFetchTimer = setTimeout(() => {
-      if (fid === state.familyId && isOwner())
-        void fetchAccountsFromServer(fid, attempt + 1);
-    }, delay);
-  };
-  try {
-    const getServer = fb.fsMod.getDocFromServer || fb.fsMod.getDoc;
-    const snap = await withTimeout(getServer(
-      fb.fsMod.doc(fb.db, "families", fid, "money", "__accounts__")),
-      6000, "accounts server fetch");
-    if (fid !== state.familyId || !isOwner()) {
-      accountsFetchInFlightFor = null; return;
+  clearTimeout(accountsFetchTimer);
+  state.accountsLoadError = null;
+  if (hasAccountAnchors(state.accounts))
+    state.accountsLoaded = true;
+  // 1) Instant paint from this phone's backup.
+  if (!hasAccountAnchors(state.accounts)) applyAccountsBackup(fid);
+  const ref = fb.fsMod.doc(fb.db, "families", fid,
+    "money", "__accounts__");
+  let serverApplied = false;
+  let serverOutcome = "error"; // anchors | missing | error
+  // 2) Cache + server in parallel; first anchors paint, server wins.
+  const cacheP = (async () => {
+    try {
+      const getCache = fb.fsMod.getDocFromCache;
+      if (!getCache) return;
+      const snap = await withTimeout(getCache(ref), 1200,
+        "accounts cache fetch");
+      if (gen !== accountsLoadGen || serverApplied ||
+          fid !== state.familyId || !isOwner()) return;
+      if (snap.exists()) applyAccountsData(snap.data(), fid, false);
+    } catch (e) { /* no cache: server/backup still running */ }
+  })();
+  const serverP = (async () => {
+    try {
+      const getServer = fb.fsMod.getDocFromServer || fb.fsMod.getDoc;
+      const snap = await withTimeout(getServer(ref), 3500,
+        "accounts server fetch");
+      if (gen !== accountsLoadGen || fid !== state.familyId ||
+          !isOwner()) { serverOutcome = "stale"; return; }
+      const data = snap.exists() ? snap.data() : null;
+      if (data && hasAccountAnchors(data.accounts)) {
+        serverApplied = true;
+        serverOutcome = "anchors";
+        applyAccountsData(data, fid, true);
+      } else {
+        serverOutcome = "missing"; // definitive server answer
+      }
+    } catch (e) {
+      console.warn("accounts server fetch", e);
+      serverOutcome = "error"; // timeout/offline/denied
     }
-    const data = snap.exists() ? snap.data() : null;
-    if (data && hasAccountAnchors(data.accounts)) {
-      // Server anchors win. Backup only fills a missing anchor.
-      const merged = mergeAccountsWithBackup(data.accounts,
-        readAccountsBackupFor(fid)?.accounts);
-      state.accounts = merged.accounts;
-      if (Number(data.slBaseRate) > 0)
-        state.slBaseRate = Number(data.slBaseRate);
-      if (data.splitwiseRolloverMonth)
-        state.splitwiseRolloverMonth = data.splitwiseRolloverMonth;
-      accountsServerMissingFor = null;
-      state.accountsLoaded = true;
-      accountsFetchInFlightFor = null;
-      clearStaleAccountsCache(fid); // stale backup/sig gone…
-      backupAccounts();             // …rewritten from server
-      // filled anchors display only; never overwrite server
-      scheduleRender();
-      return;
-    }
-    // Definitive server answer: doc missing or no anchors.
-    // Retry a few times first (import/other phone may be
-    // mid-sync) before ever showing "Set balance".
-    if (attempt < 3) { retry([1200, 3000, 6000][attempt]); return; }
-    accountsFetchInFlightFor = null;
-    const bak = readAccountsBackupFor(fid);
-    if (bak) {
-      state.accounts = bak.accounts;
-      if (Number(bak.slBaseRate) > 0)
-        state.slBaseRate = Number(bak.slBaseRate);
-      if (!state.splitwiseRolloverMonth &&
-          bak.splitwiseRolloverMonth)
-        state.splitwiseRolloverMonth = bak.splitwiseRolloverMonth;
-      state.accountsLoaded = true;
-      // display only; never overwrite the server doc
-    } else {
-      accountsServerMissingFor = fid;
-      state.accountsLoaded = true; // truly missing: Set balance
-    }
+  })();
+  await Promise.allSettled([cacheP, serverP]);
+  if (gen !== accountsLoadGen || fid !== state.familyId) return;
+  accountsFetchInFlightFor = null;
+  if (hasAccountAnchors(state.accounts)) {
+    state.accountsLoaded = true;
+    state.accountsLoadError = null;
     scheduleRender();
-  } catch (e) {
-    console.warn("accounts server fetch", e);
-    // Offline/denied: keep Loading… (never false "missing")
-    // and keep retrying; a backup, if any, shows meanwhile.
-    if (attempt < 5) { retry([1500, 3000, 6000, 12000, 30000][attempt]); return; }
-    accountsFetchInFlightFor = null;
-    const bak = readAccountsBackupFor(fid);
-    if (bak && !hasAccountAnchors(state.accounts)) {
-      state.accounts = bak.accounts;
-      state.accountsLoaded = true;
-      scheduleRender();
-    } else if (!hasAccountAnchors(state.accounts)) {
-      retry(30000); // still unknown: retry, do not declare missing
-    }
+    return;
   }
+  // No anchors anywhere: settle NOW, never stuck Loading.
+  state.accountsLoaded = true;
+  if (serverOutcome === "missing") {
+    accountsServerMissingFor = fid; // truly missing: Set balance
+    state.accountsLoadError = null;
+  } else {
+    accountsServerMissingFor = null;
+    state.accountsLoadError = "timeout"; // clear error + Retry card
+    // One quiet background retry; UI already shows the error.
+    accountsFetchTimer = setTimeout(() => {
+      if (fid === state.familyId && isOwner() &&
+          !hasAccountAnchors(state.accounts))
+        void fetchAccountsFromServer(fid, 1);
+    }, 10000);
+  }
+  scheduleRender();
 }
 function ensureMoneySubscription() {
   if (DEMO_MODE || !fb) return;
@@ -1177,6 +1186,8 @@ function ensureMoneySubscription() {
     // show (or be saved) here, and loaded flags restart so the
     // Bank card shows Loading… until this workspace confirms.
     state.moneyLoaded = false; state.accountsLoaded = false;
+  state.accountsLoadError = null;
+    state.accountsLoadError = null;
     state.accounts = null; state.moneyTemplates = null;
     state.splitwiseRolloverMonth = null;
     delete snapSigs["money:" + fid];
@@ -1221,6 +1232,8 @@ function ensureMoneySubscription() {
         readAccountsBackup()?.accounts);
       state.accounts = merged.accounts;
       if (Number(acct.slBaseRate) > 0) state.slBaseRate = Number(acct.slBaseRate);
+      state.accountsLoadError = null;
+      accountsServerMissingFor = null;
       backupAccounts();
       // filled anchors display only; never overwrite server
     } else if (hasAccountAnchors(state.accounts)) {
@@ -1246,18 +1259,15 @@ function ensureMoneySubscription() {
     }
     if (acct && acct.splitwiseRolloverMonth)
       state.splitwiseRolloverMonth = acct.splitwiseRolloverMonth;
-    // v89: accounts are confirmed ONLY by real anchors or by
-    // repeated getDocFromServer answers proving the doc is
-    // missing/empty. A cached (or pending-write) snapshot with
-    // accounts:null / no doc proves nothing — the card stays
-    // Loading… and a server fetch + retry runs instead of
-    // wrongly showing "Set balance" for every account.
+    // v90: balances, a definitive server-missing answer, or a
+    // clear load error all settle the card — never stuck Loading
+    // and never a false "Set balance" from a stale cache.
     if (hasAccountAnchors(state.accounts) ||
-        accountsServerMissingFor === fid) {
-      state.accountsLoaded = true;
-    } else {
-      state.accountsLoaded = false;
-      void fetchAccountsFromServer(fid);
+        accountsServerMissingFor === fid ||
+        state.accountsLoadError) {
+      state.accountsLoaded = true; // balances, missing, or clear error
+    } else if (!state.accountsLoaded) {
+      void fetchAccountsFromServer(fid); // parallel load already runs
     }
     state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID &&
         d.id !== "__templates__" && d.id !== "__accounts__" &&
@@ -1277,8 +1287,7 @@ function ensureMoneySubscription() {
     setTimeout(() => ensureMoneySubscription(), 3000);
     toast("Could not load Money — publish the updated Firestore rules.");
   });
-  // v89: do not wait for a possibly-stale cached snapshot —
-  // fetch the accounts doc straight from the server now.
+  // v90: backup/cache paint + server confirm, all in parallel.
   void fetchAccountsFromServer(fid);
 }
 
@@ -1477,6 +1486,7 @@ function resetWorkspaceData() {
   state.foodPool = null;
   state.historyLoaded = false; state.dineoutLoaded = false;
   state.moneyLoaded = false; state.accountsLoaded = false;
+  state.accountsLoadError = null;
   state.accounts = null; state.moneyTemplates = null;
   state.slBaseRate = 80; state.splitwiseRolloverMonth = null;
   state.familyDocLoaded = false; state.productsLoaded = false;
@@ -2530,6 +2540,7 @@ async function handleLogout() {
   state.dineoutBudget = null; state.foodPool = null;
   state.historyLoaded = false; state.dineoutLoaded = false;
   state.moneyLoaded = false; state.accountsLoaded = false;
+  state.accountsLoadError = null;
   state.accounts = null; state.moneyTemplates = null;
   state.splitwiseRolloverMonth = null;
   state.familyId = null;
@@ -9048,6 +9059,21 @@ function slTransferLedgerHtml(ym) {
   </div>`;
 }
 function accountsHtml() {
+  if (state.accountsLoadError &&
+      !hasAccountAnchors(state.accounts)) {
+    return `<div class="card accounts-card">
+    <div class="budget-head"><span>Accounts</span></div>
+    <div class="account-row"><span class="account-name">⚠️ Couldn't load balances</span>
+      <span class="account-bal"><button type="button"
+        class="btn btn-small btn-ghost" data-accounts-retry>↻ Retry</button></span></div>
+    <div class="account-row account-total inhand-total">
+      <span class="account-name">💵 In hand</span>
+      <span class="account-bal">—</span></div>
+    <div class="account-row tally-row">
+      <span class="account-name">⚖️ Tally</span>
+      <span class="account-bal">—</span></div>
+  </div>`;
+  }
   if (!state.accountsLoaded) {
     return `<div class="card accounts-card">
     <div class="budget-head"><span>Accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
@@ -13761,14 +13787,19 @@ async function boot() {
       state.workspaceNotice = null; render(); return;
     }
     if (e.target.closest("[data-accounts-retry]")) {
-      // v89: re-check the owner workspace + accounts from the
-      // server; never writes balances.
+      // v90: Retry loads backup/cache/server in parallel and
+      // checks the owner workspace at the same time — balances
+      // already on screen stay on screen, no stuck Loading.
       accountsServerMissingFor = null;
       accountsFetchInFlightFor = null;
+      state.accountsLoadError = null;
       clearTimeout(accountsFetchTimer);
       if (state.familyId) delete snapSigs["money:" + state.familyId];
-      state.accountsLoaded = hasAccountAnchors(state.accounts);
+      if (hasAccountAnchors(state.accounts))
+        state.accountsLoaded = true;
       render();
+      const fid0 = state.familyId;
+      if (fid0) void fetchAccountsFromServer(fid0, 1);
       if (state.user && !DEMO_MODE) {
         const probe = await probeFamily(DEFAULT_FAMILY_ID,
           state.user, WORKSPACE_PROBE_TIMEOUT_MS,
@@ -13778,11 +13809,8 @@ async function boot() {
               "owner" &&
             state.familyId !== DEFAULT_FAMILY_ID) {
           await switchWorkspace(DEFAULT_FAMILY_ID);
-          return;
         }
       }
-      if (state.familyId)
-        void fetchAccountsFromServer(state.familyId);
       return;
     }
     const rb = e.target.closest("[data-refresh-sync]");
