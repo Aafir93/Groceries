@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v31";
+const APP_VERSION = "v32";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -5632,13 +5632,17 @@ async function importBudgetData(data) {
   if (Array.isArray(data.parameters?.slTransferLedger)) {
     for (const t of data.parameters.slTransferLedger) {
       const id = "import-sl-" + t.month;
-      if (state.money.some((e) => e.id === id)) continue;
-      const entry = { id, type: "transfer", group: "transfer",
+      // Upsert (never skip): a stale/partial entry from an older
+      // import must be refreshed to the file's values.
+      state.money = state.money.filter((e) => e.id !== id);
+      const entry = { id, month: t.month, type: "transfer", group: "transfer",
         sub: "To SL", fromAccount: "sab", toAccount: "sl-bank",
         amount: Number(t.sarSent) || 0, sarSent: Number(t.sarSent) || 0,
         rate: Number(t.rate) || 0,
-        receivedAmount: (Number(t.sarSent)||0) * (Number(t.rate)||0),
-        lkrReceived: (Number(t.sarSent)||0) * (Number(t.rate)||0),
+        receivedAmount: Number(t.lkrReceived) ||
+          (Number(t.sarSent)||0) * (Number(t.rate)||0),
+        lkrReceived: Number(t.lkrReceived) ||
+          (Number(t.sarSent)||0) * (Number(t.rate)||0),
         charges: Number(t.charges) || 0, slLedger: true,
         ledgerOnly: true, // already in plan rows 135/139 — display only
         date: new Date(t.month + "-15T12:00:00").getTime(),
@@ -6812,17 +6816,55 @@ async function maybeSplitwiseRollover() {
 // Row 135 to SL = final transfer amount, row 138 = average rate,
 // row 139 = -135*138/baseRate, SL Bank SAR = -SUM(139).
 function slTransferLedger(ym) {
-  const rows = state.money.filter((e) => e.type === "transfer" &&
-    (e.toAccount === "sl-bank" || e.fromAccount === "sl-bank" || e.slLedger))
+  // Imported Excel ledger (Actual rows 144 Amount Sent / 145
+  // Exchange Rate) is derived from the month plans themselves:
+  // the plans are already imported, so the card works even if
+  // the display-only import entries never landed / were cleaned
+  // up, and no re-import is needed. Imported entry docs for a
+  // month with plan rows are the SAME transfer — excluded here
+  // so nothing double-counts. Real app transfers always count.
+  const planRows = [];
+  for (const [m, plan] of Object.entries(state.monthPlans || {})) {
+    if (!/^\d{4}-\d{2}$/.test(m) || !plan || !Array.isArray(plan.lines))
+      continue;
+    const l144 = plan.lines.find((l) => l.row === 144);
+    const l145 = plan.lines.find((l) => l.row === 145);
+    const sar = Number(l144?.actual) || 0;
+    const rate = Number(l145?.actual) || 0;
+    if (!sar && !rate) continue;
+    planRows.push({ e: { id: "plan-sl-" + m, month: m,
+        date: new Date(m + "-15T12:00:00").getTime(),
+        note: "Excel rows 144-147", ledgerOnly: true },
+      ym: m, sar, rate, lkr: sar * rate, charges: 0,
+      out: sar < 0, imported: true });
+  }
+  const planMonths = new Set(planRows.map((r) => r.ym));
+  const rows = state.money.filter((e) =>
+    (e.type === "transfer" || e.slLedger || e.ledgerOnly ||
+     String(e.id || "").startsWith("import-sl-")) &&
+    (e.toAccount === "sl-bank" || e.fromAccount === "sl-bank" ||
+     e.slLedger || e.ledgerOnly ||
+     String(e.id || "").startsWith("import-sl-")))
     .sort((a,b)=>(a.date||0)-(b.date||0));
-  const norm = rows.map((e) => {
+  const entryRows = rows.map((e) => {
     const out = e.fromAccount === "sl-bank";
-    const sar = Number(e.sarSent ?? (out ? -(Number(e.receivedAmount)||0) : e.amount)) || 0;
-    const rate = Number(e.rate) || (sar && e.receivedAmount ? Math.abs(e.receivedAmount/sar) : 0);
-    const lkr = Number(e.lkrReceived ?? e.receivedAmount ?? (sar*rate)) || 0;
-    return { e, ym: monthKeyOf(e.date), sar, rate, lkr: out ? -Math.abs(lkr) : lkr,
-      charges: Number(e.charges)||0, out };
-  });
+    const sar = Number(e.sarSent ?? e.amountSent ??
+      (out ? -(Number(e.receivedAmount)||0) : e.amount)) || 0;
+    const rate = Number(e.rate ?? e.exchangeRate) ||
+      (sar && (e.lkrReceived ?? e.receivedAmount)
+        ? Math.abs((e.lkrReceived ?? e.receivedAmount)/sar) : 0);
+    const lkr = Number(e.lkrReceived ?? e.receivedAmount ??
+      (sar*rate)) || 0;
+    const m = /^\d{4}-\d{2}$/.test(e.month || "") ? e.month
+      : monthKeyOf(e.date);
+    return { e, ym: m, sar, rate,
+      lkr: out ? -Math.abs(lkr) : lkr,
+      charges: Number(e.charges)||0, out,
+      imported: !!(e.ledgerOnly ||
+        String(e.id || "").startsWith("import-sl-")) };
+  }).filter((r) => !(r.imported && planMonths.has(r.ym)));
+  const norm = [...planRows, ...entryRows]
+    .sort((a,b)=>(a.e.date||0)-(b.e.date||0));
   const sum = (list) => list.reduce((t,r)=>({sar:t.sar+r.sar,lkr:t.lkr+r.lkr,
     charges:t.charges+r.charges, weighted:t.weighted+r.sar*r.rate}),{sar:0,lkr:0,charges:0,weighted:0});
   const month = norm.filter((r)=>r.ym===ym), all = sum(norm), m = sum(month);

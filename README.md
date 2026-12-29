@@ -792,3 +792,16 @@ Money remains owner-only.
   with SAR sent, LKR received, charges, SL in/out and final
   SL balance. Re-import private budget file once to load the
   Excel transfer history (display-only, no double count).
+
+## v32 — SL transfer ledger card fix
+
+- Ledger card no longer depends on display-only import entry
+  docs: imported Excel rows 144 (Amount Sent) / 145 (Exchange
+  Rate) are derived from the already-imported month plans, so
+  Dec 2026 (-36.47 SAR x 88.35) and Jan 2027 (908.06 x 88.10)
+  show with final transfer 871.59 SAR and weighted average
+  88.09 LKR/SAR. Imported entry docs for plan months are
+  deduped (no double count); real app transfers still add.
+  Import now upserts ledger entries (month field kept, file
+  LKR received used) and undo covers them.
+- No re-import needed for the card fix.
