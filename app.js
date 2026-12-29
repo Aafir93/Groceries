@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v65";
+const APP_VERSION = "v66";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -10151,6 +10151,7 @@ function loanRecordRowHtml(e) {
   const kindLabel = e.kind === "rate-change" ? "⚖️ Rate change"
     : e.kind === "repayment" ? "↩️ Repay" : "🤝 Borrow";
   const open = state.expandedLoanDetailId === e.id;
+  const frozen = isMonthFrozen(e.month || monthKeyOf(e.date || Date.now()));
   return `<div class="row loan-detail-row" data-loan-toggle="${esc(e.id)}"
       role="button" tabindex="0" aria-expanded="${open}"
       title="Tap to edit instantly">
@@ -10165,6 +10166,10 @@ function loanRecordRowHtml(e) {
         ${e.note ? " · " + esc(e.note) : ""}</div></div>
     <div class="dineout-amount ${Number(e.amountSar) < 0 ? "neg" : "money-in"}">${
       mnySigned(e.amountSar, " SAR")}</div>
+    <button type="button" class="loan-delete-btn"
+      data-del-loan-detail="${esc(e.id)}" ${frozen ? "disabled" : ""}
+      aria-label="Delete loan record ${esc(e.person || e.sub)}"
+      title="${frozen ? "🔒 Frozen month — unfreeze in Money to delete" : "🗑️ Delete this loan record (Money posting reversed, ↩ Undo recalls)"}">🗑️</button>
   </div>${open ? loanDetailEditHtml(e) : ""}`;
 }
 async function updateLoanDetail(id, vals) {
@@ -10304,7 +10309,8 @@ async function setLoanPersonAmount(ym, person, field, value) {
 function bindLoanEditControls(root) {
   $$("[data-loan-toggle]", root).forEach((el) => {
     const toggle = (ev) => {
-      if (ev.target.closest("[data-loan-edit-row]")) return;
+      if (ev.target.closest("[data-loan-edit-row]") ||
+          ev.target.closest("[data-del-loan-detail]")) return;
       const id = el.dataset.loanToggle;
       state.expandedLoanDetailId =
         state.expandedLoanDetailId === id ? null : id;
@@ -10354,6 +10360,13 @@ function bindLoanEditControls(root) {
   $$("[data-del-loan-detail]", root).forEach((b) => b.onclick =
     (ev) => { ev.stopPropagation();
       deleteLoanDetail(b.dataset.delLoanDetail); });
+  $$("[data-del-loan-sched]", root).forEach((b) => b.onclick =
+    (ev) => { ev.stopPropagation();
+      const [ym, ...rest] = b.dataset.delLoanSched.split("|");
+      deleteLoanScheduleItem(rest.join("|"), ym); });
+  $$("[data-del-loan-person]", root).forEach((b) => b.onclick =
+    (ev) => { ev.stopPropagation();
+      deleteLoanPerson(b.dataset.delLoanPerson); });
 }
 // Shared ＋ Add loan form (Loan tab + End Balance window).
 function loanAddFormHtml(ym, sel, idSuffix = "") {
@@ -10492,7 +10505,7 @@ function loanView() {
   const schedRows = (p) => p.schedule.length ? `
     <div class="loan-sched">
     <div class="loan-sched-row loan-sched-head"><span>Month</span>
-      <span>Budget</span><span>Actual</span></div>
+      <span>Budget</span><span>Actual</span><span></span></div>
     ${p.schedule.map((r) => {
       const frozen = isMonthFrozen(r.ym) ||
         /splitwise/i.test(p.person);
@@ -10506,7 +10519,12 @@ function loanView() {
       return `<div class="loan-sched-row">
       <span>${esc(planLabel(r.ym))}</span>
       <span>${cell("budget", r.budget)}</span>
-      <span>${cell("actual", r.actual)}</span></div>`;
+      <span>${cell("actual", r.actual)}</span>
+      <button type="button" class="loan-delete-btn"
+        data-del-loan-sched="${esc(r.ym)}|${esc(p.person)}"
+        ${frozen ? "disabled" : ""}
+        aria-label="Delete ${esc(p.person)} loan item ${esc(planLabel(r.ym))}"
+        title="${frozen ? (/splitwise/i.test(p.person) ? "Splitwise follows its bank-account balance in 🏦 Bank" : "🔒 Frozen month — unfreeze in Money to delete") : "🗑️ Delete this schedule item (Money posting reversed, ↩ Undo recalls)"}">🗑️</button></div>`;
     }).join("")}
     </div>` : "";
   // v65: Loan shows only its own balances —
@@ -10525,7 +10543,7 @@ function loanView() {
     const id = "person:" + p.person.toLowerCase();
     sections.set(id, `<div class="card loan-person-card" data-loan-card="${esc(id)}">
       <div class="budget-head"><span>🤝 ${esc(p.person)}</span>
-        <span class="loan-card-head-right"><strong class="${p.cumulative < 0 ? "neg" : ""}">${mny(p.cumulative)} SAR</strong>${loanDragHandle(p.person)}</span></div>
+        <span class="loan-card-head-right"><strong class="${p.cumulative < 0 ? "neg" : ""}">${mny(p.cumulative)} SAR</strong><button type="button" class="loan-delete-btn" data-del-loan-person="${esc(p.person)}" ${/splitwise/i.test(p.person) ? "disabled" : ""} aria-label="Delete all ${esc(p.person)} loan items" title="${/splitwise/i.test(p.person) ? "Splitwise follows its bank-account balance in 🏦 Bank" : "🗑️ Delete all open-month loan items for this person (Money postings reversed, ↩ Undo recalls)"}">🗑️</button>${loanDragHandle(p.person)}</span></div>
       ${nx ? `<div class="loan-next">Next: ${esc(planLabel(nx.ym))} · ${mnySigned(nx.budget)} SAR</div>` : ""}
       ${schedRows(p)}</div>`);
   }
@@ -10552,7 +10570,7 @@ function loanView() {
       <label class="field loan-person-field">Person
         <select id="loan-person-filter">${personOptions}</select></label>
     </div>
-    <p class="hint" style="margin:2px 0 8px">Drag ⠿ to reorder cards · tap a record or schedule amount to edit instantly — auto-saves, Money linked, ↩ Undo recalls.</p>
+    <p class="hint" style="margin:2px 0 8px">Drag ⠿ to reorder cards · tap a record or schedule amount to edit instantly; 🗑️ deletes any record / schedule item / person (confirm first) — auto-saves, Money posting reversed, ↩ Undo recalls.</p>
     <div class="loan-cards">${ordered}</div>
   </div>`;
 }
@@ -10711,6 +10729,113 @@ async function deleteLoanDetail(id) {
     { plans: { [ym]: beforePlan }, docs: { money: undoDocs } });
   toast("Loan detail deleted — Money reversed ✓");
   render();
+}
+// v66: visible 🗑️ on every Loan item — record, schedule month
+// and person card. Deleting a schedule item zeroes that person's
+// Budget/Actual plan line for the month AND deletes that month's
+// loan records + plain loan entries for the person, so the Money
+// posting (actual entry / forecast Budget delta) is reversed
+// exactly once. One Undo snapshot (plans + docs) restores all.
+// Frozen months and Splitwise (balance-driven) are never touched.
+function loanMonthDocs(person, ym) {
+  const me = String(person).toLowerCase();
+  const details = loanDetailRecords().filter((e) =>
+    String(e.person || e.sub).toLowerCase() === me &&
+    (e.month || monthKeyOf(e.date || Date.now())) === ym);
+  const linkedIds = new Set(details.map((e) => e.linkedEntryId)
+    .filter(Boolean));
+  const plain = state.money.filter((e) => e.type === "loan" &&
+    !linkedIds.has(e.id) &&
+    String(e.sub || e.person).toLowerCase() === me &&
+    monthKeyOf(e.date || Date.now()) === ym);
+  const linked = state.money.filter((e) => linkedIds.has(e.id));
+  return { details, linked, plain };
+}
+async function deleteLoanItems(person, months, label) {
+  if (/splitwise/i.test(person)) {
+    toast("Splitwise follows its bank-account balance in 🏦 Bank");
+    return;
+  }
+  const open = [...new Set(months)].filter((ym) =>
+    /^\d{4}-\d{2}$/.test(ym) && !isMonthFrozen(ym));
+  const frozenCount = [...new Set(months)].length - open.length;
+  if (!open.length) {
+    toast("🔒 Frozen month(s) — 🔓 Unfreeze in Money to delete");
+    return;
+  }
+  const all = computeAllMonths();
+  let budget = 0, actual = 0, recordCount = 0;
+  for (const ym of open) {
+    const v = loanPersonMonth(person, ym, all);
+    budget += v.budget; actual += v.actual;
+    const d = loanMonthDocs(person, ym);
+    recordCount += d.details.length + d.plain.length;
+  }
+  if (!await confirmDialog(
+    `Delete ${label} (${person})? Budget ${money(budget)} SAR · ` +
+    `Actual ${money(actual)} SAR across ${open.length} month(s)` +
+    (recordCount ? ` · ${recordCount} record(s)` : "") +
+    ". Money posting will be reversed." +
+    (frozenCount ? ` ${frozenCount} frozen month(s) stay untouched.` : "") +
+    " ↩ Undo brings it back.", "Delete")) return;
+  const beforePlans = {}, undoDocs = {}, deleteIds = [];
+  for (const ym of open) {
+    beforePlans[ym] = state.monthPlans[ym]
+      ? cloneData(state.monthPlans[ym]) : null;
+    const d = loanMonthDocs(person, ym);
+    for (const e of [...d.details, ...d.linked, ...d.plain]) {
+      undoDocs[e.id] = cloneData(e); deleteIds.push(e.id);
+    }
+  }
+  const row = loanPersonRow(person);
+  state.money = state.money.filter((e) => !deleteIds.includes(e.id));
+  if (deleteIds.includes(state.expandedLoanDetailId))
+    state.expandedLoanDetailId = null;
+  render();
+  try {
+    for (const ym of open) {
+      const plan = state.monthPlans[ym];
+      if (!plan || !Array.isArray(plan.lines)) continue;
+      let touched = false;
+      for (const l of plan.lines) {
+        const mine = row ? l.row === row
+          : (l.custom && l.group === "loan" &&
+             String(l.sub).toLowerCase() ===
+               String(person).toLowerCase());
+        if (mine && (Number(l.budget) || Number(l.actual))) {
+          l.budget = 0; l.actual = 0; touched = true;
+        }
+      }
+      if (touched) { plan.edited = true; await saveMonthPlan(ym); }
+    }
+    for (const id of deleteIds) await deleteDocById("money", id);
+  } catch (err) { console.error(err); }
+  pushUndoEntry(`Loan delete — ${person} (${label})`,
+    { plans: beforePlans, docs: { money: undoDocs } });
+  expenseWindowSig = null;
+  toast("Loan item deleted — Money reversed ✓ ↩ Undo recalls");
+  render();
+}
+function deleteLoanScheduleItem(person, ym) {
+  return deleteLoanItems(person, [ym],
+    `the ${planLabel(ym)} schedule item`);
+}
+function deleteLoanPerson(person) {
+  const me = String(person).toLowerCase();
+  const months = new Set();
+  for (const ym of availableMoneyMonths()) {
+    const plan = state.monthPlans[ym];
+    if ((plan?.lines || []).some((l) => l.group === "loan" &&
+        !l.isSubtotal &&
+        String(l.sub).toLowerCase() === me &&
+        (Number(l.budget) || Number(l.actual)))) months.add(ym);
+  }
+  for (const e of state.money)
+    if ((e.type === "loanDetail" || e.type === "loan") &&
+        String(e.person || e.sub).toLowerCase() === me)
+      months.add(e.month || monthKeyOf(e.date || Date.now()));
+  return deleteLoanItems(person, [...months],
+    "ALL open-month loan items");
 }
 function bindLoan() {
   $$("[data-loan-month]").forEach((b) => b.onclick = () => {

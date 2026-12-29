@@ -1652,3 +1652,11 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .ledger-linked{background:#e2f0ff;color:#14508c}
 .ledger-imported{background:#ececec;color:#555}
 @media(prefers-color-scheme:dark){.ledger-manual{background:#3d2f10;color:#ffd98a}.ledger-linked{background:#17324d;color:#a9d2ff}.ledger-imported{background:#333;color:#ccc}}
+
+/* v66: visible delete on every Loan item/record/person schedule */
+.loan-delete-btn{flex:0 0 auto;width:40px;height:40px;border:1px solid var(--border,#e5e7eb);border-radius:12px;background:var(--surface,#fff);font-size:1.05rem;cursor:pointer}
+.loan-delete-btn:active{transform:scale(.94)}
+.loan-delete-btn:disabled{opacity:.35;cursor:not-allowed}
+.loan-sched-head,.loan-sched-row{grid-template-columns:1.1fr 1fr 1fr 40px;align-items:center}
+.loan-sched-row .loan-delete-btn{justify-self:end}
+@media(max-width:520px){.loan-sched-head,.loan-sched-row{grid-template-columns:.95fr .95fr .95fr 40px}}
