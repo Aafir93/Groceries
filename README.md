@@ -805,3 +805,13 @@ Money remains owner-only.
   Import now upserts ledger entries (month field kept, file
   LKR received used) and undo covers them.
 - No re-import needed for the card fix.
+
+## v33 — Fast-typing amount input fix
+
+- Snapshot re-renders no longer replace a focused Money amount
+  input mid-typing: renders queue while typing and flush on
+  blur / typing idle, preserving value and caret (quick-amount
+  and note fields are now named for focus restore).
+- Money search renders are debounced (220 ms) instead of
+  re-rendering per keystroke; select-all on focus no longer
+  fires if the user already typed the first digit fast.

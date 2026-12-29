@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v32";
+const APP_VERSION = "v33";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -141,6 +141,33 @@ const state = {
 };
 let inlineEditing = false; // an in-place editor is open; hold re-renders
 let renderPending = false;
+// Fast-typing guard: a snapshot re-render replaces the focused
+// Money amount input (quick-amount has no id), losing value/caret
+// mid-typing. While a Money field is focused and recently typed
+// in, renders are queued and flushed on blur / typing idle.
+let lastTypingAt = 0;
+let deferredRenderTimer = null;
+function isMoneyTypingField(el) {
+  return !!(el && state.section === "money" &&
+    (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ||
+     el.isContentEditable) &&
+    document.querySelector("#view")?.contains(el));
+}
+function queueDeferredRender() {
+  renderPending = true;
+  if (deferredRenderTimer) return;
+  deferredRenderTimer = setTimeout(() => {
+    deferredRenderTimer = null;
+    if (!renderPending) return;
+    // Still typing: wait for an idle gap, never replace the field.
+    if (isMoneyTypingField(document.activeElement) &&
+        Date.now() - lastTypingAt < 900) {
+      queueDeferredRender(); return;
+    }
+    renderPending = false;
+    render();
+  }, 300);
+}
 let lastRenderSig = null;  // skip DOM replacement when nothing changed
 let forecastScrollLeft = 0; // preserved across live re-renders
 let moneyUnsub = null;      // owner-only Money listener (dynamic)
@@ -3787,11 +3814,19 @@ function bindBudget() {
 // ============================================================
 //  Rendering
 // ============================================================
-function render() {
+function render(opts) {
   if (!state.user) return;
   // Don't yank an in-place editor out from under the user's fingers
   // when a sync snapshot arrives; re-render when editing finishes.
   if (inlineEditing) { renderPending = true; return; }
+  // Fast typing in a Money amount/search field: queue the render
+  // instead of replacing the input under the user's fingers.
+  // Explicit forced renders (debounced search) still preserve
+  // value + caret below.
+  if (!opts?.force && isMoneyTypingField(document.activeElement) &&
+      Date.now() - lastTypingAt < 900) {
+    queueDeferredRender(); return;
+  }
   // Editors never see Money (rules enforce it server-side too).
   if (!isOwner() && state.section === "money") state.section = "groceries";
   $$("[data-section]").forEach((b) => {
@@ -6216,7 +6251,7 @@ function quickPanelHtml(ym, it, opts = {}) {
         <button type="button" data-quick-mode="set"
           class="${mode === "set" ? "active" : ""}">Set total</button>
       </div>
-      <input class="quick-amount" type="text" data-amount-input
+      <input class="quick-amount" name="amount" type="text" data-amount-input
         inputmode="decimal" autocomplete="off"
         placeholder="${mode === "set" ? "New total" : "Amount"}"
         value="${esc(draft.amount)}"
@@ -6225,7 +6260,7 @@ function quickPanelHtml(ym, it, opts = {}) {
         <button type="button" data-quick-currency="SAR" class="${state.moneyQuickCurrency!=="LKR"?"active":""}">SAR</button>
         <button type="button" data-quick-currency="LKR" class="${state.moneyQuickCurrency==="LKR"?"active":""}">LKR</button>
         <span class="money-area">1 SAR = ${slRate()} LKR</span></div>` : ""}
-      <input class="quick-note" type="text" autocomplete="off"
+      <input class="quick-note" name="note" type="text" autocomplete="off"
         placeholder="Note (optional)" value="${esc(draft.note)}"
         aria-label="Note for ${esc(it.name)}">
       <button type="submit" class="btn btn-primary quick-btn">${
@@ -8183,11 +8218,20 @@ function bindMoney() {
   });
   const searchEl = $("#money-search");
   if (searchEl) searchEl.addEventListener("input", () => {
-    state.moneySearch = searchEl.value;
-    const pos = searchEl.selectionStart;
-    render();
-    const again = $("#money-search");
-    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+    state.moneySearch = searchEl.value; // optimistic local state
+    // Debounce: fast typing must not re-render per keystroke.
+    clearTimeout(searchEl._debounce);
+    searchEl._debounce = setTimeout(() => {
+      const pos = $("#money-search")?.selectionStart;
+      render({ force: true });
+      const again = $("#money-search");
+      if (again && document.activeElement !== again) {
+        again.dataset.restoringFocus = "1";
+        again.focus({ preventScroll: true });
+        delete again.dataset.restoringFocus;
+        if (pos != null) again.setSelectionRange(pos, pos);
+      }
+    }, 220);
   });
   // ⚡ Quick-add from search: ＋ Add on top / Set total, with
   // per-item entry log. Draft survives snapshot re-renders.
@@ -8790,21 +8834,34 @@ function bindGlobalTaps() {
       render();
     }
   });
+  document.addEventListener("input", (e) => {
+    if (isMoneyTypingField(e.target)) lastTypingAt = Date.now();
+  }, true);
   document.addEventListener("focusin", (e) => {
-    // Select-all ONLY on a fresh user focus. A re-render restoring
-    // focus must never re-select: that made the 2nd digit replace
-    // the 1st in Money amount inputs.
+    // Select-all ONLY on a fresh user focus, and only if the user
+    // has not already started typing (fast first digit must not
+    // be selected and replaced by the second).
     if (e.target.matches?.("[data-amount-input]") &&
         !e.target.dataset.restoringFocus &&
         !e.target.dataset.amountSelected) {
       e.target.dataset.amountSelected = "1";
+      const atFocus = e.target.value;
       setTimeout(() => { if (document.activeElement === e.target &&
+        e.target.value === atFocus &&
         !e.target.dataset.restoringFocus) e.target.select?.(); }, 0);
     }
   });
   document.addEventListener("focusout", (e) => {
     if (e.target.matches?.("[data-amount-input]"))
       delete e.target.dataset.amountSelected;
+    // Flush any render queued while typing, once focus leaves
+    // Money fields (small delay so focus can land on next field).
+    if (renderPending) setTimeout(() => {
+      if (renderPending &&
+          !isMoneyTypingField(document.activeElement)) {
+        renderPending = false; render();
+      }
+    }, 60);
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.monthPicker) {
