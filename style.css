@@ -1630,3 +1630,25 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .bank-transfer-plus{margin-left:0;flex:none}
 .bank-transfer-panel{border:1.5px solid var(--sage-200,#d8e2da);border-radius:12px;padding:10px;margin:2px 0 10px;background:rgba(20,122,77,.04)}
 .bank-transfer-panel .transfer-edit input[type="date"]{max-width:140px}
+
+/* v65 template new item + loan drag/instant edit + ledger all */
+.tpl-new-item{border:1.5px dashed var(--sage-300,#b9d2c0);border-radius:12px;padding:10px;margin:10px 0;display:grid;gap:8px;background:rgba(20,122,77,.04)}
+.loan-cards{display:grid;gap:10px}
+.loan-cards>.card,.loan-cards>div{margin:0}
+.loan-card-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-weight:800;margin-bottom:6px}
+.loan-card-head-right{display:inline-flex;align-items:center;gap:8px}
+.loan-drag-handle{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;font-size:1.15rem;line-height:1;padding:8px 10px;border-radius:10px;color:var(--muted,#666);background:rgba(20,122,77,.07)}
+.loan-drag-handle:active{cursor:grabbing}
+.loan-card-dragging{opacity:.65;outline:2px dashed var(--sage-400,#7fb894);outline-offset:2px}
+.loan-add-head{margin:0 0 -6px;justify-content:flex-end}
+.loan-detail-row{cursor:pointer}
+.loan-edit{border:1.5px solid var(--sage-200,#d8e2da);border-radius:12px;padding:10px;margin:2px 0 10px;display:grid;gap:8px;background:rgba(20,122,77,.04)}
+.loan-edit-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.loan-sched-head{font-size:.72rem;color:var(--muted,#666);font-weight:700}
+.loan-sched-amt{max-width:104px;width:100%}
+.ledger-scope{margin:6px 0}
+.ledger-kind{font-size:.66rem;font-weight:800;border-radius:999px;padding:1px 6px;vertical-align:middle}
+.ledger-manual{background:#fff3d6;color:#7a5200}
+.ledger-linked{background:#e2f0ff;color:#14508c}
+.ledger-imported{background:#ececec;color:#555}
+@media(prefers-color-scheme:dark){.ledger-manual{background:#3d2f10;color:#ffd98a}.ledger-linked{background:#17324d;color:#a9d2ff}.ledger-imported{background:#333;color:#ccc}}

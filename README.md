@@ -947,6 +947,20 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Bank Transfer is now TWO line items in Money → Expenses: **Bank Transfer (Manual)** — manual expense entries typed in Money only (＋ form: amount/date/note, own tap-to-edit budget, records edit/delete; bank accounts and Bank ledger do not move) — and **Bank Transfer (Linked)** — derived from the Bank transfer section (sheet row 141 net + linked charges; tap opens Bank, ＋ opens the Bank Record Transfer form). Separate Budget/Actual for each; Manual + Linked = row 141 exactly, so Total Expenses / End Balance / Variance tally never double-count. Existing entries typed manually in Money (pending/manual-row and Internal Bank Charge entries) classify as Manual; account-linked Bank transfers classify as Linked. Both lines also appear in the Total Expenses window, Bank Transfer Budget card, Money search and Add Entry search.
 - Internal Bank Charge preset amount chips (0.57 / 1.15) removed everywhere — charge amount is entered manually.
 
+## v65
+
+- Template: ＋ New template item (name, Money category, Single/Family
+  amounts, SAR or LKR) — appears in the Money dropdown list, search
+  and category card immediately; Apply sets its forecast budget.
+- Loan tab: no Starting Balance / Forecast End Balance; cards drag
+  by the ⠿ handle (mouse/touch, order saved). Loan records and
+  schedule amounts edit instantly in the Loan tab AND the End
+  Balance window (every field, auto-save, Undo, Money linked).
+- Bank Transfer Ledger shows EVERY entry — Manual, Linked (SL and
+  KSA↔KSA) and Imported — with This month / All entries toggle;
+  tap any entry to edit (incl. date). Nothing is hidden by month
+  or type filters.
+
 ## v64
 - Refresh keeps the same tab: active top tab (Groceries & Dine Out / Petrol / Money / Loan / Bank), inner tabs (Groceries|Dine Out, Add|Shop|History, Money category) and the month shown in each section persist in localStorage (per user) and restore after a browser refresh. Owner tabs restore only for the owner — an editor on the same browser lands in Groceries & Dine Out only.
 - Sri Lanka Transfer Ledger records show as plain recorded items with NO edit bar/inputs visible; tap a record to open its inline edit (From/To/amount/rate/charges/delete), tap again or click outside/Esc to close. Imported Excel rows and frozen months stay read-only.
