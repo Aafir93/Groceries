@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v55";
+const APP_VERSION = "v57";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -5042,6 +5042,7 @@ function shopView() {
     <div class="card">
       <p class="progress-text">${done.length} of ${state.items.length} in the basket (${pct}%)</p>
       <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%"></div></div>
+      ${undoStack.length ? `<button type="button" class="btn btn-small btn-ghost" data-shop-undo>↩ Undo</button>` : ""}
       ${basket > 0 ? `<p class="hint">Priced items in basket: <strong>${money(basket)}</strong>
         (prices are optional — you'll confirm the real total at the end)</p>` : ""}
     </div>`;
@@ -5068,6 +5069,8 @@ function shopView() {
             ${i.shop ? " · " + esc(i.shop) : ""}
             ${i.note ? " · " + esc(i.note) : ""}</div>
         </div>
+        <button type="button" class="shop-delete" data-shop-delete="${esc(i.id)}"
+          aria-label="Delete ${esc(i.name)}" title="Delete item">🗑️</button>
       </div>`;
     }
   }
@@ -5077,7 +5080,7 @@ function shopView() {
       ${done.length ? "" : "disabled"}>
       Finish shopping (${done.length} item${done.length === 1 ? "" : "s"})
     </button>
-    <p class="hint">Tap a row to check it off. Finishing asks for the total
+    <p class="hint">Tap a row to check it off, 🗑️ to delete it. Finishing asks for the total
       you paid, then moves checked items to History; unchecked items stay
       on the list.</p>`;
   return html;
@@ -5097,6 +5100,24 @@ async function toggleShopItem(id) {
     console.error(err);
     item.checked = !item.checked;
     toast("Could not save — check connection.");
+    render();
+  }
+}
+
+async function deleteShopItem(id) {
+  const item = state.items.find((i) => i.id === id);
+  if (!item) return;
+  if (!await confirmDialog(`Delete ${item.name} from Shop?`, "Delete")) return;
+  const before = captureUndoPatch({ docs: { items: [id] } });
+  state.items = state.items.filter((i) => i.id !== id);
+  pushUndoEntry("Delete grocery item — " + item.name, before);
+  toast(item.name + " deleted · ↩ Undo restores");
+  render();
+  try { await deleteDocById("items", id); }
+  catch (err) {
+    console.error(err);
+    if (!state.items.some((i) => i.id === id)) state.items.push(item);
+    toast("Could not delete — check connection.");
     render();
   }
 }
@@ -6300,6 +6321,14 @@ async function setPlanLineAmount(ym, group, sub, type, groupName, field, value) 
 }
 async function setPlanRowAmount(ym, row, field, value) {
   if (!guardMonthOpen(ym)) return;
+  // v56 transfer linking: manual Transfer actual in Money is a
+  // linked Bank ledger entry, never a bare plan-line change.
+  if (field === "actual" && (row === 135 || row === 136))
+    return setManualTransferActual(ym, row, value);
+  if (field === "actual" && [138, 139, 144, 145, 146, 147].includes(row)) {
+    toast("🔁 Transfer detail is in 🏦 Bank tab — edit To SL / charge there, conversion updates automatically");
+    render(); return;
+  }
   if (undoTxnDepth === 0 && !applyingUndo)
     return withMoneyUndo(
       `Money edit — row ${row} ${field} (${planLabel(ym)})`,
@@ -6865,6 +6894,8 @@ function moneyCatTabsHtml(ym, s, part = "both") {
       for (const l of plan.lines) {
         if (l.isHeader || l.isSubtotal || l.row >= 143) continue;
         if (!groupInMoneyTab(l.group)) continue;
+      if (l.group === "transfer" || l.group === "transfer-info" ||
+          [135,136,138,139].includes(l.row)) continue; // Bank tab only
         const v = l.row ? (s.comp[l.row] || { budget: 0, actual: 0 })
           : { budget: Number(l.budget) || 0, actual: Number(l.actual) || 0 };
         budget += v.budget; actual += v.actual;
@@ -6877,6 +6908,10 @@ function moneyCatTabsHtml(ym, s, part = "both") {
             : { budget: 0, actual: 0 };
           budget += v.budget; actual += v.actual;
         }
+    }
+    if (t.key === "transfer") { // Money calculation line only
+      budget = s.comp[141]?.budget || 0;
+      actual = s.comp[141]?.actual || 0;
     }
     const bal = budget - actual;
     summary = `<div class="total-bar money-cat-summary">
@@ -6938,6 +6973,13 @@ async function quickAddMoneyItem({ ym, name, group, type, row,
     toast(mode === "set" ? "Actual is already " + money(amt)
                          : "Enter an amount to add");
     return null;
+  }
+  if (row === 136) {
+    const saved = manualTransferDeltaEntry(ym, 136, delta, note);
+    state.moneyQuickDraft = null;
+    if (document.activeElement?.blur) document.activeElement.blur();
+    render();
+    return saved;
   }
   const g = moneyGroupByKey(group);
   const entryType = type || g?.type || "expense";
@@ -7120,6 +7162,7 @@ function moneySearchResultsHtml(ym, s) {
     for (const g of allMoneyGroups()) {
       if (!groupInMoneyTab(g.key)) continue;
       for (const sub of g.subs) {
+        if (g.type === "transfer" || sub === "Internal Bank Charge") continue;
         if (!sub.toLowerCase().includes(q)) continue;
         const r = SUB_ROW[sub] ||
           (g.key === "loan" ? loanSheetRow(sub) : null);
@@ -7140,9 +7183,7 @@ function moneySearchResultsHtml(ym, s) {
         actual: customActualTotal(ym, l) });
     }
   }
-  if (groupInMoneyTab("misc") &&
-      "internal bank charge".includes(q))
-    items.push(internalChargeItem(ym));
+  // Internal/SL bank charges: Bank tab only (v56).
   const rowHtml = (it) => {
     const bal = it.budget - it.actual;
     const editAttrs = it.isSubtotal || it.virtual ? null : (f) => it.customKey
@@ -7310,6 +7351,7 @@ function budgetVsActualHtml(ym, s) {
       rows = "";
     };
     let loanLineInserted = false;
+    let transferLineInserted = false;
     for (const l of plan.lines) {
       if (l.isHeader || l.group === "sheet-header") continue;
       if (l.row >= 143) continue; // derived plugs, see summary
@@ -7324,10 +7366,27 @@ function budgetVsActualHtml(ym, s) {
         }
         continue;
       }
+      // v56: transfer detail + bank charges live in Bank tab;
+      // Money keeps only the Transfer net calculation line.
+      if (l.group === "transfer" || l.group === "transfer-info" ||
+          l.group === "subtotal-transfer" ||
+          l.group === "subtotal-transfer-to-sl" ||
+          l.group === "subtotal-sl-accounts" ||
+          [135,136,137,138,139,140,141].includes(l.row)) {
+        if (!transferLineInserted && groupInMoneyTab("transfer") &&
+            (!q || "transfer".includes(q))) {
+          if ("Transfer" !== currentGroup) {
+            flush(); currentGroup = "Transfer"; currentKey = "transfer";
+          }
+          rows += transferOneLineHtml(ym, s);
+          transferLineInserted = true;
+        }
+        continue;
+      }
       if (q && !String(l.sub).toLowerCase().includes(q) &&
           !String(l.groupName || "").toLowerCase().includes(q)) continue;
       const gName = l.groupName || l.group;
-      if (l.row === 93 && currentKey === "misc" &&
+      if (false && l.row === 93 && currentKey === "misc" &&
           groupInMoneyTab("misc") &&
           (!q || "internal bank charge".includes(q))) {
         const it = internalChargeItem(ym);
@@ -7400,14 +7459,19 @@ function budgetVsActualHtml(ym, s) {
         loanOneLineHtml(ym, s));
       continue;
     }
-    if (g.type === "transfer" && moneyCatTab().key === "all") continue;
+    if (g.type === "transfer") {
+      if (groupInMoneyTab("transfer"))
+        html += groupCard(g.emoji + " " + g.name, null,
+          transferOneLineHtml(ym, s));
+      continue;
+    }
     const subs = g.subs.filter((sub) =>
       !q || sub.toLowerCase().includes(q));
     if (!subs.length && !customsFor(g.key).length &&
         state.newItemDraft?.group !== g.key) continue;
     html += groupCard(g.emoji + " " + g.name, g,
       subs.map((sub) => {
-        if (sub === "Internal Bank Charge") {
+        if (sub === "Internal Bank Charge") { if (true) return "";
           const it = internalChargeItem(ym);
           const open = state.moneyQuickOpen === it.key;
           return `<div class="bva-row ${open ? "bva-open" : ""}">
@@ -7612,6 +7676,55 @@ function transferDerived(fromId, toId, amount, rate, charges) {
     charges: chg, chargesSar,
     chargesCurrency: from.currency };
 }
+
+// v56: a Transfer amount typed manually in Money (row 135 To SL
+// / row 136 SL Bank Charge actual) becomes ONE linked transfer
+// entry — the same entry shown in Bank -> SL Transfer Ledger.
+// The plan line is NOT also changed, so Money rows, ledger and
+// (once From account is selected in Bank) both bank balances
+// move from this single entry: no double count. Until the From
+// Saudi account is selected the entry is pendingAccountLink:
+// it counts in Money + ledger, accounts do not move yet, and
+// Bank prompts to select the account.
+function manualTransferDeltaEntry(ym, row, delta, note) {
+  const d = round2(delta);
+  if (!d) return null;
+  const now = new Date();
+  const date = ym === currentMonthKey() ? Date.now()
+    : new Date(ym + "-" + String(Math.min(now.getDate(), 28))
+        .padStart(2, "0") + "T12:00:00").getTime();
+  const rate = slRate();
+  const entry = row === 136 ? {
+      type: "transfer", group: "transfer", sub: "SL Bank Charge",
+      amount: 0, receivedAmount: 0, sarSent: 0, lkrReceived: 0,
+      rate, charges: d, chargesSar: d, chargesCurrency: "SAR",
+      fromAccount: null, toAccount: "sl-bank", slLedger: true,
+      pendingAccountLink: true, manualMoneyRow: 136 }
+    : {
+      type: "transfer", group: "transfer", sub: "To SL",
+      amount: d, receivedAmount: round2(d * rate),
+      sarSent: d, lkrReceived: round2(d * rate),
+      rate, charges: 0, chargesSar: 0, chargesCurrency: "SAR",
+      fromAccount: null, toAccount: "sl-bank", slLedger: true,
+      pendingAccountLink: true, manualMoneyRow: 135 };
+  entry.direction = ""; entry.date = date;
+  entry.note = String(note || "Manual in Money — select From account in Bank").trim();
+  entry.addedBy = state.user ? state.user.username : "";
+  entry.createdAt = Date.now();
+  const { doc: saved } = createDocOptimistic("money", entry);
+  pushUndoEntry(
+    `Manual transfer ${row === 136 ? "charge" : "To SL"} ${d >= 0 ? "+" : "−"}${money(Math.abs(d))} (${planLabel(ym)}) — linked in Bank`,
+    { docs: { money: { [saved.id]: null } } });
+  toast("🔁 Recorded in Money + Bank ledger — select From account in 🏦 Bank to adjust balances");
+  return saved;
+}
+async function setManualTransferActual(ym, row, value) {
+  const cur = moneySummary(ym).comp[row]?.actual || 0;
+  const delta = round2((Number(value) || 0) - cur);
+  if (!delta) { toast("Transfer actual is already " + money(cur)); return; }
+  manualTransferDeltaEntry(ym, row, delta);
+  render();
+}
 function inHandTotal() {
   if (!accountsReady()) return null;
   let total = 0;
@@ -7656,7 +7769,7 @@ const accountById = (id) => accountList().find((a) => a.id === id);
 function accountBalance(acct) {
   let bal = Number(acct.anchorBalance) || 0;
   for (const e of state.money) {
-    if (e.type !== "transfer" || e.ledgerOnly || !(Number(e.date) > (acct.anchorDate || 0)))
+    if (e.type !== "transfer" || e.ledgerOnly || e.pendingAccountLink || !(Number(e.date) > (acct.anchorDate || 0)))
       continue;
     // Every transfer adjusts BOTH accounts automatically (v41):
     // From is deducted amount + charges (its own currency),
@@ -7857,9 +7970,28 @@ function slTransferLedger(ym) {
 }
 function slTransferLedgerHtml(ym) {
   const L = slTransferLedger(ym);
-  if (state.section !== "bank" && moneyCatTab().key !== "transfer") return ""; // Bank tab / Transfer category only
-  const row = (r) => `<div class="account-row"><span class="account-name">${esc(new Date(r.e.date).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}))} ${r.out?"🇱🇰→ SAR":"SAR → 🇱🇰"}${r.e.note?" · "+esc(r.e.note):""}</span>
+  if (state.section !== "bank") return ""; // v56: Bank tab only
+  const saudi = accountList().filter((a) => SAUDI_ACCOUNT_IDS.includes(a.id));
+  const row = (r) => {
+    const e = r.e;
+    const head = `<div class="account-row"><span class="account-name">${esc(new Date(e.date).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}))} ${r.out?"🇱🇰→ SAR":"SAR → 🇱🇰"}${e.note?" · "+esc(e.note):""}${e.pendingAccountLink?' <strong class="money-over">⚠️ select From account</strong>':""}</span>
     <span class="account-bal">${mny(r.sar," SAR")} × ${r.rate?r.rate.toFixed(2):"—"} = ${mny(r.lkr," LKR")}${r.charges?` · charges ${mny(r.charges," SAR")}`:""}</span></div>`;
+    if (r.imported || !e.id || String(e.id).startsWith("plan-sl-") ||
+        String(e.id).startsWith("import-sl-")) return head;
+    const fromSel = e.fromAccount || "";
+    const toSel = e.toAccount || "sl-bank";
+    const opts = (sel, list, blank) =>
+      (blank ? `<option value="" ${sel?"":"selected"}>Select account…</option>` : "") +
+      list.map((a) => `<option value="${esc(a.id)}" ${a.id===sel?"selected":""}>${a.emoji||"🏦"} ${esc(a.name)}</option>`).join("");
+    return head + `<div class="transfer-edit" data-transfer-row="${esc(e.id)}">
+      <label>From <select data-transfer-field="fromAccount">${opts(fromSel, toSel==="sl-bank"?saudi:accountList(), true)}</select></label>
+      <label>To <select data-transfer-field="toAccount">${opts(toSel, fromSel==="sl-bank"?saudi:accountList(), false)}</select></label>
+      <label>Amount <input data-transfer-field="amount" data-amount-input inputmode="decimal" value="${esc(e.amount ?? "")}"></label>
+      <label>Rate <input data-transfer-field="rate" data-amount-input inputmode="decimal" value="${esc(e.rate ?? slRate())}"></label>
+      <label>Charges <input data-transfer-field="charges" data-amount-input inputmode="decimal" value="${esc(e.charges ?? 0)}"></label>
+      <button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete transfer">🗑️</button>
+    </div>`;
+  };
   return `<div class="card accounts-card sl-ledger">
     <div class="budget-head"><span>🇱🇰 Sri Lanka Transfer Ledger — ${esc(planLabel(ym))}</span>
     <span class="meta">average transfer rate ${L.avgRate?L.avgRate.toFixed(2):"—"} (info only) · SAR at manual rate ${slRate()}</span></div>
@@ -8447,7 +8579,7 @@ function templatesEditorHtml(ym) {
 function moneyExtrasHtml(ym, s) {
   // Collapsed into ⚙️ More: chart, loan balances, export.
   // Templates open as a POPUP (button below), never always-visible.
-  return `${endBalanceChartHtml()}${loanCumulativeHtml(ym)}
+  return `${endBalanceChartHtml()}
     <div class="form-row" style="margin-top:10px">
       <button type="button" class="btn btn-small" data-export-json>
         ⬇️ Backup (JSON)</button>
@@ -8611,14 +8743,7 @@ function expenseWindowGroups(ym, s) {
   const groupItems = (g) => {
     const rows = [];
     for (const sub of g.subs) {
-      if (sub === "Internal Bank Charge") {
-        const it = internalChargeItem(ym);
-        rows.push(item(sub, g.key, { internal: true,
-          values: { budget: 0, actual: it.actual },
-          budgetEditable: false,
-          note: "0.57 / 1.15 charges" }));
-        continue;
-      }
+      if (sub === "Internal Bank Charge") continue; // Bank tab only
       const r = SUB_ROW[sub];
       if (r) rows.push(item(sub, g.key, { row: r }));
     }
@@ -8647,12 +8772,9 @@ function expenseWindowGroups(ym, s) {
     { title: "🔁 Transfer", subtotalRow: 141,
       subtotal: comp[141] || { budget: 0, actual: 0 },
       groups: [{ group: byKey("transfer"), items: [
-        item("To SL", "transfer", { row: 135, actualEditable: false,
-          note: "actual from transfers" }),
-        item("SL Bank Charge", "transfer", { row: 136,
-          actualEditable: false, note: "actual from transfers" }),
-        item("From SL (conversion)", "transfer", { row: 139,
-          actualEditable: false, note: "actual from transfers" })
+        item("Transfer net", "transfer", { row: 141,
+          budgetEditable: false, actualEditable: false,
+          note: "detail in 🏦 Bank tab" })
       ] }] },
     { title: "⚖️ Budget Adjustment (budget only, derived)",
       subtotalRow: 148, subtotal: comp[148] || { budget: 0, actual: 0 },
@@ -9023,7 +9145,6 @@ function endBalanceHeroHtml(ym, s) {
 // Budget Adjustment pending/confirmed label / Total in hand.
 function moneySummaryCardHtml(ym, s) {
   if (moneyCatTab().key !== "all") return "";
-  const inHand = inHandTotal(), tally = tallyVariance();
   const future = isFutureMonth(ym);
   const main = future ? s.endBalance.budget : s.endBalance.actual;
   const stat = (label, v, clickable = false) => {
@@ -9051,11 +9172,6 @@ function moneySummaryCardHtml(ym, s) {
     </div>
     <div class="bva-row bva-head"><span class="bva-name">Item</span><span class="bva-cell">Budget</span><span class="bva-cell">Actual</span><span class="bva-cell">Bal</span></div>
     ${budgetAdjustmentHtml(ym,s)}
-    <div class="bva-row"><span class="bva-name">💵 Total in hand</span><span class="bva-cell"></span><span class="bva-cell"><strong>${inHand==null?"—":mny(inHand," SAR")}</strong></span><span class="bva-cell"></span></div>
-    <div class="bva-row"><span class="bva-name">⚖️ Variance tally</span><span class="bva-cell"></span><span class="bva-cell ${tally<0?"money-over":tally>0?"money-in":""}"><strong>${tally==null?"—":mnySigned(tally," SAR")}</strong></span><span class="bva-cell"></span></div>
-    <div class="bva-row"><span class="bva-name">🇱🇰 Exchange rate</span><span class="bva-cell">1 SAR =</span>
-      <span class="bva-cell"><input class="sl-rate-input" data-sl-rate type="text" data-amount-input inputmode="decimal" value="${slRate()}" aria-label="LKR per 1 SAR"> LKR</span>
-      <span class="bva-cell"><small class="money-area">forecast SL items + SL Bank SAR linked to manual rate</small></span></div>
   </div>`;
 }
 function forecastStripHtml(ym) {
@@ -9230,6 +9346,11 @@ function loanTotals(all, uptoYm) {
     forecastRepay: sum("forecastRepay") };
 }
 // One-line Loan summary for Money (detail in Loan tab).
+function transferOneLineHtml(ym, s) {
+  const v = s.comp[141] || { budget: 0, actual: 0 };
+  return `<button type="button" class="loan-one-line" data-goto-bank
+    title="Bank tab — transfer detail"><span>🔁 Transfer net</span><span>Budget ${mny(v.budget)} · Actual ${mny(v.actual)} SAR ›</span></button>`;
+}
 function loanOneLineHtml(ym, s) {
   const all = computeAllMonths();
   const t = loanTotals(all, ym);
@@ -9534,6 +9655,34 @@ function bindLoan() {
 // All bank details in one tab: accounts, Total in hand /
 // Variance, transfer form + SL ledger, manual SL rate, charges.
 // Data lives in the owner-only money collection (rules enforce).
+
+function bankChargesHtml(ym) {
+  const list = state.money.filter((e) => inMonth(e.date, ym) &&
+    !e.ledgerOnly && (e.customKey === INTERNAL_CHARGE_KEY ||
+      (e.type === "transfer" && (Number(e.chargesSar ?? e.charges) || 0))))
+    .sort((a,b)=>(b.date||0)-(a.date||0));
+  const rows = list.map((e) => {
+    const internal = e.customKey === INTERNAL_CHARGE_KEY;
+    const amt = internal ? Number(e.amount)||0
+      : Number(e.chargesSar ?? e.charges)||0;
+    return `<div class="account-row"><span class="account-name">${internal?"🧾 Internal Bank Charge":"🇱🇰 SL Bank Charge"} · ${esc(new Date(e.date).toLocaleDateString(undefined,{day:"numeric",month:"short"}))}${e.note?" · "+esc(e.note):""}</span>
+      <span class="account-bal">${mny(amt," SAR")}</span>
+      <button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete charge">🗑️</button></div>`;
+  }).join("");
+  return `<div class="card accounts-card"><div class="budget-head"><span>🧾 Bank Charges — ${esc(planLabel(ym))}</span></div>
+    ${rows || `<p class="hint">No bank charges this month. Internal 0.57 / 1.15 presets are in Record Transfer above.</p>`}
+    <p class="hint" style="margin:4px 0 0">Charges count in Money calculation (Misc / Transfer net) — detail lives here in Bank only.</p></div>`;
+}
+function transferBudgetHtml(ym) {
+  const s = moneySummary(ym);
+  const cell = (row) => `<span class="bva-amt" data-plan-row="${esc(ym)}|${row}|budget" title="Tap to edit budget — auto-saves">${mny(s.comp[row]?.budget||0)}</span>`;
+  const frozen = isMonthFrozen(ym);
+  return `<div class="card accounts-card"><div class="budget-head"><span>🔁 Transfer Budget — ${esc(planLabel(ym))}</span>
+    <span class="meta">Money keeps Transfer net only</span></div>
+    <div class="account-row"><span class="account-name">To SL budget</span><span class="account-bal">${frozen?mny(s.comp[135]?.budget||0):cell(135)}</span></div>
+    <div class="account-row"><span class="account-name">SL Bank Charge budget</span><span class="account-bal">${frozen?mny(s.comp[136]?.budget||0):cell(136)}</span></div>
+    <div class="account-row account-total"><span class="account-name">Transfer net (Money calculation)</span><span class="account-bal">Budget ${mny(s.comp[141]?.budget||0)} · Actual ${mny(s.comp[141]?.actual||0)}</span></div></div>`;
+}
 function bankView() {
   const ym = state.moneyMonth || currentMonthKey();
   const f = state.moneyForm;
@@ -9627,6 +9776,10 @@ function bankView() {
         🔁 Record transfer</button>
     </form>
     ${slTransferLedgerHtml(ym)}
+    ${bankChargesHtml(ym)}
+    ${transferBudgetHtml(ym)}
+    <label class="btn btn-block" style="text-align:center">🏦 Accounts only — reset from Excel import
+      <input id="accounts-import-file" type="file" accept=".json,application/json" hidden></label>
     <button type="button" class="btn btn-ghost btn-block"
       data-goto-money>💰 Back to Money ›</button>
   </div>`;
@@ -9653,6 +9806,7 @@ function bindBank() {
   }, true);
 }
 function moneyView() {
+  if (state.moneyForm.type === "transfer") state.moneyForm.type = "expense";
   const ym = state.moneyMonth || currentMonthKey();
   const s = moneySummary(ym);
   const isCurrent = ym === currentMonthKey();
@@ -9763,7 +9917,8 @@ function moneyView() {
 
   const typeSections = MONEY_STRUCTURE.map(({ type }) => {
     const list = s.entries.filter((e) => e.type === type &&
-      groupInMoneyTab(e.group) &&
+      e.type !== "transfer" && e.customKey !== INTERNAL_CHARGE_KEY &&
+      e.row !== 136 && groupInMoneyTab(e.group) &&
       (!(state.moneySearch || "").trim() ||
        String(e.sub || "").toLowerCase().includes(
          state.moneySearch.trim().toLowerCase())))
@@ -9848,10 +10003,6 @@ function moneyView() {
     ${livingToggle}
     ${moneySummaryCardHtml(ym, s)}
     ${forecastStripHtml(ym)}
-    <button type="button" class="btn btn-ghost btn-block bank-jump"
-      data-goto-bank>🏦 Bank Accounts &amp; Balances · Total in hand ${
-        inHandTotal()==null?"—":mny(inHandTotal()," SAR")} · Variance ${
-        tallyVariance()==null?"—":mnySigned(tallyVariance()," SAR")} ›</button>
     ${loanOneLineHtml(ym, s)}
     ${state.showMoneyMore ? `<div class="card form-grid money-more">
       <div class="section-label" style="margin:0">⚙️ Money Tools</div>
@@ -9860,8 +10011,6 @@ function moneyView() {
           <input id="budget-import-file" type="file" accept=".json,application/json" hidden></label>
         <label class="btn btn-small" style="text-align:center">↺ Template only
           <input id="template-import-file" type="file" accept=".json,application/json" hidden></label>
-        <label class="btn btn-small" style="text-align:center">🏦 Accounts only
-          <input id="accounts-import-file" type="file" accept=".json,application/json" hidden></label>
         <button type="button" class="btn btn-small" data-add-forecast>
           ＋ Add forecast month (${esc(monthLabel(nextForecastMonthKey()))})</button>
       </div>
@@ -9878,7 +10027,7 @@ function moneyView() {
     </div>` : ""}
     <button type="button" class="btn btn-primary btn-block add-entry-toggle"
       data-toggle-add-entry aria-expanded="${state.showAddEntry}">
-      ${state.showAddEntry ? "− Close" : "＋ Add entry / transfer"}</button>
+      ${state.showAddEntry ? "− Close" : "＋ Add entry"}</button>
     ${state.showAddEntry ? `<form id="money-form" class="card form-grid">
       <label class="field">🔎 Type item name — select to fill category
         <input id="money-entry-search" autocomplete="off"
@@ -9886,7 +10035,7 @@ function moneyView() {
       <div id="money-entry-suggest"></div>
       <div class="form-row">
         <label class="field">Type
-          <select id="money-type">${Object.entries(MONEY_TYPES).map(([v, l]) =>
+          <select id="money-type">${Object.entries(MONEY_TYPES).filter(([v]) => v !== "transfer").map(([v, l]) =>
             `<option value="${v}" ${f.type === v ? "selected" : ""}>${l}</option>`
           ).join("")}</select></label>
         ${f.type === "transfer" ? `
@@ -9993,7 +10142,8 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
   if (/^internal bank charge$/i.test(sub || ""))
     entry.customKey = INTERNAL_CHARGE_KEY;
   if (/^sl bank charge$/i.test(sub || "") || /^bank charges$/i.test(sub || ""))
-    entry.row = 136;
+    return manualTransferDeltaEntry(monthKeyOf(Number(date) || Date.now()),
+      136, amt, note);
   if (!moneyGroupByKey(group)) return null;
   const { doc: savedEntry } = createDocOptimistic("money", entry);
   if (savedEntry?.id) pushUndoEntry(
@@ -10023,6 +10173,64 @@ async function setAdjustmentOverride(ym, carry) {
     : "Budget Adjustment updated ✓ ⏳ pending");
 }
 function bindMoney() {
+
+  // v56 Bank ledger edit: same entry Money manual transfer
+  // created — editing here updates Money rows + accounts.
+  $$("[data-transfer-field]").forEach((el) => {
+    el.addEventListener("change", async () => {
+      const rowEl = el.closest("[data-transfer-row]");
+      const e = state.money.find((x) => x.id === rowEl?.dataset.transferRow);
+      if (!e || !guardMonthOpen(monthKeyOf(e.date))) { render(); return; }
+      const get = (n) => rowEl.querySelector(`[data-transfer-field="${n}"]`)?.value;
+      const fromId = get("fromAccount") || null;
+      const toId = get("toAccount") || "sl-bank";
+      const amount = parseAmountInput(get("amount"));
+      const rate = parseAmountInput(get("rate"));
+      const charges = parseAmountInput(get("charges")) || 0;
+      if (!Number.isFinite(amount) || amount < 0) { toast("Enter a valid amount"); render(); return; }
+      let patch;
+      if (fromId && amount > 0) {
+        const derived = transferDerived(fromId, toId, amount, rate, charges);
+        if (!derived) { toast("Check From / To accounts and rate"); render(); return; }
+        patch = { ...derived, fromAccount: fromId, toAccount: toId,
+                  pendingAccountLink: false };
+      } else if (fromId && amount === 0) {
+        // Charge-only: deduct charges from From, no credit.
+        patch = { amount: 0, receivedAmount: 0, sarSent: 0,
+          lkrReceived: 0, rate: rate || slRate(), charges,
+          chargesSar: charges, chargesCurrency: "SAR",
+          fromAccount: fromId, toAccount: toId,
+          pendingAccountLink: false, sub: "SL Bank Charge" };
+      } else {
+        const r = rate > 0 ? rate : slRate();
+        patch = { amount, receivedAmount: round2(amount * r),
+          sarSent: amount, lkrReceived: round2(amount * r), rate: r,
+          charges, chargesSar: charges, chargesCurrency: "SAR",
+          fromAccount: null, toAccount: "sl-bank",
+          pendingAccountLink: true };
+      }
+      const before = captureUndoPatch({ docs: { money: [e.id] } });
+      // Optimistic local update so balances move immediately.
+      Object.assign(e, patch);
+      pushUndoEntry("Transfer edit — Money + Bank updated", before);
+      render();
+      try { await updateDocById("money", e.id, patch); }
+      catch (err) { console.error(err); toast("Saved on this phone — will sync when online"); }
+      toast(patch.pendingAccountLink
+        ? "Saved — select From account to adjust balances"
+        : "✓ Transfer linked — accounts + Money updated");
+    });
+  });
+  $$("[data-del-transfer]").forEach((b) => b.onclick = async () => {
+    const e = state.money.find((x) => x.id === b.dataset.delTransfer);
+    if (!e || !guardMonthOpen(monthKeyOf(e.date))) return;
+    if (!await confirmDialog("Delete this transfer/charge? Money rows and bank balances reverse. ↩ Undo restores.", "Delete")) return;
+    const before = captureUndoPatch({ docs: { money: [e.id] } });
+    state.money = state.money.filter((x) => x.id !== e.id);
+    pushUndoEntry("Delete transfer — Money + Bank reversed", before);
+    render();
+    try { await deleteDocById("money", e.id); } catch (err) { console.error(err); }
+  });
   $$("[data-goto-loan]").forEach((b) => b.onclick = () => {
     const ym = state.moneyMonth || currentMonthKey();
     state.loanMonth = ym === currentMonthKey() ? null : ym;
@@ -10929,6 +11137,9 @@ function bindGlobalTaps() {
       }
       return;
     }
+    if (e.target.closest("[data-shop-undo]")) { undoMoneyChange(); return; }
+    const shopDelete = e.target.closest("[data-shop-delete]");
+    if (shopDelete) { deleteShopItem(shopDelete.dataset.shopDelete); return; }
     const toggle = e.target.closest("[data-toggle]");
     if (toggle && !e.target.closest("[data-inline]")) {
       toggleShopItem(toggle.dataset.toggle);

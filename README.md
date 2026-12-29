@@ -918,3 +918,11 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 ## v55
 - Grocery Add: big summary/hero card removed. Add now shows only a compact “Need to buy” strip (unchecked items as small chips, tap opens Shop), search and category tabs, then the compact item list. The small budget remains in the sticky/frozen top with Groceries | Dine Out tabs, month and freeze pane.
+
+
+## v56
+- Manual Transfer actual typed in Money (To SL / SL Bank Charge) creates ONE linked transfer entry shown in Bank → SL Transfer Ledger; plan line is not also changed, so no double count. Edit in Bank (From/To/amount/rate/charges) updates Money rows and both bank balances; pending entries prompt to select From account in Bank before balances move.
+- Money keeps calculation rows only: Transfer net one line (tap → Bank), no transfer detail, bank charges, Total in hand/Variance/exchange-rate rows, bank jump, accounts-only import, loan cumulative, or transfer Add Entry/entries in Money. Bank tab holds accounts, rate, Record Transfer, SL ledger (editable), bank charges, transfer budget, accounts-only reset.
+
+## v57
+- 🗑️ Delete button on each grocery item in Shop, with confirm and ↩ Undo; deletion syncs live to shared editors.

@@ -1604,3 +1604,12 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .need-buy-empty{font-size:.82rem;color:var(--muted);margin:0 2px}
 .add-compact{padding:9px 10px;margin-bottom:8px;gap:7px}
 .add-compact .field{gap:0}
+
+/* v56 Bank ledger inline edit */
+.transfer-edit{display:flex;flex-wrap:wrap;gap:6px;align-items:end;padding:6px 0 10px;border-bottom:1px dashed var(--border,#ddd)}
+.transfer-edit label{display:flex;flex-direction:column;gap:2px;font-size:.72rem;color:var(--muted,#666)}
+.transfer-edit select,.transfer-edit input{max-width:118px;padding:6px;border-radius:8px}
+
+/* v57: delete button on each Shop grocery item */
+.shop-delete { flex: 0 0 auto; width: 40px; height: 40px; border: 1px solid var(--border, #e5e7eb); border-radius: 12px; background: var(--surface, #fff); font-size: 1.05rem; cursor: pointer; }
+.shop-delete:active { transform: scale(.94); }
