@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v48";
+const APP_VERSION = "v49";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -135,7 +135,7 @@ const state = {
   lastSyncAt: 0,
   showForecastList: false, // End Balance: strip vs full list
   showTemplatePopup: false, // Single/Family template popup open
-  expenseWindowMonth: null, // End Balance -> Total Expenses window month (v45)
+  expenseWindowMonth: null, expenseAddSearch: "", // End Balance -> Total Expenses window month (v45)
   templateMonth: null,     // month the template popup targets
   splitwiseRolloverMonth: null, // last month Splitwise rollover ran
   newItemDraft: null,      // Money ＋ New item draft (auto-saves)
@@ -283,13 +283,18 @@ function confirmDialog(message, okLabel = "Yes, do it") {
     const dlg = $("#confirm-dialog");
     $("#confirm-message").textContent = message;
     $("#confirm-ok").textContent = okLabel;
-    const done = (value) => { dlg.close(); resolve(value); };
+    let settled=false;
+    const done = (value) => { if(settled) return; settled=true;
+      try{ if(dlg.open) dlg.close(); }catch(e){} resolve(value); };
     $("#confirm-ok").onclick = () => done(true);
     $("#confirm-cancel").onclick = () => done(false);
-    dlg.oncancel = () => resolve(false);
+    dlg.oncancel = () => done(false);
     dlg.onclick = (e) => { if (e.target === dlg) done(false); };
-    if (typeof dlg.showModal === "function") dlg.showModal();
-    else resolve(window.confirm(message));
+    try {
+      if (dlg.open) dlg.close();
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else done(window.confirm(message));
+    } catch(e){ done(window.confirm(message)); }
   });
 }
 
@@ -2931,7 +2936,12 @@ async function setMonthFreeze(ym, action){
     plan.frozenSlRate=slRate();
     delete plan.unfrozenUntil; delete plan.foodUnfrozenUntil;
   }
-  plan.edited=true; await saveMonthPlan(ym);
+  plan.edited=true;
+  // v49: show frozen/open IMMEDIATELY (optimistic) — waiting for
+  // the Firestore ack made Confirm & Freeze look not working.
+  render();
+  const planSave = saveMonthPlan(ym).catch((e)=>{
+    console.error(e); toast("Freeze saved on this phone — will sync when online"); });
   // Mirror the freeze on the family doc so shared editors see
   // the same frozen Groceries & Dine Out month.
   const pool = state.foodPool && typeof state.foodPool === "object"
@@ -2949,13 +2959,10 @@ async function setMonthFreeze(ym, action){
   state.foodPool = pool;
   if (DEMO_MODE) demoStore.save();
   else {
-    try {
-      await fb.fsMod.updateDoc(familyDocRef(), { foodPool: pool });
-    } catch (e) {
-      console.warn("freeze mirror", e);
-      toast("Freeze saved on this phone — will sync when online");
-    }
+    fb.fsMod.updateDoc(familyDocRef(), { foodPool: pool })
+      .catch((e)=>{ console.warn("freeze mirror", e); });
   }
+  await planSave;
   toast(action === "unfreeze"
     ? `🔓 ${planLabel(ym)} unfrozen for 7 days — budget, actual, ` +
       `Groceries/Dine Out & Petrol open`
@@ -2968,11 +2975,12 @@ async function setMonthFreeze(ym, action){
 // The Money freeze still freezes this tab for that month.
 function foodFreezeBarHtml(ym) {
   const fi = foodFreezeInfo(ym);
+  const innerName = state.section === "dineout" ? "🍽️ Dine Out" : "🛒 Groceries";
   if (fi.frozen)
-    return `<div class="card freeze-bar freeze-status">🔒 <strong>${esc(monthLabel(ym))} frozen</strong> ${fi.confirmed ? "(confirmed)" : "(auto after 7 days)"} · ${isOwner() ? "🔓 Unfreeze in Money tab" : "ask the owner to unfreeze in Money"}</div>`;
+    return `<div class="card freeze-bar freeze-status">🔒 <strong>${innerName} — ${esc(monthLabel(ym))} frozen</strong> ${fi.confirmed ? "(confirmed)" : "(auto after 7 days)"} · ${isOwner() ? "🔓 Unfreeze in Money tab" : "ask the owner to unfreeze in Money"}</div>`;
   if (ym > currentMonthKey())
-    return `<div class="card freeze-bar freeze-status">🔮 <strong>${esc(monthLabel(ym))}</strong> forecast · open</div>`;
-  return `<div class="card freeze-bar freeze-status">🟢 <strong>${esc(monthLabel(ym))} open</strong>${fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}</div>`;
+    return `<div class="card freeze-bar freeze-status">🔮 <strong>${innerName} — ${esc(monthLabel(ym))}</strong> forecast · open</div>`;
+  return `<div class="card freeze-bar freeze-status">🟢 <strong>${innerName} — ${esc(monthLabel(ym))} open</strong>${fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}</div>`;
 }
 // ---------- Short month picker (v25) ----------
 // Separate Year pills + Jan–Dec grid (no long dropdown list).
@@ -8609,7 +8617,14 @@ function expenseWindowHtml(ym) {
         mny(bal)}</span>
     </div>`;
   };
-  const sections = expenseWindowGroups(ym, s).map((sec) => `
+  const allGroups = expenseWindowGroups(ym, s);
+  const recorded = (it) => Math.abs(it.budget) > 0.004 ||
+    Math.abs(it.actual) > 0.004;
+  const sections = allGroups.map((sec) => ({...sec,
+    groups: sec.groups.map((g)=>({...g,
+      items:g.items.filter(recorded)}))
+      .filter((g)=>g.items.length)}))
+    .filter((sec)=>sec.groups.length).map((sec) => `
     <div class="expense-section">
       <div class="expense-section-head"><span>${esc(sec.title)}</span>
         <span>Budget ${mny(sec.subtotal.budget)} · Actual ${
@@ -8650,7 +8665,23 @@ function expenseWindowHtml(ym) {
       <span class="expense-cell">Budget</span>
       <span class="expense-cell">Actual</span>
       <span class="expense-cell">Bal</span></div>
-    ${sections}
+    ${sections || `<p class="hint">No recorded expenses this month yet — add one below.</p>`}
+    ${frozen ? "" : `<div class="expense-add">
+      <div class="section-label">＋ Add expense item</div>
+      <div class="form-row">
+        <label class="field">Search item
+          <input id="expense-add-search" autocomplete="off"
+            placeholder="petrol, rent, groceries…"
+            value="${esc(state.expenseAddSearch || "")}"></label>
+        <label class="field">Budget
+          <input id="expense-add-budget" data-amount-input
+            inputmode="decimal" placeholder="0"></label>
+        <label class="field">Actual
+          <input id="expense-add-actual" data-amount-input
+            inputmode="decimal" placeholder="0"></label>
+      </div>
+      <div id="expense-add-results"></div>
+    </div>`}
     <div class="expense-total"><span>🧾 Total Expenses</span>
       <span>${mny(s.totalExpenses.budget)}</span>
       <span>${mny(s.totalExpenses.actual)}</span>
@@ -8738,6 +8769,51 @@ function renderExpenseWindow() {
   }
 }
 function bindExpenseWindowControls(root) {
+  const addSearch = root.querySelector("#expense-add-search");
+  if (addSearch) {
+    const ym = state.expenseWindowMonth;
+    const renderAdd = () => {
+      state.expenseAddSearch = addSearch.value;
+      const q = addSearch.value.trim().toLowerCase();
+      const box = root.querySelector("#expense-add-results");
+      if (!box) return;
+      if (!q) { box.innerHTML =
+        `<p class="hint">Type an item name, tap it, amounts above are added instantly.</p>`; return; }
+      const items = expenseWindowGroups(ym, moneySummary(ym))
+        .flatMap((sec)=>sec.groups.flatMap((g)=>g.items))
+        .filter((it)=>it.name.toLowerCase().includes(q)).slice(0,12);
+      box.innerHTML = items.length ? items.map((it)=>{
+        const kind = it.internal ? "internal" : it.customKey ? "custom" : "row";
+        const id = it.internal ? INTERNAL_CHARGE_KEY : it.customKey || it.row;
+        return `<button type="button" class="suggest-row"
+          data-expense-add="${esc(kind)}|${esc(id)}|${esc(it.name)}">
+          <span class="suggest-name">＋ ${esc(it.name)}</span>
+          <span class="suggest-meta">Budget ${mny(it.budget)} · Actual ${mny(it.actual)}</span>
+        </button>`;}).join("")
+        : `<p class="hint">No item matches — use ＋ New item in Money to create it.</p>`;
+      box.querySelectorAll("[data-expense-add]").forEach((b)=>
+        b.onclick = async () => {
+          const [kind,id,name] = b.dataset.expenseAdd.split("|");
+          const bud = parseAmountInput(
+            root.querySelector("#expense-add-budget")?.value || "");
+          const act = parseAmountInput(
+            root.querySelector("#expense-add-actual")?.value || "");
+          if (!Number.isFinite(bud) && !Number.isFinite(act)) {
+            toast("Enter Budget and/or Actual amount first"); return; }
+          try {
+            if (Number.isFinite(bud))
+              await setExpenseWindowAmount(ym, kind, id, "budget", bud);
+            if (Number.isFinite(act))
+              await setExpenseWindowAmount(ym, kind, id, "actual", act);
+            state.expenseAddSearch = "";
+            toast("Added ✓ " + name);
+          } catch(e){ console.error(e); toast("Could not add — try again."); }
+          expenseWindowSig = null; render();
+        });
+    };
+    addSearch.addEventListener("input", renderAdd);
+    renderAdd();
+  }
   $$("[data-expense-edit]", root).forEach((el) => {
     el.addEventListener("keydown", (e) => {
       if (e.key === "Enter") { e.preventDefault(); el.blur(); }
@@ -9579,11 +9655,7 @@ function bindMoney() {
     try { await addForecastMonth(); }
     catch (err) { console.error(err); toast("Could not add forecast month."); }
   });
-  $$("[data-month-freeze]").forEach((b)=>b.onclick=async()=>{
-    const action=b.dataset.monthFreeze;
-    const msg=action==="unfreeze"?`Unfreeze ${planLabel(ymNow)} for 7 days? Budget, actual, Groceries/Dine Out & Petrol will open.`:`Confirm ${planLabel(ymNow)}? Budget Adjustment will be confirmed and EVERYTHING will freeze: budget + actual + Groceries/Dine Out + Petrol.`;
-    if(await confirmDialog(msg, action==="unfreeze"?"Unfreeze":"Confirm & Freeze")) await setMonthFreeze(ymNow,action);
-  });
+  // Confirm & Freeze handled by document delegation (v49).
   $$("[data-charge-preset]").forEach((b)=>b.onclick=()=>{
     const inp=b.closest("form")?.querySelector(".quick-amount"); if(inp){inp.value=b.dataset.chargePreset; inp.dispatchEvent(new Event("input",{bubbles:true})); inp.focus();}
   });
@@ -9594,7 +9666,12 @@ function bindMoney() {
     await withMoneyUndo("Delete forecast amount "+name,{plans:[ym]},async()=>{
       const plan=state.monthPlans[ym]; if(!plan)return;
       for(const l of plan.lines||[]) if((row&&l.row===Number(row))||(customKey&&customLineKey(l)===customKey)){l.budget=0;l.actual=0;}
-      plan.edited=true; await saveMonthPlan(ym);
+      plan.edited=true;
+  // v49: show frozen/open IMMEDIATELY (optimistic) — waiting for
+  // the Firestore ack made Confirm & Freeze look not working.
+  render();
+  const planSave = saveMonthPlan(ym).catch((e)=>{
+    console.error(e); toast("Freeze saved on this phone — will sync when online"); });
     }); toast("Forecast amount deleted — ↩ Undo recalls it"); render();
   });
   $$("[data-delete-forecast]").forEach((b) => b.onclick = async () => {
@@ -10289,6 +10366,26 @@ function bindGlobalTaps() {
       state.monthPicker = null;
       state.monthPickerYear = null;
       render();
+    }
+    const freezeBtn = e.target.closest("[data-month-freeze]");
+    if (freezeBtn) {
+      const action = freezeBtn.dataset.monthFreeze;
+      const ymF = state.moneyMonth || currentMonthKey();
+      freezeBtn.disabled = true;
+      try {
+        const msg = action === "unfreeze"
+          ? `Unfreeze ${planLabel(ymF)} for 7 days? Budget, actual, Groceries/Dine Out & Petrol will open.`
+          : `Confirm ${planLabel(ymF)}? Budget Adjustment will be confirmed and EVERYTHING will freeze: budget + actual + Groceries/Dine Out + Petrol.`;
+        if (await confirmDialog(msg,
+            action === "unfreeze" ? "Unfreeze" : "Confirm & Freeze"))
+          await setMonthFreeze(ymF, action);
+        else render();
+      } catch (err) {
+        console.error(err);
+        toast("Could not freeze — try again.");
+        render();
+      }
+      return;
     }
     const preset = e.target.closest(
       "[data-add-preset],[data-preset-inc],[data-preset-dec]");

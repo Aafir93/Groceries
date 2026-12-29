@@ -885,3 +885,7 @@ Money remains owner-only.
 
 ## v48
 - Confirm & Freeze / Unfreeze buttons are ONLY in the Money tab. Groceries & Dine Out, Petrol (and Bank) show only a small frozen/open status for the month, no button. Freezing a month in Money still freezes everything for that month in all tabs (budget + actual + Groceries/Dine Out + Petrol); unfreezing in Money opens all again for 7 days.
+
+
+## v49
+Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze status; End Balance window recorded items only + Add expense search; compact grocery rows.
