@@ -947,6 +947,24 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 - Bank Transfer is now TWO line items in Money → Expenses: **Bank Transfer (Manual)** — manual expense entries typed in Money only (＋ form: amount/date/note, own tap-to-edit budget, records edit/delete; bank accounts and Bank ledger do not move) — and **Bank Transfer (Linked)** — derived from the Bank transfer section (sheet row 141 net + linked charges; tap opens Bank, ＋ opens the Bank Record Transfer form). Separate Budget/Actual for each; Manual + Linked = row 141 exactly, so Total Expenses / End Balance / Variance tally never double-count. Existing entries typed manually in Money (pending/manual-row and Internal Bank Charge entries) classify as Manual; account-linked Bank transfers classify as Linked. Both lines also appear in the Total Expenses window, Bank Transfer Budget card, Money search and Add Entry search.
 - Internal Bank Charge preset amount chips (0.57 / 1.15) removed everywhere — charge amount is entered manually.
 
+## v71
+- End Balance window: a NEW loan added there is recorded in the
+  **Budget column only, under the selected month** (current month
+  included) — Actual does not change. Edit it in the Budget
+  column; the Loan tab instant add keeps forecast = Budget,
+  current = Actual.
+- Loan section more editable/comfortable inline: big 44px /
+  16px amount inputs everywhere (schedule Budget/Actual, End
+  window, record row amount edits in place without opening the
+  form, tap a record for every field), and a ＋ Add loan form on
+  each person card for the selected month.
+- Bank accounts: tap a bank name ✏️ to rename it (transfer
+  history follows the new name); 🗑️ deletes an account after
+  confirm — it leaves the list, transfer selectors, Total in
+  hand and Variance, but transfer history is kept (old entries
+  still show the name and can be edited/deleted), and ↩ Undo
+  restores the account exactly.
+
 ## v70
 - Loan cash-flow redesign: Splitwise follows its rule only —
   current month Actual + Budget and next month Budget settle.

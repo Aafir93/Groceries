@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v70";
+const APP_VERSION = "v71";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -7803,7 +7803,10 @@ function hasAccountAnchors(list) {
     Number.isFinite(Number(a.anchorBalance)));
 }
 function accountsReady() {
-  return state.accountsLoaded && hasAccountAnchors(state.accounts);
+  // A deleted account's kept anchor must not make totals "ready"
+  // when no live account has a balance yet.
+  return state.accountsLoaded &&
+    hasAccountAnchors(accountList());
 }
 // This-phone backup of the anchors (owner device only, keyed by
 // workspace) so a server-side wipe can self-heal on next load
@@ -7859,6 +7862,10 @@ function slSarEquivalent(lkr){ return lkrToSar(lkr, slRate()); }
 // Saudi (KSA) accounts an SL transfer can come from / go to.
 const SAUDI_ACCOUNT_IDS = ["sab", "snb", "al-rajhi", "barq",
   "stc-bank", "on-hand", "others"];
+// First live Saudi account (SAB may have been deleted/renamed).
+const saudiFallback = (accts) =>
+  (accts || accountList()).find((a) =>
+    SAUDI_ACCOUNT_IDS.includes(a.id))?.id || "sab";
 // One source of truth for a transfer's linked amounts (v41).
 // amount = sent in the From currency; charges are also in the
 // From currency and deduct from that same account. Rate is
@@ -8027,7 +8034,13 @@ function tallyVariance() {
   // genuinely unrecorded income/expense moves it.
   return Math.round((inHandTotal() - ends) * 100) / 100;
 }
-function accountList() {
+// v71: an account can be renamed (tap its name) or deleted
+// (🗑️, confirm + Undo). Delete keeps a tombstone entry
+// (deleted:true, name/currency/anchor kept) so transfer
+// history still shows the old name and edits/deletes of old
+// transfers still reverse exactly; the account leaves every
+// list, selector, Total in hand and Variance.
+function mergedAccounts() {
   const saved = Array.isArray(state.accounts) ? state.accounts : [];
   return DEFAULT_ACCOUNTS.map((d) => {
     const s = saved.find((a) => a.id === d.id) || {};
@@ -8038,7 +8051,88 @@ function accountList() {
   }).concat(saved.filter((a) =>
     !DEFAULT_ACCOUNTS.some((d) => d.id === a.id)));
 }
-const accountById = (id) => accountList().find((a) => a.id === id);
+function accountList() {
+  return mergedAccounts().filter((a) => !a.deleted);
+}
+// Includes deleted accounts — history/ledger names + editing an
+// old transfer must keep working after its account is deleted.
+const accountById = (id) => mergedAccounts().find((a) => a.id === id);
+// Selector options for editing an existing transfer: include its
+// (possibly deleted) account so the route never silently changes.
+function accountOptionsWith(list, id) {
+  if (!id || list.some((a) => a.id === id)) return list;
+  const a = accountById(id);
+  return a ? [...list, { ...a, name: a.name + " (deleted)" }] : list;
+}
+async function renameAccount(id, name) {
+  const clean = String(name || "").trim();
+  const acct = accountById(id);
+  if (!acct || acct.deleted) return;
+  if (!clean) { toast("Enter the bank / account name"); render(); return; }
+  if (clean === acct.name) { render(); return; }
+  if (accountList().some((a) => a.id !== id &&
+      a.name.toLowerCase() === clean.toLowerCase())) {
+    toast("Another account already has that name"); render(); return;
+  }
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo(`Account rename — ${acct.name} → ${clean}`,
+      { accounts: true }, () => renameAccount(id, clean));
+  const saved = Array.isArray(state.accounts) ? state.accounts : [];
+  const meta = DEFAULT_ACCOUNTS.find((a) => a.id === id) || {};
+  const prev = saved.find((a) => a.id === id) || {};
+  const edited = { ...meta, ...prev, id, name: clean,
+    currency: prev.currency || meta.currency || acct.currency || "SAR",
+    emoji: prev.emoji || meta.emoji || acct.emoji || "🏦" };
+  delete edited.deleted;
+  state.accounts = [...saved.filter((a) => a.id !== id), edited];
+  state.accountsLoaded = true;
+  await saveAccounts();
+  toast(`🏦 Renamed to ${clean} ✓ — transfer history follows`);
+}
+async function deleteAccount(id) {
+  const acct = accountById(id);
+  if (!acct || acct.deleted) return;
+  if (accountList().length <= 1) {
+    toast("Keep at least one bank account"); return;
+  }
+  // Wrap first so the confirm below shows exactly once.
+  if (undoTxnDepth === 0 && !applyingUndo)
+    return withMoneyUndo(`Account delete — ${acct.name}`,
+      { accounts: true }, () => deleteAccount(id));
+  const bal = accountBalance(acct);
+  const special = id === "splitwise"
+    ? " Splitwise will stop updating Loan until you Undo or re-import."
+    : id === "sl-bank"
+      ? " SL transfers will have no SL account until you Undo or re-import."
+      : "";
+  if (!await confirmDialog(
+    `Delete bank account “${acct.name}” (balance ${money(bal)} ${acct.currency})? ` +
+    `It leaves the account list, transfer selectors, Total in hand and Variance.${special} ` +
+    "Transfer history is kept (old entries still show this name and can be edited/deleted). " +
+    "↩ Undo brings the account back exactly.", "Delete account")) return;
+  const saved = Array.isArray(state.accounts) ? state.accounts : [];
+  const meta = DEFAULT_ACCOUNTS.find((a) => a.id === id) || {};
+  const prev = saved.find((a) => a.id === id) || {};
+  // Tombstone: keep name/currency/anchor for history + Undo.
+  const tomb = { ...meta, ...prev, id,
+    name: prev.name || meta.name || acct.name,
+    currency: prev.currency || meta.currency || acct.currency || "SAR",
+    emoji: prev.emoji || meta.emoji || acct.emoji || "🏦",
+    deleted: true, deletedAt: Date.now() };
+  state.accounts = [...saved.filter((a) => a.id !== id), tomb];
+  state.accountsLoaded = true;
+  // Transfer form must not keep pointing at a deleted account.
+  const live = accountList();
+  if (!live.some((a) => a.id === state.moneyForm.fromAccount))
+    state.moneyForm.fromAccount = live[0]?.id || "sab";
+  if (!live.some((a) => a.id === state.moneyForm.toAccount) ||
+      state.moneyForm.toAccount === state.moneyForm.fromAccount)
+    state.moneyForm.toAccount =
+      live.find((a) => a.id !== state.moneyForm.fromAccount)?.id ||
+      state.moneyForm.fromAccount;
+  await saveAccounts();
+  toast(`🏦 ${acct.name} deleted — history kept · ↩ Undo restores`);
+}
 // Net movement of every app-recorded transfer on one account:
 // From deducted amount + charges, To credited received amount.
 function transferMovementTotal(acctId) {
@@ -8346,8 +8440,8 @@ function slTransferLedgerHtml(ym) {
       (blank ? `<option value="" ${sel ? "" : "selected"}>Select account…</option>` : "") +
       list.map((a) => `<option value="${esc(a.id)}" ${a.id === sel ? "selected" : ""}>${a.emoji || "🏦"} ${esc(a.name)}</option>`).join("");
     return head + `<div class="transfer-edit" data-transfer-row="${esc(e.id)}">
-      <label>From <select data-transfer-field="fromAccount">${opts(fromSel, toSel === "sl-bank" ? saudi : accountList(), true)}</select></label>
-      <label>To <select data-transfer-field="toAccount">${opts(toSel, fromSel === "sl-bank" ? saudi : accountList(), false)}</select></label>
+      <label>From <select data-transfer-field="fromAccount">${opts(fromSel, accountOptionsWith(toSel === "sl-bank" ? saudi : accountList(), fromSel), true)}</select></label>
+      <label>To <select data-transfer-field="toAccount">${opts(toSel, accountOptionsWith(fromSel === "sl-bank" ? saudi : accountList(), toSel), false)}</select></label>
       <label>Amount <input data-transfer-field="amount" data-amount-input inputmode="decimal" value="${esc(e.amount ?? "")}"></label>
       <label>Rate <input data-transfer-field="rate" data-amount-input inputmode="decimal" value="${esc(e.rate ?? slRate())}"></label>
       <label>Charges <input data-transfer-field="charges" data-amount-input inputmode="decimal" value="${esc(e.charges ?? 0)}"></label>
@@ -8392,10 +8486,15 @@ function accountsHtml() {
     // and Variance are —, never 0.00 / −tally.
     const accts0 = accountList();
     const row0 = (a) => `<div class="account-row">
-      <span class="account-name">${a.emoji || "🏦"} ${esc(a.name)}
+      <span class="account-name" data-account-name="${esc(a.id)}"
+        title="Tap to edit bank / account name">${a.emoji || "🏦"} ${esc(a.name)} ✏️
         <small class="money-area">${esc(a.currency)}</small></span>
       <span class="account-bal" data-account-bal="${esc(a.id)}"
-        title="Tap to set balance">Set balance</span></div>`;
+        title="Tap to set balance">Set balance</span>
+      <button type="button" class="icon-btn account-del-btn"
+        data-del-account="${esc(a.id)}"
+        aria-label="Delete account ${esc(a.name)}"
+        title="🗑️ Delete this bank account (confirm first, history kept, ↩ Undo restores)">🗑️</button></div>`;
     return `<div class="card accounts-card">
     <div class="budget-head"><span>🏦 Bank Accounts &amp; Balances</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
     <p class="hint" style="margin:4px 0 8px">⚠️ Balances are
@@ -8424,11 +8523,16 @@ function accountsHtml() {
     const sarEq = a.currency === "LKR"
       ? ` <small class="money-area">≈ ${mny(bal / base, " SAR")} <small class="money-area">manual rate ${base}</small></small>` : "";
     return `<div class="account-row">
-      <span class="account-name">${a.emoji || "🏦"} ${esc(a.name)}
+      <span class="account-name" data-account-name="${esc(a.id)}"
+        title="Tap to edit bank / account name">${a.emoji || "🏦"} ${esc(a.name)} ✏️
         <small class="money-area">${esc(a.currency)}</small></span>
       <span class="account-bal ${bal < 0 ? "money-over" : ""}"
         data-account-bal="${esc(a.id)}" title="Tap to set balance">${
         a.hasAnchor || bal ? mny(bal) : "Set balance"}</span>${sarEq}
+      <button type="button" class="icon-btn account-del-btn"
+        data-del-account="${esc(a.id)}"
+        aria-label="Delete account ${esc(a.name)}"
+        title="🗑️ Delete this bank account (confirm first, history kept, ↩ Undo restores)">🗑️</button>
     </div>`;
   };
   return `<div class="card accounts-card">
@@ -8455,7 +8559,9 @@ function accountsHtml() {
             : "money came in — income not recorded?"}</small></span>
       <span class="account-bal ${tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
 mnySigned(tally, " SAR")}</span></div>
-    <p class="hint" style="margin:6px 0 0">Tap a balance to set it.
+    <p class="hint" style="margin:6px 0 0">Tap a bank name ✏️ to rename it,
+      🗑️ deletes the account (confirm first, transfer history kept,
+      ↩ Undo restores). Tap a balance to set it.
       Transfers update both accounts automatically — an SL
       transfer deducts SAR sent + charges from the Saudi account
       you choose and adds the LKR to SL Bank. Splitwise
@@ -10150,7 +10256,7 @@ function loanDetailEditHtml(e) {
         [["borrowed", "Borrow (+)"], ["repayment", "Repay (−)"],
          ["rate-change", "⚖️ Rate change"]], e.kind || "borrowed")}</label>
       <label class="field">Status ${sel("status",
-        [["actual", "Actual"], ["forecast", "Forecast"]],
+        [["actual", "Actual"], ["forecast", "Budget"]],
         e.status || "actual")}</label>
     </div>
     <div class="form-row">
@@ -10199,15 +10305,21 @@ function loanRecordRowHtml(e) {
       title="Tap to edit instantly">
     <div class="main">
       <div class="name">${esc(e.person || e.sub)} · ${kindLabel}
-        <small class="money-area">${e.status === "forecast" ? "🔮 forecast" : "actual"}${e.posted ? "" : " · detail only"}</small>
+        <small class="money-area">${e.status === "forecast" ? "🔮 Budget" : "actual"}${e.posted ? "" : " · detail only"}</small>
         <span class="transfer-ledger-chevron">${open ? "▾" : "▸"}</span></div>
       <div class="meta">${esc(d.toLocaleDateString(undefined,
         { day: "numeric", month: "short", year: "numeric" }))}
         ${e.currency === "LKR" || e.kind === "rate-change"
           ? ` · ${mny(e.amountOriginal, " LKR")}` : ""}
         ${e.note ? " · " + esc(e.note) : ""}</div></div>
-    <div class="dineout-amount ${Number(e.amountSar) < 0 ? "neg" : "money-in"}">${
-      mnySigned(e.amountSar, " SAR")}</div>
+    <div class="dineout-amount loan-quick-amt ${Number(e.amountSar) < 0 ? "neg" : "money-in"}">${
+      frozen ? mnySigned(e.amountSar, " SAR")
+        : `<span class="loan-quick-sign">${Number(e.amountSar) < 0 ? "−" : "+"}</span><input class="expense-amt loan-quick-input" type="text"
+            data-amount-input inputmode="decimal"
+            value="${esc(e.amountOriginal ?? Math.abs(e.amountSar || 0))}"
+            data-loan-quick-amt="${esc(e.id)}"
+            aria-label="Edit ${esc(e.person || e.sub)} loan amount (${esc(e.kind === "rate-change" ? "LKR" : (e.currency || "SAR"))})"
+            title="Tap amount to edit instantly — tap row for every field"><small>${esc(e.kind === "rate-change" ? "LKR" : (e.currency || "SAR"))}</small>`}</div>
     <button type="button" class="loan-delete-btn"
       data-del-loan-detail="${esc(e.id)}" ${frozen ? "disabled" : ""}
       aria-label="Delete loan record ${esc(e.person || e.sub)}"
@@ -10352,6 +10464,7 @@ function bindLoanEditControls(root) {
   $$("[data-loan-toggle]", root).forEach((el) => {
     const toggle = (ev) => {
       if (ev.target.closest("[data-loan-edit-row]") ||
+          ev.target.closest("[data-loan-quick-amt]") ||
           ev.target.closest("[data-del-loan-detail]")) return;
       const id = el.dataset.loanToggle;
       state.expandedLoanDetailId =
@@ -10381,6 +10494,27 @@ function bindLoanEditControls(root) {
         borrowRate: get("borrowRate")?.value,
         returnRate: get("returnRate")?.value,
         note: get("note")?.value, post: get("post")?.checked });
+    });
+  });
+  // Quick amount on the record row itself (no need to open the
+  // full form): keeps person/kind/status/date/currency/rates.
+  $$("[data-loan-quick-amt]", root).forEach((el) => {
+    el.addEventListener("click", (e) => e.stopPropagation());
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); el.blur(); }
+    });
+    el.addEventListener("change", async () => {
+      const d = state.money.find((x) =>
+        x.id === el.dataset.loanQuickAmt && x.type === "loanDetail");
+      if (!d) return;
+      await updateLoanDetail(d.id, {
+        person: d.person || d.sub, newPerson: "",
+        kind: d.kind || "borrowed", status: d.status || "actual",
+        date: dateInputValue(d.date || Date.now()),
+        amount: el.value, currency: d.currency || "SAR",
+        rate: d.rateUsed ?? slRate(), borrowRate: d.borrowRate ?? "",
+        returnRate: d.returnRate ?? "", note: d.note || "",
+        post: !!d.posted });
     });
   });
   $$("[data-loan-person-amt]", root).forEach((el) => {
@@ -10415,28 +10549,33 @@ function loanDefaultDateStr(ym) {
     ? dateInputValue(Date.now())
     : ym + "-" + String(Math.min(new Date().getDate(), 28)).padStart(2, "0");
 }
-// v68: instant loan add in the End Balance window — person +
-// signed amount ONLY. It plays on the selected window month:
-// forecast month -> that month's Loan Budget, current/past ->
-// Actual. + borrow / − repay. The record is a normal loanDetail
-// posted to Money, so it appears in the Loan tab instantly.
-function loanInstantAddHtml(ym, suffix = "window") {
+// v68/v71: instant loan add — person + signed amount ONLY.
+// In the End Balance window a NEW loan is recorded in the
+// Budget column ONLY, under the selected window month (current
+// month included) — Actual never moves from this form. In the
+// Loan tab it keeps forecast month -> Budget, current -> Actual.
+// + borrow / − repay. The record is a normal loanDetail posted
+// to Money, so it appears in both places instantly.
+function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
+  const budgetOnly = suffix === "window";
   const future = isFutureMonth(ym);
-  return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form" data-loan-instant-ym="${esc(ym)}">
-      <div class="section-label" style="margin:8px 0 2px">＋ Add loan — ${esc(planLabel(ym))}</div>
+  const budget = budgetOnly || future;
+  return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form" data-loan-instant-ym="${esc(ym)}"${budgetOnly ? ` data-loan-budget-only="1"` : ""}>
+      <div class="section-label" style="margin:8px 0 2px">＋ Add loan — ${esc(planLabel(ym))}${budgetOnly ? " · Budget only" : ""}</div>
       <div class="loan-instant-row">
         <label class="field">Person
           <input name="person" list="loan-persons-${esc(suffix)}" autocomplete="off"
-            placeholder="Person name" required></label>
+            placeholder="Person name" value="${esc(presetPerson)}" ${presetPerson ? "readonly" : ""} required></label>
         <datalist id="loan-persons-${esc(suffix)}">${loanPersons().map((p) =>
           `<option value="${esc(p)}"></option>`).join("")}</datalist>
-        <label class="field">${future ? "Budget amount (SAR)" : "Actual amount (SAR)"}
+        <label class="field">${budget ? "Budget amount (SAR)" : "Actual amount (SAR)"}
           <input name="amount" type="text" data-amount-input
             inputmode="decimal" placeholder="+500 / −500" required></label>
         <button class="btn btn-primary" type="submit">＋ Add</button>
       </div>
       <p class="hint" style="margin:4px 0 0">Person + amount only — + borrow, − repay.
-        ${future ? `Recorded as Loan <strong>Budget</strong> for ${esc(planLabel(ym))} — shown in the Budget column above, editable there, and included in forecast End Balance.`
+        ${budgetOnly ? `Recorded in Loan <strong>Budget only</strong> under ${esc(planLabel(ym))} (selected month) — Actual does not change. Edit it in the Budget column above.`
+          : future ? `Recorded as Loan <strong>Budget</strong> for ${esc(planLabel(ym))} — shown in the Budget column, editable there, and included in forecast End Balance.`
                  : `Recorded as Loan Actual for ${esc(planLabel(ym))}.`}
         Same in Loan tab + End Balance window. ↩ Undo / Ctrl+Z recalls.</p>
     </form>`;
@@ -10463,7 +10602,11 @@ function bindLoanInstantAdd(root, ymOf) {
         p.toLowerCase() === rawPerson.toLowerCase()) || rawPerson;
       const ok = await addLoanDetail(form, {
         person, kind: signed < 0 ? "repayment" : "borrowed",
-        status: isFutureMonth(ym) ? "forecast" : "actual",
+        // End Balance window: Budget only, selected month —
+        // even the current month. Loan tab: forecast Budget,
+        // current Actual.
+        status: form.dataset.loanBudgetOnly || isFutureMonth(ym)
+          ? "forecast" : "actual",
         date: loanDefaultDateStr(ym), amount: Math.abs(signed),
         currency: "SAR", post: "on", note: "" });
       if (ok) { expenseWindowSig = null; render(); }
@@ -10495,7 +10638,7 @@ function loanAddFormHtml(ym, sel, idSuffix = "") {
           <input name="date" type="date" value="${esc(dateVal)}" required></label>
         <label class="field">Status
           <select name="status"><option value="actual">Actual</option>
-            <option value="forecast" ${isFutureMonth(ym) ? "selected" : ""}>Forecast</option></select></label>
+            <option value="forecast" ${isFutureMonth(ym) ? "selected" : ""}>Budget (forecast)</option></select></label>
         <label class="field">Amount
           <input name="amount" type="text" data-amount-input inputmode="decimal"
             required placeholder="0.00"></label>
@@ -10647,14 +10790,18 @@ function loanView() {
         all[ym]?.comp[49]?.actual || 0)}
     </div>
     <p class="hint" style="margin:6px 0 0">Cash flow: persons below by Month · Budget · Actual · End Balance — same as End Balance window. Splitwise current + next settle only.</p></div>`);
+  let personIdx = 0;
   for (const p of active) {
     const nx = nextOf(p);
+    personIdx++;
     const id = "person:" + p.person.toLowerCase();
     sections.set(id, `<div class="card loan-person-card" data-loan-card="${esc(id)}">
       <div class="budget-head"><span>🤝 ${esc(p.person)}</span>
         <span class="loan-card-head-right"><strong class="${p.cumulative < 0 ? "neg" : ""}">${mny(p.cumulative)} SAR</strong><button type="button" class="loan-delete-btn" data-del-loan-person="${esc(p.person)}" ${/splitwise/i.test(p.person) ? "disabled" : ""} aria-label="Delete all ${esc(p.person)} loan items" title="${/splitwise/i.test(p.person) ? "Splitwise follows its bank-account balance in 🏦 Bank" : "🗑️ Delete all open-month loan items for this person (Money postings reversed, ↩ Undo recalls)"}">🗑️</button>${loanDragHandle(p.person)}</span></div>
       ${nx ? `<div class="loan-next">Next: ${esc(planLabel(nx.ym))} · ${mnySigned(nx.budget)} SAR</div>` : ""}
-      ${schedRows(p)}</div>`);
+      ${schedRows(p)}
+      ${/splitwise/i.test(p.person) || isMonthFrozen(ym) ? ""
+        : loanInstantAddHtml(ym, "person-" + personIdx, p.person)}</div>`);
   }
   if (!active.length)
     sections.set("people-empty",
@@ -10680,7 +10827,7 @@ function loanView() {
       <label class="field loan-person-field">Person
         <select id="loan-person-filter">${personOptions}</select></label>
     </div>
-    <p class="hint" style="margin:2px 0 8px">Drag ⠿ to reorder cards · tap a record or schedule amount to edit instantly; 🗑️ deletes any record / schedule item / person (confirm first) — auto-saves, Money posting reversed, ↩ Undo recalls.</p>
+    <p class="hint" style="margin:2px 0 8px">Drag ⠿ to reorder cards · every amount edits inline: schedule Budget/Actual, record amount on its row, ＋ Add on each person card; tap a record for every field. 🗑️ deletes any record / schedule item / person (confirm first) — auto-saves, Money posting reversed, ↩ Undo recalls.</p>
     <div class="loan-cards">${ordered}</div>
   </div>`;
 }
@@ -10803,7 +10950,7 @@ async function addLoanDetail(form, overrides = null) {
   state.loanMonth = ym;
   state.loanPerson = person;
   toast(post
-    ? `Loan detail saved ✓ Money ${status === "forecast" ? "forecast Budget" : "actual"} updated`
+    ? `Loan detail saved ✓ Money Loan ${status === "forecast" ? "Budget" : "actual"} updated (${planLabel(ym)})`
     : "Loan detail saved ✓ (detail only)");
   render();
   return true;
@@ -11008,10 +11155,19 @@ function bankView() {
   const ym = state.moneyMonth || currentMonthKey();
   const f = state.moneyForm;
   const accts = accountList();
+  // v71: form must not point at a deleted account.
+  if (!accts.some((a) => a.id === f.fromAccount))
+    f.fromAccount = accts[0]?.id || "sab";
+  if (!accts.some((a) => a.id === f.toAccount) ||
+      f.toAccount === f.fromAccount)
+    f.toAccount = accts.find((a) => a.id !== f.fromAccount)?.id ||
+      f.fromAccount;
   if (f.toAccount === "sl-bank" &&
-      !SAUDI_ACCOUNT_IDS.includes(f.fromAccount)) f.fromAccount = "sab";
+      !SAUDI_ACCOUNT_IDS.includes(f.fromAccount))
+    f.fromAccount = saudiFallback(accts);
   if (f.fromAccount === "sl-bank" &&
-      !SAUDI_ACCOUNT_IDS.includes(f.toAccount)) f.toAccount = "sab";
+      !SAUDI_ACCOUNT_IDS.includes(f.toAccount))
+    f.toAccount = saudiFallback(accts);
   const fromAcct = accountById(f.fromAccount) || accts[0];
   const toAcct = accountById(f.toAccount) || accts[accts.length - 1];
   const saudiAccts = accts.filter((a) =>
@@ -11130,11 +11286,20 @@ function moneyView() {
   if (!groupSubs.includes(f.sub)) f.sub = groupSubs[0];
   const todayStr = dateInputValue(Date.now());
   const accts = accountList();
+  // v71: form must not point at a deleted account.
+  if (!accts.some((a) => a.id === f.fromAccount))
+    f.fromAccount = accts[0]?.id || "sab";
+  if (!accts.some((a) => a.id === f.toAccount) ||
+      f.toAccount === f.fromAccount)
+    f.toAccount = accts.find((a) => a.id !== f.fromAccount)?.id ||
+      f.fromAccount;
   // SL transfers must have a Saudi account on the other side.
   if (f.toAccount === "sl-bank" &&
-      !SAUDI_ACCOUNT_IDS.includes(f.fromAccount)) f.fromAccount = "sab";
+      !SAUDI_ACCOUNT_IDS.includes(f.fromAccount))
+    f.fromAccount = saudiFallback(accts);
   if (f.fromAccount === "sl-bank" &&
-      !SAUDI_ACCOUNT_IDS.includes(f.toAccount)) f.toAccount = "sab";
+      !SAUDI_ACCOUNT_IDS.includes(f.toAccount))
+    f.toAccount = saudiFallback(accts);
   const fromAcct = accountById(f.fromAccount) || accts[0];
   const toAcct = accountById(f.toAccount) || accts[accts.length - 1];
   const saudiAccts = accts.filter((a) =>
@@ -11191,10 +11356,10 @@ function moneyView() {
       ${isTransfer ? `<div class="form-row">
         <label class="field">From account
           <select name="fromAccount">${acctOptions(e.fromAccount,
-            e.toAccount === "sl-bank" ? saudiAccts : accts)}</select></label>
+            accountOptionsWith(e.toAccount === "sl-bank" ? saudiAccts : accts, e.fromAccount))}</select></label>
         <label class="field">To account
           <select name="toAccount">${acctOptions(e.toAccount,
-            e.fromAccount === "sl-bank" ? saudiAccts : accts)}</select></label>
+            accountOptionsWith(e.fromAccount === "sl-bank" ? saudiAccts : accts, e.toAccount))}</select></label>
       </div>
       <div class="form-row">
         <label class="field">Amount sent (${esc(accountById(e.fromAccount)?.currency || "")})
@@ -11771,6 +11936,20 @@ function bindMoney() {
     state.moneyForm.type = "transfer";
     state.showAddEntry = true; render();
     $("#money-amount")?.focus();
+  });
+  $$("[data-account-name]").forEach((el) => {
+    el.classList.add("inline-editable");
+    el.onclick = () => {
+      const acct = accountById(el.dataset.accountName);
+      if (!acct) return;
+      openInlineEditor(el, acct.name, "text", async (raw) => {
+        await renameAccount(acct.id, raw);
+      });
+    };
+  });
+  $$("[data-del-account]").forEach((b) => b.onclick = (ev) => {
+    ev.stopPropagation();
+    deleteAccount(b.dataset.delAccount);
   });
   $$("[data-account-bal]").forEach((el) => {
     el.classList.add("inline-editable");

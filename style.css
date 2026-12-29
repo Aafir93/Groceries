@@ -1691,3 +1691,19 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
  .loan-cf-row .loan-delete-btn{width:36px;height:36px}
  .loan-sched-head,.loan-sched-row{grid-template-columns:.9fr .85fr .85fr .8fr 36px;font-size:.76rem;gap:4px}
 }
+
+/* v71: Loan comfortable inline editing (big tap targets, 16px
+   inputs so iOS does not zoom) + bank account rename/delete. */
+.loan-sched-amt,.loan-cf-row .expense-amt,.loan-quick-input{min-height:44px;font-size:16px;padding:8px 10px;border-radius:10px}
+.loan-edit .field input,.loan-edit .field select,.loan-instant-row .field input,.loan-add-form .field input,.loan-add-form .field select{min-height:44px;font-size:16px}
+.loan-instant-row .btn{min-height:44px}
+.loan-detail-row{padding-top:10px;padding-bottom:10px;align-items:center}
+.loan-quick-amt{display:flex;align-items:center;gap:3px}
+.loan-quick-input{width:104px;text-align:right}
+.loan-quick-amt small{font-size:.68rem;color:var(--muted)}
+.loan-delete-btn{min-width:44px;min-height:44px}
+.loan-person-card .loan-instant-form{border-top:1px dashed var(--sage-200);padding-top:4px;margin-top:8px}
+.account-name[data-account-name]{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.account-del-btn{min-width:44px;min-height:44px;flex:none}
+.account-row{align-items:center}
+@media(max-width:520px){.loan-quick-input{width:88px}}
