@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0e3b2e">
-  <meta name="description" content="Our Family Basket — groceries, dine out and budget, shared by the whole family. Syncs in real time and works offline.">
+  <meta name="description" content="Our Family Basket — food (groceries + dine out), petrol and budget, shared by the whole family. Syncs in real time and works offline.">
   <title>Our Family Basket</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon-192.png">
@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=39">
+  <link rel="stylesheet" href="style.css?v=40">
 </head>
 <body>
 
@@ -21,7 +21,7 @@
     <div class="login-card">
       <img class="login-logo" src="icons/icon-192.png" alt="" width="84" height="84">
       <h1>Our Family Basket</h1>
-      <p class="login-sub">Groceries • Dine Out • Money<br><span id="login-mode-sub">Sign in with your family login</span></p>
+      <p class="login-sub">Food • Petrol • Money<br><span id="login-mode-sub">Sign in with your family login</span></p>
 
       <div id="demo-banner" class="demo-banner" hidden>
         <strong>Demo mode</strong> — Firebase is not set up yet, so data
@@ -52,7 +52,7 @@
       <button id="demo-button" class="btn btn-ghost btn-block" type="button" hidden>
         Try the demo
       </button>
-      <p class="login-net"><span class="app-version">v39</span> · <span id="login-net-dot" class="net-dot"></span>
+      <p class="login-net"><span class="app-version">v40</span> · <span id="login-net-dot" class="net-dot"></span>
         <span id="login-net-text">Online</span></p>
     </div>
   </main>
@@ -65,7 +65,7 @@
         <img src="icons/icon-192.png" alt="" width="26" height="26">
         <div>
           <strong>Our Family Basket</strong>
-          <small><span id="header-user"></span> · <span class="app-version">v39</span></small>
+          <small><span id="header-user"></span> · <span class="app-version">v40</span></small>
         </div>
       </div>
       <div class="header-actions">
@@ -85,10 +85,10 @@
     <!-- Top-level sections sit "outside", above the inner grocery
          tabs. The overall budget covers everything together. -->
     <div class="section-switcher" role="tablist" aria-label="Section">
-      <button type="button" data-section="groceries" class="active">
-        🛒 Groceries</button>
-      <button type="button" data-section="dineout">
-        🍽️ Dine Out</button>
+      <button type="button" data-section="food" class="active">
+        🍽️ Food</button>
+      <button type="button" data-section="petrol">
+        ⛽ Petrol</button>
       <button type="button" data-section="money">
         💰 Money</button>
     </div>
@@ -149,8 +149,8 @@
     <div id="template-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=39"></script>
-  <script src="seed.js?v=39"></script>
-  <script type="module" src="app.js?v=39"></script>
+  <script src="config.js?v=40"></script>
+  <script src="seed.js?v=40"></script>
+  <script type="module" src="app.js?v=40"></script>
 </body>
 </html>

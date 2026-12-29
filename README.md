@@ -1,16 +1,22 @@
 # Our Family Basket — your own installable family app
 
-**Groceries • Dine Out • Money** — one shared basket for the whole family.
+**Food • Petrol • Money** — one shared basket for the whole family.
 
 A shared family grocery list that:
 
 - installs on iPhone/Android home screens like a real app (it's a PWA),
 - syncs live between family members' phones,
 - keeps working offline and syncs when you're back online,
-- has three top-level sections — **🛒 Groceries** (Add, List, Shop,
-  Products, History), **🍽️ Dine Out** and **💰 Money** (income,
-  expenses, loans, investment) — with separate budgets per category
-  and one overall monthly budget monitoring everything,
+- has three top-level sections — **🍽️ Food** (inner **🛒 Groceries**
+  Add/List/Shop/Products/History + **🍽️ Dine Out**, one shared Food
+  budget pool), **⛽ Petrol** (owner only, linked to Money
+  Transportation → Petrol budget/actual with dated fill records)
+  and **💰 Money** (income, expenses, loans, investment) — with
+  separate budgets per category and one overall monthly budget
+  monitoring everything. Food and Petrol months follow the same
+  freeze procedure as Money: past months auto-freeze 7 days after
+  month end, 🔓 Unfreeze opens 7 days, ✓ Confirm & Freeze closes
+  the month (owner confirms Food; editors see the frozen state),
 - is protected by a family username + password login.
 
 It's plain HTML/CSS/JavaScript — no build step. The website is hosted

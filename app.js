@@ -53,14 +53,18 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v39";
+const APP_VERSION = "v40";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
 
 const state = {
-  section: "groceries",    // "groceries" | "dineout" | "money" (top switcher)
+  section: "groceries",    // "groceries" | "dineout" (inner Food tab)
+                           // | "petrol" | "money" (top: Food|Petrol|Money)
+  foodInner: "groceries",  // last inner Food tab: groceries | dineout
+  petrolMonth: null,       // "YYYY-MM" shown in Petrol, null = current
+  expandedPetrolId: null,  // petrol record with edit form open
   tab: "list",
   user: null,              // { uid, username }
   products: [],
@@ -148,7 +152,7 @@ let renderPending = false;
 let lastTypingAt = 0;
 let deferredRenderTimer = null;
 function isMoneyTypingField(el) {
-  return !!(el && state.section === "money" &&
+  return !!(el && (state.section === "money" || state.section === "petrol") &&
     (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ||
      el.isContentEditable) &&
     document.querySelector("#view")?.contains(el));
@@ -2624,6 +2628,8 @@ function startInlineEdit(el) {
   const [collection, id, field, type] = String(el.dataset.inline).split(":");
   const doc = (state[collection] || []).find((d) => d.id === id);
   if (!doc) return;
+  if ((collection === "dineout" || collection === "history") &&
+      doc.date && !guardFoodMonthOpen(monthKeyOf(doc.date))) return;
   openInlineEditor(el, doc[field] ?? "", type || "text", async (raw) => {
     let value;
     if (type === "price") {
@@ -2829,6 +2835,106 @@ async function setMonthFreeze(ym, action){
   if(action==="confirm"){ plan.confirmedAt=Date.now(); plan.adjustmentConfirmedAt=Date.now(); delete plan.unfrozenUntil; }
   if(action==="freeze"){ plan.confirmedAt=Date.now(); delete plan.unfrozenUntil; }
   plan.edited=true; await saveMonthPlan(ym); render();
+}
+// ---------- Food month freeze / confirm (v40) ----------
+// Same procedure as Money for Groceries + Dine Out monthly:
+// past months auto-freeze 7 days after month end, 🔓 Unfreeze
+// opens 7 days, ✓ Confirm & Freeze closes the month. Freeze
+// state rides inside the foodPool mirror months entry (already
+// shared with editors, no rules change) and on the month plan
+// when one exists. Only the owner confirms/unfreezes; editors
+// see the same frozen state and their Food edits are blocked.
+function foodFreezeInfo(ym) {
+  const plan = state.monthPlans[ym] || {};
+  const mir = (typeof foodPoolMirrorEntry === "function")
+    ? (foodPoolMirrorEntry(ym) || {}) : {};
+  const confirmedAt = plan.foodConfirmedAt || mir.foodConfirmedAt;
+  const unfrozenUntil = Math.max(Number(plan.foodUnfrozenUntil) || 0,
+    Number(mir.foodUnfrozenUntil) || 0);
+  if (confirmedAt && !(unfrozenUntil > confirmedAt &&
+      Date.now() < unfrozenUntil))
+    return { frozen:true, confirmed:true, reason:"confirmed" };
+  if (!/^\d{4}-\d{2}$/.test(ym))
+    return { frozen:true, confirmed:false, reason:"history" };
+  if (ym >= currentMonthKey())
+    return { frozen:false, confirmed:false, reason:"open" };
+  const [y,m] = ym.split("-").map(Number);
+  const freezeAt = new Date(y, m, 8).getTime(); // 7 days after end
+  if (unfrozenUntil && Date.now() < unfrozenUntil)
+    return { frozen:false, confirmed:false, reason:"unfrozen",
+             until:unfrozenUntil };
+  return { frozen: Date.now() >= freezeAt, confirmed:false,
+    reason: Date.now() >= freezeAt ? "auto" : "grace", freezeAt };
+}
+const isFoodMonthFrozen = (ym) => foodFreezeInfo(ym).frozen;
+function guardFoodMonthOpen(ym) {
+  if (!isFoodMonthFrozen(ym)) return true;
+  toast(`🔒 Food — ${monthLabel(ym)} is frozen` +
+    (isOwner() ? " — tap 🔓 Unfreeze to edit"
+               : " — ask the owner to unfreeze"));
+  return false;
+}
+async function setFoodFreeze(ym, action) {
+  if (!isOwner() && !DEMO_MODE) {
+    toast("Only the owner can confirm / unfreeze a Food month");
+    return;
+  }
+  const now = Date.now();
+  const patch = action === "unfreeze"
+    ? { foodConfirmedAt: null, foodUnfrozenUntil: now + 7*864e5 }
+    : { foodConfirmedAt: now, foodUnfrozenUntil: null };
+  const plan = state.monthPlans[ym];
+  if (plan) {
+    if (patch.foodConfirmedAt) plan.foodConfirmedAt = patch.foodConfirmedAt;
+    else delete plan.foodConfirmedAt;
+    if (patch.foodUnfrozenUntil)
+      plan.foodUnfrozenUntil = patch.foodUnfrozenUntil;
+    else delete plan.foodUnfrozenUntil;
+    plan.edited = true;
+    try { await saveMonthPlan(ym); } catch (e) { console.warn(e); }
+  }
+  // Mirror on the family doc so editors see the same state.
+  const pool = state.foodPool && typeof state.foodPool === "object"
+    ? state.foodPool : { month: currentMonthKey(), months: {} };
+  pool.months = pool.months || {};
+  const entry = { ...(pool.months[ym] || {}) };
+  if (patch.foodConfirmedAt) entry.foodConfirmedAt = patch.foodConfirmedAt;
+  else delete entry.foodConfirmedAt;
+  if (patch.foodUnfrozenUntil)
+    entry.foodUnfrozenUntil = patch.foodUnfrozenUntil;
+  else delete entry.foodUnfrozenUntil;
+  pool.months[ym] = entry;
+  state.foodPool = pool;
+  if (DEMO_MODE) demoStore.save();
+  else {
+    try {
+      await fb.fsMod.updateDoc(familyDocRef(), { foodPool: pool });
+    } catch (e) {
+      console.warn("food freeze mirror", e);
+      toast("Freeze saved on this phone — will sync when online");
+    }
+  }
+  toast(action === "unfreeze"
+    ? `🔓 Food — ${monthLabel(ym)} unfrozen for 7 days`
+    : `✓ Food — ${monthLabel(ym)} confirmed & frozen`);
+  render();
+}
+function foodFreezeBarHtml(ym) {
+  const fi = foodFreezeInfo(ym);
+  const ownerBtn = (action, label, cls = "") => isOwner()
+    ? ` <button type="button" class="btn btn-small ${cls}"
+        data-food-freeze="${action}">${label}</button>` : "";
+  if (fi.frozen)
+    return `<div class="card freeze-bar">🔒 <strong>Food — ${
+      esc(monthLabel(ym))} frozen</strong> ${
+      fi.confirmed ? "(confirmed)" : "(auto after 7 days)"}${
+      ownerBtn("unfreeze", "🔓 Unfreeze")}${
+      isOwner() ? "" : " · ask the owner to unfreeze"}</div>`;
+  if (ym > currentMonthKey()) return "";
+  return `<div class="card freeze-bar">🟢 <strong>Food — ${
+    esc(monthLabel(ym))} open</strong>${
+    fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}${
+    ownerBtn("confirm", "✓ Confirm &amp; Freeze month", "btn-primary")}</div>`;
 }
 // ---------- Short month picker (v25) ----------
 // Separate Year pills + Jan–Dec grid (no long dropdown list).
@@ -3714,7 +3820,15 @@ function syncFoodPoolMirror() {
   for (const ym of availableFoodMonths()) {
     const d = computePlanRows(ym, null).foodDetail;
     const past = ym < currentMonthKey();
-    months[ym] = { budget: d.budget, sheetBase: d.sheetBase,
+    const oldMir = foodPoolMirrorEntry(ym) || {};
+    const planF = state.monthPlans[ym] || {};
+    const freezeFields = {};
+    const fcAt = planF.foodConfirmedAt || oldMir.foodConfirmedAt;
+    const fuUntil = Math.max(Number(planF.foodUnfrozenUntil) || 0,
+      Number(oldMir.foodUnfrozenUntil) || 0);
+    if (fcAt) freezeFields.foodConfirmedAt = fcAt;
+    if (fuUntil) freezeFields.foodUnfrozenUntil = fuUntil;
+    months[ym] = { ...freezeFields, budget: d.budget, sheetBase: d.sheetBase,
       // Past imported months: sheet actual is authoritative, so
       // baseline = app totals (delta 0) and spent = sheet+manual.
       groceriesBaseline: past ? d.groceries : d.groceriesBaseline,
@@ -3746,6 +3860,7 @@ function syncFoodPoolMirror() {
 }
 async function editFoodPoolBudget() {
   const ym = selectedFoodMonth();
+  if (!guardFoodMonthOpen(ym)) return;
   const status = foodPoolStatus(ym);
   const entered = await amountDialog({
     title: "🍽️ Food/Living budget — " + monthLabel(ym),
@@ -3802,7 +3917,7 @@ function foodPoolCardHtml() {
     ? `<button type="button" class="btn btn-small ${st.budget ? "btn-ghost" : ""}"
          data-edit-food-pool>${st.budget ? "Edit" : "Set budget"}</button>`
     : "";
-  const head = `<div class="budget-head"><span>🍽️ Food/Living budget —
+  const head = `<div class="budget-head"><span>🍽️ Food Budget (Groceries + Dine Out) —
     ${esc(monthLabel(ym))}</span>${editBtn}</div>`;
   const numbers = `<div class="pool-numbers">
       <span>🛒 ${money(st.groceries)}</span>
@@ -3873,7 +3988,36 @@ function budgetCardHtml() {
       of ${money(overallBudget)} this month (${pct}%).<br>${breakdown}</p></div>`;
 }
 
+function foodInnerSwitchHtml() {
+  const inner = state.section === "dineout" ? "dineout" : "groceries";
+  return `<div class="food-inner-switch" role="tablist"
+      aria-label="Food">
+    <button type="button" role="tab" aria-selected="${inner === "groceries"}"
+      class="${inner === "groceries" ? "active" : ""}"
+      data-food-inner="groceries">🛒 Groceries</button>
+    <button type="button" role="tab" aria-selected="${inner === "dineout"}"
+      class="${inner === "dineout" ? "active" : ""}"
+      data-food-inner="dineout">🍽️ Dine Out</button>
+  </div>`;
+}
 function bindBudget() {
+  $$("[data-food-inner]").forEach((b) => b.onclick = () => {
+    state.section = b.dataset.foodInner;
+    state.foodInner = state.section;
+    render();
+    window.scrollTo({ top: 0 });
+  });
+  $$("[data-food-freeze]").forEach((b) => b.onclick = async () => {
+    const ym = selectedFoodMonth();
+    const action = b.dataset.foodFreeze;
+    const msg = action === "unfreeze"
+      ? `Unfreeze Food — ${monthLabel(ym)} for 7 days?`
+      : `Confirm Food — ${monthLabel(ym)}? Groceries + Dine Out ` +
+        "for this month will freeze.";
+    if (await confirmDialog(msg,
+        action === "unfreeze" ? "Unfreeze" : "Confirm & Freeze"))
+      await setFoodFreeze(ym, action);
+  });
   $$("[data-edit-budget]").forEach((b) => b.onclick = editBudget);
   $$("[data-edit-food-pool]").forEach((b) => b.onclick =
     editFoodPoolBudget);
@@ -3901,19 +4045,27 @@ function render(opts) {
       Date.now() - lastTypingAt < 900) {
     queueDeferredRender(); return;
   }
-  // Editors never see Money (rules enforce it server-side too).
-  if (!isOwner() && state.section === "money") state.section = "groceries";
+  // Editors never see Petrol/Money (Money rules enforce it
+  // server-side too; Petrol records live in Money).
+  if (!isOwner() && (state.section === "money" ||
+      state.section === "petrol")) state.section = "groceries";
+  if (state.section === "groceries" || state.section === "dineout")
+    state.foodInner = state.section;
+  const topSection = (state.section === "groceries" ||
+    state.section === "dineout") ? "food" : state.section;
   $$("[data-section]").forEach((b) => {
-    b.hidden = b.dataset.section === "money" && !isOwner();
-    b.classList.toggle("active", b.dataset.section === state.section);
+    b.hidden = (b.dataset.section === "money" ||
+      b.dataset.section === "petrol") && !isOwner();
+    b.classList.toggle("active", b.dataset.section === topSection);
   });
   const switcher = $(".section-switcher");
   if (switcher) switcher.style.gridTemplateColumns =
-    isOwner() ? "1fr 1fr 1fr" : "1fr 1fr";
+    isOwner() ? "1fr 1fr 1fr" : "1fr";
   const tabBar = $(".tab-bar");
   if (tabBar) tabBar.hidden = state.section !== "groceries";
   document.body.classList.toggle("dineout-section",
-    state.section === "dineout" || state.section === "money");
+    state.section === "dineout" || state.section === "money" ||
+    state.section === "petrol");
   $$(".tab-bar button").forEach((b) =>
     b.classList.toggle("active", b.dataset.tab === state.tab));
   const open = state.items.filter((i) => !i.checked).length;
@@ -3924,8 +4076,10 @@ function render(opts) {
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
   // own End Balance hero; no duplicate budget card there.
-  const slotHtml = state.section === "money" ? "" :
-    foodMonthSelectorHtml() + foodPoolCardHtml();
+  const slotHtml = (state.section === "money" ||
+      state.section === "petrol") ? "" :
+    foodInnerSwitchHtml() + foodMonthSelectorHtml() +
+    foodPoolCardHtml() + foodFreezeBarHtml(selectedFoodMonth());
 
   // Compose the WHOLE view first, set innerHTML ONCE, then bind.
   // The old order bound handlers and THEN prepended the live
@@ -3944,6 +4098,8 @@ function render(opts) {
   let binder = null;
   if (state.section === "dineout") {
     contentHtml = dineoutView(); binder = bindDineout;
+  } else if (state.section === "petrol") {
+    contentHtml = petrolView(); binder = bindPetrol;
   } else if (state.section === "money") {
     contentHtml = moneyView(); binder = bindMoney;
   } else if (state.tab === "add") {
@@ -4192,7 +4348,7 @@ function addResultsHtml() {
 function newProductFormHtml() {
   return `
     <form id="new-product-form" class="card form-grid">
-      <div class="section-label" style="margin:0">New product</div>
+      <div class="section-label" style="margin:0">🥦 New Product</div>
       <label class="field">Name
         <input id="new-name" required placeholder="e.g. Coconut milk"
                value="${esc(state.newProductName)}" autocomplete="off">
@@ -4252,7 +4408,7 @@ function sectionHeroHtml(kind) {
 }
 function addView() {
   return sectionHeroHtml("groceries") + `
-    <h2>Add to list</h2>
+    <h2>🛒 Add Groceries to List</h2>
     <div class="card form-grid">
       <label class="field">Search products
         <input id="add-search" placeholder="Type name — e.g. milk, chkn… tap suggestion or Enter"
@@ -4554,7 +4710,7 @@ async function addItem(data) {
 // ---------- List tab ----------
 function listView() {
   if (!state.items.length) {
-    return `<h2>Shopping list</h2>` + `
+    return `<h2>📝 Grocery Shopping List</h2>` + `
       <div class="card empty"><span class="big">🧺</span>
         Your list is empty.<br>Add something from the Add tab.</div>`;
   }
@@ -4567,7 +4723,7 @@ function listView() {
   const total = state.items.reduce((sum, i) => sum + itemTotal(i), 0);
   const priced = state.items.some((i) => Number(i.price) > 0);
 
-  let html = `<h2>Shopping list</h2>`;
+  let html = `<h2>📝 Grocery Shopping List</h2>`;
   for (const [shop, items] of [...groups.entries()].sort()) {
     html += `<div class="group-title">🏪 ${esc(shop)}</div>`;
     for (const i of items) {
@@ -4666,7 +4822,7 @@ function bindList() {
 // ---------- Shop tab ----------
 function shopView() {
   if (!state.items.length) {
-    return `<h2>Shop</h2>` + `
+    return `<h2>🛒 Shop — Tick Off Items</h2>` + `
       <div class="card empty"><span class="big">🛒</span>
         Nothing to buy yet.<br>Add items first, then check them off here.</div>`;
   }
@@ -4684,7 +4840,7 @@ function shopView() {
   const orderedCats = [...categoryKeys().filter((c) => groups.has(c)),
                        ...[...groups.keys()].filter((c) => !categoryKeys().includes(c))];
 
-  let html = `<h2>Shop</h2>` + `
+  let html = `<h2>🛒 Shop — Tick Off Items</h2>` + `
     <div class="card">
       <p class="progress-text">${done.length} of ${state.items.length} in the basket (${pct}%)</p>
       <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%"></div></div>
@@ -4748,6 +4904,7 @@ async function toggleShopItem(id) {
 }
 
 async function finishShopping() {
+  if (!guardFoodMonthOpen(currentMonthKey())) return;
   const done = state.items.filter((i) => i.checked);
   if (!done.length) return;
 
@@ -4843,7 +5000,7 @@ function bumpBoughtCount(item, save = true) {
 // ---------- Products tab ----------
 function manageCategoriesHtml() {
   return `<div class="card form-grid">
-    <div class="section-label" style="margin:0">Categories</div>
+    <div class="section-label" style="margin:0">🗂️ Grocery Categories</div>
     <p class="hint" style="margin:0">Rename any category to your own
       words — tap ✏️, type, ✓. It changes everywhere: Add tabs, Shop,
       List and History.</p>
@@ -4881,14 +5038,14 @@ function productsView() {
   const ordered = [...categoryKeys().filter((c) => groups.has(c)),
                    ...[...groups.keys()].filter((c) => !categoryKeys().includes(c))];
 
-  return `<h2>Products</h2>
+  return `<h2>🥦 Product Catalogue</h2>
     <p class="hint" style="margin:0 2px 12px">Products are your saved
       presets — name, category, unit and usual price. In the Add tab you
       tap a product and it goes on the list with these details, so you
       never type the same item twice. Tap a name or price to edit it
       right there. Prices are always optional.</p>
     <form id="product-form" class="card form-grid">
-      <div class="section-label" style="margin:0">New product</div>
+      <div class="section-label" style="margin:0">🥦 New Product</div>
       <div class="form-row-3">
         <label class="field">Name
           <input id="prod-name" required placeholder="e.g. Milk"></label>
@@ -5185,7 +5342,7 @@ function historyView() {
   const trips = state.history.filter((t) => inMonth(t.date, ym));
   const monthTotal = trips.reduce((sum, t) =>
     sum + (Number(t.total) || 0), 0);
-  const head = `<h2>History — ${esc(monthLabel(ym))}</h2>` +
+  const head = `<h2>🧾 Grocery History — ${esc(monthLabel(ym))}</h2>` +
     monthlyFoodStripHtml() +
     `<div class="total-bar"><span>🛒 Groceries ${esc(monthLabel(ym))} ` +
     `(${trips.length} trip${trips.length === 1 ? "" : "s"})</span>` +
@@ -5266,6 +5423,9 @@ function bindHistory() {
           total: Number.isFinite(total) && total >= 0
             ? Math.round(total * 100) / 100 : trip.total };
       }, async (patch) => {
+        if (!guardFoodMonthOpen(monthKeyOf(trip.date)) ||
+            !guardFoodMonthOpen(monthKeyOf(patch.date)))
+          throw new Error("Food month frozen");
         const before = captureUndoPatch(
           { docs: { history: [trip.id] } });
         await updateDocById("history", trip.id, patch);
@@ -5283,6 +5443,7 @@ function bindHistory() {
   });
   $$("[data-del-trip]").forEach((b) => b.onclick = async () => {
     const trip = state.history.find((t) => t.id === b.dataset.delTrip);
+    if (trip && !guardFoodMonthOpen(monthKeyOf(trip.date))) return;
     if (await confirmDialog(
       `Delete this trip (${money(trip?.total || 0)}) from ` +
       `${monthLabel(monthKeyOf(trip?.date || Date.now()))} History? ` +
@@ -5349,7 +5510,7 @@ function dineoutView() {
 
   return sectionHeroHtml("dineout") + `
     <form id="dineout-form" class="card form-grid">
-      <div class="section-label" style="margin:0">Record eating out</div>
+      <div class="section-label" style="margin:0">🍽️ Record Dine Out</div>
       <label class="field">What / where
         <input id="dineout-name" required autocomplete="off"
                placeholder="Type place — suggestions appear"></label>
@@ -5403,6 +5564,7 @@ async function addDineout({ name, amount, date, note }) {
     createdAt: Date.now()
   };
   if (!entry.name || !(entry.amount > 0)) return null;
+  if (!guardFoodMonthOpen(monthKeyOf(entry.date))) return null;
   return createDoc("dineout", entry);
 }
 
@@ -5496,6 +5658,11 @@ function bindDineout() {
           date: dateVal ? new Date(dateVal + "T12:00:00").getTime()
                         : (cur?.date || Date.now()) };
       }, async (patch) => {
+        const curE = state.dineout.find(
+          (x) => x.id === form.dataset.dineoutDetails);
+        if ((curE && !guardFoodMonthOpen(monthKeyOf(curE.date))) ||
+            !guardFoodMonthOpen(monthKeyOf(patch.date)))
+          throw new Error("Food month frozen");
         const before = captureUndoPatch(
           { docs: { dineout: [form.dataset.dineoutDetails] } });
         await updateDocById("dineout", form.dataset.dineoutDetails, patch);
@@ -5514,6 +5681,7 @@ function bindDineout() {
   });
   $$("[data-del-dineout]").forEach((b) => b.onclick = async () => {
     const e = state.dineout.find((x) => x.id === b.dataset.delDineout);
+    if (e && !guardFoodMonthOpen(monthKeyOf(e.date))) return;
     if (e && await confirmDialog(
       `Delete dine-out entry “${e.name}” (${money(e.amount)})?`, "Delete")) {
       await deleteDocById("dineout", e.id);
@@ -5522,6 +5690,339 @@ function bindDineout() {
   });
 }
 
+
+// ---------- Petrol (top-level section, owner only) ----------
+// Linked to Money Transportation -> Petrol (sheet row 69):
+// budget/actual/balance come from the Money plan row, and each
+// petrol record is a dated Money entry on row 69, so Money
+// Petrol actual + Transportation subtotal + End Balance move
+// live. Owner-only like Money (entries live in the owner-only
+// money collection; editors see Food only). Same month
+// freeze/confirm procedure as Money.
+const PETROL_ROW = 69;
+const selectedPetrolMonth = () => state.petrolMonth || currentMonthKey();
+function petrolEntries(ym) {
+  return state.money
+    .filter((e) => inMonth(e.date, ym) && e.type === "expense" &&
+      !e.customKey && (e.row === PETROL_ROW ||
+        (e.group === "transportation" && e.sub === "Petrol")))
+    .sort((a, b) => (b.date || 0) - (a.date || 0));
+}
+function petrolStatus(ym) {
+  const comp = computePlanRows(ym, null).comp[PETROL_ROW] ||
+    { budget: 0, actual: 0 };
+  const entries = petrolEntries(ym);
+  const litres = entries.reduce((t, e) =>
+    t + (Number(e.litres) || 0), 0);
+  const recorded = entries.reduce((t, e) =>
+    t + (Number(e.amountSar ?? e.amount) || 0), 0);
+  return { budget: comp.budget || 0, actual: comp.actual || 0,
+    balance: round2((comp.budget || 0) - (comp.actual || 0)),
+    entries, litres: Math.round(litres * 100) / 100,
+    fills: entries.length, recorded: round2(recorded),
+    avgPrice: litres > 0 ? round2(recorded / litres) : null };
+}
+async function addPetrolEntry({ amount, date, litres, station, note }) {
+  const ym = monthKeyOf(Number(date) || Date.now());
+  if (!guardMonthOpen(ym)) return null;
+  const amt = round2(amount);
+  if (!(amt > 0)) { toast("Please enter the petrol amount"); return null; }
+  const entry = {
+    type: "expense", group: "transportation", sub: "Petrol",
+    row: PETROL_ROW, direction: "",
+    amount: amt, amountSar: amt, currency: "SAR",
+    amountOriginal: amt, rateUsed: null,
+    date: Number(date) || Date.now(),
+    litres: Number(litres) > 0 ? Math.round(Number(litres) * 100) / 100 : null,
+    station: String(station || "").trim(),
+    note: String(note || "").trim(),
+    petrol: true,
+    addedBy: state.user ? state.user.username : "",
+    createdAt: Date.now()
+  };
+  const { doc: saved } = createDocOptimistic("money", entry);
+  pushUndoEntry(`Petrol record — ${money(amt)} (${planLabel(ym)})`,
+    { docs: { money: { [saved.id]: null } } });
+  toast(`⛽ Petrol ${money(amt)} recorded — Money Petrol updated ✓`);
+  render();
+  return saved;
+}
+function petrolMonthSelectorHtml() {
+  const ym = selectedPetrolMonth(), cur = currentMonthKey();
+  const months = availableMoneyMonths()
+    .filter((k) => /^\d{4}-\d{2}$/.test(k));
+  return `<div class="food-month-bar">
+    <button type="button" class="month-arrow"
+      data-petrol-month="-1" aria-label="Previous month">‹</button>
+    ${monthPickerHtml("petrol", months, ym, monthLabel)}
+    <button type="button" class="month-arrow"
+      data-petrol-month="1" aria-label="Next month">›</button>
+    ${ym !== cur ? `<button type="button" class="month-today"
+      data-petrol-month="0">📍 This month</button>` : ""}
+  </div>`;
+}
+function petrolFreezeBarHtml(ym) {
+  const fi = monthFreezeInfo(ym);
+  if (fi.frozen)
+    return `<div class="card freeze-bar">🔒 <strong>Petrol — ${
+      esc(monthLabel(ym))} frozen</strong> ${
+      fi.confirmed ? "(confirmed)" : "(auto after 7 days)"}
+      <button type="button" class="btn btn-small"
+        data-petrol-freeze="unfreeze">🔓 Unfreeze</button></div>`;
+  if (ym > currentMonthKey()) return "";
+  return `<div class="card freeze-bar">🟢 <strong>Petrol — ${
+    esc(monthLabel(ym))} open</strong>
+    <button type="button" class="btn btn-small btn-primary"
+      data-petrol-freeze="confirm">✓ Confirm &amp; Freeze month</button></div>`;
+}
+function petrolHistoryChartHtml() {
+  const cur = currentMonthKey(), sel = selectedPetrolMonth();
+  const rows = [];
+  for (let i = 5; i >= 0; i--) {
+    const ym = shiftMonth(cur, -i);
+    const st = petrolStatus(ym);
+    rows.push({ ym, ...st });
+  }
+  const max = Math.max(1, ...rows.map((r) =>
+    Math.max(r.budget, r.actual)));
+  return `<div class="card">
+    <div class="section-label" style="margin:0">⛽ Petrol History — Last 6 Months</div>
+    ${rows.map((r) => `<button type="button"
+      class="petrol-chart-row ${r.ym === sel ? "selected" : ""}"
+      data-petrol-month-set="${r.ym}">
+      <span class="petrol-chart-name">${esc(monthLabel(r.ym).replace(/ (\d{4})$/, " ’$1").replace(/(\w{3})\w*/, "$1"))}</span>
+      <span class="petrol-chart-bars">
+        <span class="petrol-bar budget" style="width:${Math.round(r.budget / max * 100)}%"></span>
+        <span class="petrol-bar actual ${r.actual > r.budget && r.budget ? "over" : ""}" style="width:${Math.round(r.actual / max * 100)}%"></span>
+      </span>
+      <span class="petrol-chart-val">${money(r.actual)}${r.budget ? " / " + money(r.budget) : ""}</span>
+    </button>`).join("")}
+    <p class="hint" style="margin:6px 0 0">Light bar = budget · dark bar = actual. Tap a month to view it.</p>
+  </div>`;
+}
+function petrolView() {
+  const ym = selectedPetrolMonth();
+  const st = petrolStatus(ym);
+  const frozen = isMonthFrozen(ym);
+  const pct = st.budget > 0
+    ? Math.min(100, Math.round(st.actual / st.budget * 100)) : 0;
+  const defaultDate = ym === currentMonthKey()
+    ? dateInputValue(Date.now()) : ym + "-15";
+  const stations = [...new Set(state.money
+    .filter((e) => e.petrol && e.station)
+    .map((e) => e.station))].slice(0, 8);
+  const entryHtml = (e) => {
+    const d = new Date(e.date);
+    const label = d.toLocaleDateString(undefined,
+      { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+    const expanded = state.expandedPetrolId === e.id;
+    const meta = [label,
+      e.litres ? e.litres + " L" : "",
+      e.litres && e.amount ? money(e.amount / e.litres) + "/L" : "",
+      e.station || "", e.note || ""].filter(Boolean).join(" · ");
+    return `<div class="row">
+      <div class="emoji">⛽</div>
+      <div class="main"><div class="name">Petrol</div>
+        <div class="meta">${esc(meta)}</div></div>
+      <div class="dineout-amount">${money(e.amountSar ?? e.amount)}</div>
+      <div class="row-actions">
+        <button type="button" class="icon-btn" data-edit-petrol="${esc(e.id)}"
+          aria-label="Edit petrol record" aria-expanded="${expanded}">✏️</button>
+        <button type="button" class="icon-btn" data-del-petrol="${esc(e.id)}"
+          aria-label="Delete petrol record">🗑️</button>
+      </div>
+    </div>
+    ${expanded ? `<form class="card details-form" data-petrol-details="${esc(e.id)}">
+      <div class="form-row">
+        <label class="field">Date
+          <input name="date" type="date" value="${esc(dateInputValue(e.date))}"></label>
+        <label class="field">Amount (SAR)
+          <input name="amount" type="text" data-amount-input
+            inputmode="decimal" value="${esc(e.amountSar ?? e.amount ?? "")}"></label>
+      </div>
+      <div class="form-row">
+        <label class="field">Litres
+          <input name="litres" type="text" inputmode="decimal"
+            value="${esc(e.litres ?? "")}" placeholder="e.g. 40"></label>
+        <label class="field">Station
+          <input name="station" value="${esc(e.station || "")}"
+            placeholder="e.g. Aldrees"></label>
+      </div>
+      <label class="field">Note (optional)
+        <input name="note" value="${esc(e.note || "")}"></label>
+      ${autoSaveHintHtml}
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-primary" data-petrol-cancel>Done</button>
+      </div>
+    </form>` : ""}`;
+  };
+  return `<h2>⛽ Petrol — ${esc(monthLabel(ym))}</h2>
+    ${petrolMonthSelectorHtml()}
+    ${petrolFreezeBarHtml(ym)}
+    <div class="card budget-card">
+      <div class="budget-head"><span>⛽ Petrol Budget — ${esc(monthLabel(ym))}</span>
+        <button type="button" class="btn btn-small btn-ghost"
+          data-petrol-money>💰 Money</button></div>
+      <div class="budget-remaining ${st.balance < 0 ? "over" : ""}">${
+        st.balance < 0 ? mnySigned(st.balance) + " remaining"
+                       : money(st.balance) + " remaining"}</div>
+      ${st.budget ? `<div class="progress-wrap"><div class="progress-bar ${
+        st.actual > st.budget ? "over" : ""}" style="width:${pct}%"></div></div>` : ""}
+      <div class="pool-numbers">
+        <span>Budget <strong>${money(st.budget)}</strong></span>
+        <span>Actual <strong>${money(st.actual)}</strong></span>
+        <span>Balance <strong>${mny(st.balance)}</strong></span>
+      </div>
+      <div class="pool-numbers">
+        <span>⛽ ${st.fills} fill${st.fills === 1 ? "" : "s"}</span>
+        <span>${st.litres ? st.litres + " L" : "— L"}</span>
+        <span>${st.avgPrice ? money(st.avgPrice) + " /L avg" : "— /L"}</span>
+      </div>
+      <p class="hint" style="margin:6px 0 0">Linked to Money →
+        Transportation → Petrol. Every record below adds to that
+        month's Petrol actual automatically.</p>
+    </div>
+    <form id="petrol-form" class="card form-grid">
+      <div class="section-label" style="margin:0">Record Petrol Fill</div>
+      <div class="form-row">
+        <label class="field">Amount paid (SAR)
+          <input id="petrol-amount" type="text" data-amount-input
+            inputmode="decimal" required placeholder="0.00"
+            ${frozen ? "disabled" : ""}></label>
+        <label class="field">Date
+          <input id="petrol-date" type="date" value="${defaultDate}"
+            ${frozen ? "disabled" : ""}></label>
+      </div>
+      <div class="form-row">
+        <label class="field">Litres (optional)
+          <input id="petrol-litres" type="text" inputmode="decimal"
+            placeholder="e.g. 40" ${frozen ? "disabled" : ""}></label>
+        <label class="field">Station (optional)
+          <input id="petrol-station" list="petrol-stations"
+            placeholder="e.g. Aldrees" ${frozen ? "disabled" : ""}>
+          <datalist id="petrol-stations">${stations.map((s) =>
+            `<option value="${esc(s)}"></option>`).join("")}</datalist></label>
+      </div>
+      <label class="field">Note (optional)
+        <input id="petrol-note" placeholder="e.g. full tank"
+          ${frozen ? "disabled" : ""}></label>
+      <button class="btn btn-primary btn-block" type="submit"
+        ${frozen ? "disabled" : ""}>⛽ Add Petrol Record</button>
+      ${frozen ? `<p class="hint" style="margin:0">🔒 This month is
+        frozen — unfreeze above to add or edit records.</p>` : ""}
+    </form>
+    ${petrolHistoryChartHtml()}
+    <div class="section-label">Petrol Records — ${esc(monthLabel(ym))}</div>
+    ${!st.entries.length ? `<div class="card empty">
+      <span class="big">⛽</span>No petrol records in ${esc(monthLabel(ym))}.<br>
+      Record a fill above — it will appear in Money Petrol actual.</div>`
+      : st.entries.map(entryHtml).join("")}`;
+}
+function bindPetrol() {
+  $$("[data-petrol-month]").forEach((b) => b.onclick = () => {
+    const delta = Number(b.dataset.petrolMonth);
+    const target = delta === 0 ? currentMonthKey()
+      : shiftMonth(selectedPetrolMonth(), delta);
+    state.petrolMonth = target === currentMonthKey() ? null : target;
+    render();
+  });
+  $$("[data-petrol-month-set]").forEach((b) => b.onclick = () => {
+    const target = b.dataset.petrolMonthSet;
+    state.petrolMonth = target === currentMonthKey() ? null : target;
+    render();
+  });
+  $$("[data-petrol-money]").forEach((b) => b.onclick = () => {
+    const ym = selectedPetrolMonth();
+    state.moneyMonth = ym === currentMonthKey() ? null : ym;
+    state.section = "money";
+    render();
+  });
+  $$("[data-petrol-freeze]").forEach((b) => b.onclick = async () => {
+    const ym = selectedPetrolMonth();
+    const action = b.dataset.petrolFreeze;
+    const msg = action === "unfreeze"
+      ? `Unfreeze Petrol — ${monthLabel(ym)} for 7 days?`
+      : `Confirm Petrol — ${monthLabel(ym)}? The month will freeze.`;
+    if (await confirmDialog(msg,
+        action === "unfreeze" ? "Unfreeze" : "Confirm & Freeze"))
+      await setMonthFreeze(ym, action);
+  });
+  const form = $("#petrol-form");
+  if (form) form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const amount = parseAmountInput($("#petrol-amount").value);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast("Please enter the petrol amount"); return;
+    }
+    const dateVal = $("#petrol-date").value;
+    const date = dateVal
+      ? new Date(dateVal + "T12:00:00").getTime() : Date.now();
+    const saved = await addPetrolEntry({ amount, date,
+      litres: parseAmountInput($("#petrol-litres").value),
+      station: $("#petrol-station").value,
+      note: $("#petrol-note").value });
+    if (saved) {
+      state.petrolMonth = monthKeyOf(date) === currentMonthKey()
+        ? null : monthKeyOf(date);
+      render();
+    }
+  });
+  $$("[data-edit-petrol]").forEach((b) => b.onclick = () => {
+    state.expandedPetrolId =
+      state.expandedPetrolId === b.dataset.editPetrol
+        ? null : b.dataset.editPetrol;
+    render();
+  });
+  $$("[data-petrol-details]").forEach((form) => {
+    const get = (n) => form.querySelector(`[name="${n}"]`).value;
+    const flush = bindAutoSaveForm(form, () => {
+        const cur = state.money.find(
+          (x) => x.id === form.dataset.petrolDetails);
+        const dateVal = get("date");
+        const amount = parseAmountInput(get("amount"));
+        const litres = parseAmountInput(get("litres"));
+        const amt = Number.isFinite(amount) && amount > 0
+          ? round2(amount) : (cur?.amount ?? 0);
+        return { date: dateVal
+            ? new Date(dateVal + "T12:00:00").getTime()
+            : (cur?.date || Date.now()),
+          amount: amt, amountSar: amt, amountOriginal: amt,
+          litres: Number.isFinite(litres) && litres > 0
+            ? Math.round(litres * 100) / 100 : null,
+          station: get("station").trim(), note: get("note").trim() };
+      }, async (patch) => {
+        const cur = state.money.find(
+          (x) => x.id === form.dataset.petrolDetails);
+        if ((cur && !guardMonthOpen(monthKeyOf(cur.date))) ||
+            !guardMonthOpen(monthKeyOf(patch.date)))
+          throw new Error("Month frozen");
+        const before = captureUndoPatch(
+          { docs: { money: [form.dataset.petrolDetails] } });
+        await updateDocById("money", form.dataset.petrolDetails, patch);
+        pushUndoEntry("Petrol record edit — Money updated", before);
+      });
+    form.querySelector("[data-petrol-cancel]").onclick = async () => {
+      await flush();
+      state.expandedPetrolId = null;
+      render();
+    };
+  });
+  $$("[data-del-petrol]").forEach((b) => b.onclick = async () => {
+    const e = state.money.find((x) => x.id === b.dataset.delPetrol);
+    if (!e || !guardMonthOpen(monthKeyOf(e.date))) return;
+    if (await confirmDialog(
+        `Delete petrol record ${money(e.amountSar ?? e.amount)} ` +
+        `(${monthLabel(monthKeyOf(e.date))})? Money Petrol actual ` +
+        "will reduce.", "Delete")) {
+      const before = captureUndoPatch({ docs: { money: [e.id] } });
+      await deleteDocById("money", e.id);
+      state.money = state.money.filter((x) => x.id !== e.id);
+      pushUndoEntry("Petrol record delete — Money updated", before);
+      toast("Petrol record deleted — ↩ Undo brings it back");
+      render();
+    }
+  });
+}
 
 // ---------- Money (top-level section) ----------
 // Income / Expense / Loan / Investment with Aafir's full structure.
@@ -7107,7 +7608,7 @@ function slTransferLedgerHtml(ym) {
   const row = (r) => `<div class="account-row"><span class="account-name">${esc(new Date(r.e.date).toLocaleDateString(undefined,{day:"numeric",month:"short",year:"numeric"}))} ${r.out?"🇱🇰→ SAR":"SAR → 🇱🇰"}${r.e.note?" · "+esc(r.e.note):""}</span>
     <span class="account-bal">${mny(r.sar," SAR")} × ${r.rate?r.rate.toFixed(2):"—"} = ${mny(r.lkr," LKR")}${r.charges?` · charges ${mny(r.charges)}`:""}</span></div>`;
   return `<div class="card accounts-card sl-ledger">
-    <div class="budget-head"><span>🇱🇰 SL Transfer — ${esc(planLabel(ym))}</span>
+    <div class="budget-head"><span>🇱🇰 Sri Lanka Transfer Ledger — ${esc(planLabel(ym))}</span>
     <span class="meta">average transfer rate ${L.avgRate?L.avgRate.toFixed(2):"—"} (info only) · SAR at manual rate ${slRate()}</span></div>
     ${L.rows.length ? L.rows.map(row).join("") : `<p class="hint">No SL transfer this month.</p>`}
     <div class="account-row account-total"><span class="account-name">Month: SAR sent / LKR received / average rate</span>
@@ -7121,7 +7622,7 @@ function slTransferLedgerHtml(ym) {
 function accountsHtml() {
   if (!state.accountsLoaded) {
     return `<div class="card accounts-card">
-    <div class="budget-head"><span>🏦 Bank accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
+    <div class="budget-head"><span>🏦 Bank Accounts &amp; Balances</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
     <div class="account-row"><span class="account-name">Loading balances…</span>
       <span class="account-bal">—</span></div>
     <div class="account-row account-total inhand-total">
@@ -7143,7 +7644,7 @@ function accountsHtml() {
       <span class="account-bal" data-account-bal="${esc(a.id)}"
         title="Tap to set balance">Set balance</span></div>`;
     return `<div class="card accounts-card">
-    <div class="budget-head"><span>🏦 Bank accounts</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
+    <div class="budget-head"><span>🏦 Bank Accounts &amp; Balances</span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label></div>
     <p class="hint" style="margin:4px 0 8px">⚠️ Balances are
       missing — re-import your budget file (Money → ⚙️ More →
       Import) or tap an account to set its balance. Variance
@@ -7178,7 +7679,7 @@ function accountsHtml() {
     </div>`;
   };
   return `<div class="card accounts-card">
-    <div class="budget-head"><span>🏦 Bank accounts</span>
+    <div class="budget-head"><span>🏦 Bank Accounts &amp; Balances</span>
       <span><label class="btn btn-small btn-ghost" style="text-align:center">↺ Excel<input type="file" accept=".json,application/json" hidden data-accounts-reset-file></label>
       <button type="button" class="btn btn-small" data-new-transfer>
         🔁 Transfer</button></span></div>
@@ -7874,7 +8375,7 @@ function moneySummaryCardHtml(ym, s) {
     return `<div class="summary-stat"><span>${label}</span><strong class="${mainV<0?"neg":""}">${mny(mainV)}</strong><small>${small}</small></div>`;
   };
   return `<div class="card summary-prev">
-    <div class="summary-prev-head"><span>📊 Summary — ${esc(planLabel(ym))}</span><span class="meta">${s.plan?.livingWith?"Living: "+esc(s.plan.livingWith):""}</span></div>
+    <div class="summary-prev-head"><span>📊 Money Summary — ${esc(planLabel(ym))}</span><span class="meta">${s.plan?.livingWith?"Living: "+esc(s.plan.livingWith):""}</span></div>
     <div class="summary-hero"><span>${future?"🔮 Projected End Balance":"⚖️ End Balance"}</span>
       <strong class="${main<0?"neg":""}">${mny(main)}</strong>
       <small>Budget end ${mny(s.endBalance.budget)} · Actual end ${mny(s.endBalance.actual)} · Variance ${mnySigned(s.variance)}</small></div>
@@ -8120,7 +8621,7 @@ function moneyView() {
     ${accountsHtml()}
     ${slTransferLedgerHtml(ym)}
     ${state.showMoneyMore ? `<div class="card form-grid money-more">
-      <div class="section-label" style="margin:0">⚙️ Tools</div>
+      <div class="section-label" style="margin:0">⚙️ Money Tools</div>
       <div class="form-row">
         <label class="btn btn-small" style="text-align:center">📥 Import budget file
           <input id="budget-import-file" type="file" accept=".json,application/json" hidden></label>
@@ -8207,9 +8708,9 @@ function moneyView() {
       <button class="btn btn-primary btn-block" type="submit">${
         f.type === "transfer" ? "🔁 Record transfer" : "Add entry"}</button>
     </form>` : ""}
-    ${typeSections ? `<div class="section-label">Entries — ${esc(planLabel(ym))}</div>
+    ${typeSections ? `<div class="section-label">🧾 Money Entries — ${esc(planLabel(ym))}</div>
       ${typeSections}` : ""}
-    <div class="section-label">Budget vs Actual — ${esc(planLabel(ym))}</div>
+    <div class="section-label">📊 Budget vs Actual — ${esc(planLabel(ym))}</div>
     ${moneyCatTabsHtml(ym, s, "summary")}
     ${budgetVsActualHtml(ym, s)}`;
 }
@@ -9012,6 +9513,8 @@ function bindGlobalTaps() {
       state.monthPickerYear = null;
       if (kind === "money")
         state.moneyMonth = target === currentMonthKey() ? null : target;
+      else if (kind === "petrol")
+        state.petrolMonth = target === currentMonthKey() ? null : target;
       else
         state.foodMonth = target === currentMonthKey() ? null : target;
       render();
@@ -9027,6 +9530,7 @@ function bindGlobalTaps() {
         state.monthPicker = kind;
         const sel = kind === "money"
           ? (state.moneyMonth || currentMonthKey())
+          : kind === "petrol" ? selectedPetrolMonth()
           : selectedFoodMonth();
         state.monthPickerYear = /^\d{4}-\d{2}$/.test(sel)
           ? Number(sel.slice(0, 4)) : new Date().getFullYear();
@@ -9178,7 +9682,7 @@ function bindGlobalTaps() {
         (t.tagName === "INPUT" && String(t.value || "").trim() &&
          !t.classList?.contains("quick-amount")));
       if (!typing && state.user &&
-          (state.section === "money" || state.showTemplatePopup ||
+          (state.section === "money" || state.section === "petrol" || state.showTemplatePopup ||
            undoStack.length || redoStack.length)) {
         e.preventDefault();
         if (String(e.key).toLowerCase() === "y" || e.shiftKey)
@@ -9250,12 +9754,14 @@ async function boot() {
       signup ? "new-password" : "current-password";
   });
   $$("[data-section]").forEach((b) => b.addEventListener("click", () => {
-    state.section = b.dataset.section;
+    state.section = b.dataset.section === "food"
+      ? (state.foodInner || "groceries") : b.dataset.section;
     render();
     window.scrollTo({ top: 0 });
   }));
   $$(".tab-bar button").forEach((b) => b.addEventListener("click", () => {
     state.section = "groceries";
+    state.foodInner = "groceries";
     state.tab = b.dataset.tab;
     render();
     window.scrollTo({ top: 0 });

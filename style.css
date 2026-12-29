@@ -1361,3 +1361,17 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 @media(prefers-color-scheme:dark){input,select,textarea{background:#3a2f14!important;color:#fff;border-color:#f0b429!important}input:focus{background:#123b3a!important}.bva-amt,.inline-editable{background:#3a2f14}}
 .tpl-sl{display:inline-flex;flex-direction:column;align-items:flex-end;line-height:1.15}
 .tpl-sar{font-size:.72rem;color:var(--muted);font-weight:700}
+
+/* v40: Food inner switch + Petrol chart */
+.food-inner-switch{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px 14px 2px}
+.food-inner-switch button{padding:10px 4px;border-radius:999px;border:1px solid var(--border,#d8e2da);background:var(--surface,#fff);font-weight:800;font-size:.95rem;cursor:pointer;color:inherit}
+.food-inner-switch button.active{background:var(--green-700,#177245);color:#fff;border-color:transparent}
+.petrol-chart-row{display:grid;grid-template-columns:64px 1fr auto;gap:10px;align-items:center;width:100%;padding:7px 4px;background:none;border:none;border-radius:10px;cursor:pointer;color:inherit;text-align:left}
+.petrol-chart-row.selected{background:rgba(23,114,69,.10)}
+.petrol-chart-name{font-weight:800;font-size:.85rem}
+.petrol-chart-bars{display:flex;flex-direction:column;gap:3px}
+.petrol-bar{display:block;height:7px;border-radius:99px;min-width:2px}
+.petrol-bar.budget{background:rgba(23,114,69,.28)}
+.petrol-bar.actual{background:var(--green-700,#177245)}
+.petrol-bar.actual.over{background:#c0392b}
+.petrol-chart-val{font-size:.82rem;font-weight:700;white-space:nowrap}
