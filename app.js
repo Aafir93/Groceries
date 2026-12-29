@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v47";
+const APP_VERSION = "v48";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -2850,8 +2850,10 @@ function availableMoneyMonths() {
 }
 
 // ---------- Month freeze / confirm close (v34, unified v43) ----------
-// ONE freeze for the whole month: Confirm & Freeze (in Money,
-// Groceries & Dine Out, or Petrol) freezes EVERYTHING for that
+// ONE freeze for the whole month: Confirm & Freeze / Unfreeze
+// buttons live ONLY in the Money tab (v48); other tabs show a
+// small frozen/open status with no button. Money freeze freezes
+// EVERYTHING for that
 // month — Money budget + actual + entries + Budget Adjustment,
 // template apply / forecast budget edits, Petrol records, and
 // Groceries & Dine Out (incl. their shared budget pool). Past
@@ -2902,14 +2904,14 @@ function monthSlRate(ym) {
 function guardMonthOpen(ym){
   if(!isMonthFrozen(ym)) return true;
   toast(`🔒 ${planLabel(ym)} is frozen (budget + actual + ` +
-    `Groceries/Dine Out + Petrol) — tap 🔓 Unfreeze to edit`);
+    `Groceries/Dine Out + Petrol) — 🔓 Unfreeze in Money tab to edit`);
   return false;
 }
 function guardFoodMonthOpen(ym) {
   if (!isFoodMonthFrozen(ym)) return true;
   toast(`🔒 ${monthLabel(ym)} is frozen (budget + actual + ` +
     `Groceries/Dine Out + Petrol)` +
-    (isOwner() ? " — tap 🔓 Unfreeze to edit"
+    (isOwner() ? " — 🔓 Unfreeze in Money tab to edit"
                : " — ask the owner to unfreeze"));
   return false;
 }
@@ -2961,24 +2963,16 @@ async function setMonthFreeze(ym, action){
       `Groceries/Dine Out & Petrol all frozen`);
   render();
 }
-// Groceries & Dine Out confirm/unfreeze is the same all-month
-// freeze (owner only; editors ask the owner).
-async function setFoodFreeze(ym, action) {
-  if (!isOwner() && !DEMO_MODE) {
-    toast("Only the owner can confirm / unfreeze a month");
-    return;
-  }
-  await setMonthFreeze(ym, action);
-}
+// Groceries & Dine Out: small frozen/open status only (v48) —
+// Confirm & Freeze / Unfreeze buttons are ONLY in Money tab.
+// The Money freeze still freezes this tab for that month.
 function foodFreezeBarHtml(ym) {
   const fi = foodFreezeInfo(ym);
-  const ownerBtn = (action, label, cls = "") => isOwner()
-    ? ` <button type="button" class="btn btn-small ${cls}"
-        data-food-freeze="${action}">${label}</button>` : "";
   if (fi.frozen)
-    return `<div class="card freeze-bar">🔒 <strong>${esc(monthLabel(ym))} frozen</strong> budget + actual + Groceries/Dine Out + Petrol ${fi.confirmed ? "(confirmed)" : "(auto after 7 days)"}${ownerBtn("unfreeze", "🔓 Unfreeze")}${isOwner() ? "" : " · ask the owner to unfreeze"}</div>`;
-  if (ym > currentMonthKey()) return "";
-  return `<div class="card freeze-bar">🟢 <strong>${esc(monthLabel(ym))} open</strong>${fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}${ownerBtn("confirm", "✓ Confirm &amp; Freeze month", "btn-primary")}</div>`;
+    return `<div class="card freeze-bar freeze-status">🔒 <strong>${esc(monthLabel(ym))} frozen</strong> ${fi.confirmed ? "(confirmed)" : "(auto after 7 days)"} · ${isOwner() ? "🔓 Unfreeze in Money tab" : "ask the owner to unfreeze in Money"}</div>`;
+  if (ym > currentMonthKey())
+    return `<div class="card freeze-bar freeze-status">🔮 <strong>${esc(monthLabel(ym))}</strong> forecast · open</div>`;
+  return `<div class="card freeze-bar freeze-status">🟢 <strong>${esc(monthLabel(ym))} open</strong>${fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}</div>`;
 }
 // ---------- Short month picker (v25) ----------
 // Separate Year pills + Jan–Dec grid (no long dropdown list).
@@ -4133,17 +4127,6 @@ function bindBudget() {
     state.section = b.dataset.foodInner;
     state.foodInner = state.section;
     render();
-  });
-  $$("[data-food-freeze]").forEach((b) => b.onclick = async () => {
-    const ym = selectedFoodMonth();
-    const action = b.dataset.foodFreeze;
-    const msg = action === "unfreeze"
-      ? `Unfreeze ${monthLabel(ym)} for 7 days? Budget, actual, Groceries/Dine Out & Petrol will open.`
-      : `Confirm ${monthLabel(ym)}? EVERYTHING ` +
-        "will freeze: budget + actual + Groceries/Dine Out + Petrol.";
-    if (await confirmDialog(msg,
-        action === "unfreeze" ? "Unfreeze" : "Confirm & Freeze"))
-      await setFoodFreeze(ym, action);
   });
   $$("[data-edit-budget]").forEach((b) => b.onclick = editBudget);
   $$("[data-edit-food-pool]").forEach((b) => b.onclick =
@@ -5908,18 +5891,21 @@ function petrolMonthSelectorHtml() {
   </div>`;
 }
 function petrolFreezeBarHtml(ym) {
+  // Small frozen/open status only (v48) — Confirm & Freeze /
+  // Unfreeze buttons are ONLY in Money tab; Money freeze still
+  // freezes Petrol for that month.
   const fi = monthFreezeInfo(ym);
   if (fi.frozen)
-    return `<div class="card freeze-bar">🔒 <strong>${
+    return `<div class="card freeze-bar freeze-status">🔒 <strong>${
       esc(monthLabel(ym))} frozen</strong> ${
       fi.confirmed ? "(confirmed)" : "(auto after 7 days)"}
-      <button type="button" class="btn btn-small"
-        data-petrol-freeze="unfreeze">🔓 Unfreeze</button></div>`;
-  if (ym > currentMonthKey()) return "";
-  return `<div class="card freeze-bar">🟢 <strong>Petrol — ${
-    esc(monthLabel(ym))} open</strong>
-    <button type="button" class="btn btn-small btn-primary"
-      data-petrol-freeze="confirm">✓ Confirm &amp; Freeze month</button></div>`;
+      · 🔓 Unfreeze in Money tab</div>`;
+  if (ym > currentMonthKey())
+    return `<div class="card freeze-bar freeze-status">🔮 <strong>Petrol — ${
+      esc(monthLabel(ym))}</strong> forecast · open</div>`;
+  return `<div class="card freeze-bar freeze-status">🟢 <strong>Petrol — ${
+    esc(monthLabel(ym))} open</strong>${
+    fi.reason === "unfrozen" ? " · unfrozen for 7 days" : ""}</div>`;
 }
 function petrolHistoryChartHtml() {
   const cur = currentMonthKey(), sel = selectedPetrolMonth();
@@ -6055,7 +6041,7 @@ function petrolView() {
       <button class="btn btn-primary btn-block" type="submit"
         ${frozen ? "disabled" : ""}>⛽ Add Petrol Record</button>
       ${frozen ? `<p class="hint" style="margin:0">🔒 This month is
-        frozen — unfreeze above to add or edit records.</p>` : ""}
+        frozen — 🔓 Unfreeze in Money tab to add or edit records.</p>` : ""}
     </form>
     ${petrolHistoryChartHtml()}
     <div class="section-label">Petrol Records — ${esc(monthLabel(ym))}</div>
@@ -6082,16 +6068,6 @@ function bindPetrol() {
     state.moneyMonth = ym === currentMonthKey() ? null : ym;
     state.section = "money";
     render();
-  });
-  $$("[data-petrol-freeze]").forEach((b) => b.onclick = async () => {
-    const ym = selectedPetrolMonth();
-    const action = b.dataset.petrolFreeze;
-    const msg = action === "unfreeze"
-      ? `Unfreeze ${monthLabel(ym)} for 7 days? Budget, actual, Groceries/Dine Out & Petrol will open.`
-      : `Confirm ${monthLabel(ym)}? EVERYTHING will freeze: budget + actual + Groceries/Dine Out + Petrol.`;
-    if (await confirmDialog(msg,
-        action === "unfreeze" ? "Unfreeze" : "Confirm & Freeze"))
-      await setMonthFreeze(ym, action);
   });
   const form = $("#petrol-form");
   if (form) form.addEventListener("submit", async (event) => {

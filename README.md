@@ -882,3 +882,6 @@ Money remains owner-only.
 ## v47
 - Bank details have their own owner-only top tab (Groceries & Dine Out | Petrol | Money | Bank): all accounts, Total in hand / Variance, transfer form (From/To, 1 SAR = ? LKR, charges with 0.57/1.15 internal presets), SL transfer ledger and manual exchange rate. Bank card removed from Money main; a compact Bank link with Total/Variance jumps there.
 - Money sheet very compact: tighter rows/cards/spacing and compact summary, still readable; frozen header/search/category tabs preserved.
+
+## v48
+- Confirm & Freeze / Unfreeze buttons are ONLY in the Money tab. Groceries & Dine Out, Petrol (and Bank) show only a small frozen/open status for the month, no button. Freezing a month in Money still freezes everything for that month in all tabs (budget + actual + Groceries/Dine Out + Petrol); unfreezing in Money opens all again for 7 days.

@@ -1358,6 +1358,7 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .bva-amt:hover,.inline-editable:hover{background:#effffc;border-color:#0ea5a4}
 .quick-amount,.quick-rate-input{font-size:1.15rem;font-weight:700;text-align:right}
 .freeze-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 12px;margin:8px 0}
+.freeze-status{padding:6px 10px;font-size:.82rem;color:var(--muted)}
 @media(prefers-color-scheme:dark){input,select,textarea{background:#3a2f14!important;color:#fff;border-color:#f0b429!important}input:focus{background:#123b3a!important}.bva-amt,.inline-editable{background:#3a2f14}}
 .tpl-sl{display:inline-flex;flex-direction:column;align-items:flex-end;line-height:1.15}
 .tpl-sar{font-size:.72rem;color:var(--muted);font-weight:700}
