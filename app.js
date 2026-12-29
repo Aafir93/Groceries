@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v75";
+const APP_VERSION = "v76";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -10574,6 +10574,46 @@ function loanRecordRowHtml(e) {
       title="${frozen ? "🔒 Frozen month — unfreeze in Money to delete" : "🗑️ Delete this loan record (Money posting reversed, ↩ Undo recalls)"}">🗑️</button>
   </div>${open ? loanDetailEditHtml(e) : ""}`;
 }
+
+// v76: every Money "main entry" a loan record posted — linked
+// by id, by loanDetailId, or (legacy records whose link was
+// lost) one unlinked entry matching person/month/signed amount.
+// Deleting/editing a record removes ALL of these, so no main
+// entry is left orphaned in Money.
+function loanDetailMainEntries(detail) {
+  const ym = detail.month || monthKeyOf(detail.date || Date.now());
+  const person = String(detail.person || detail.sub || "").toLowerCase();
+  const signed = round2(Number(detail.amountSar) || 0);
+  const found = state.money.filter((e) => e.id !== detail.id &&
+    (e.id === detail.linkedEntryId || e.loanDetailId === detail.id));
+  if (!found.length && detail.posted && detail.status !== "forecast") {
+    const cands = state.money.filter((e) => {
+      if (e.id === detail.id || e.loanDetailId) return false;
+      if (monthKeyOf(e.date || Date.now()) !== ym) return false;
+      if (detail.kind === "rate-change")
+        return e.type === "income" && e.sub === "Loan-Rate Change" &&
+          Math.abs(round2(Number(e.amountSar ?? e.amount) || 0) - signed) < 0.005;
+      if (e.type !== "loan") return false;
+      if (String(e.sub || e.person || "").toLowerCase() !== person)
+        return false;
+      const v = (e.direction === "borrowed" ? 1 : -1) *
+        Math.abs(Number(e.amountSar ?? e.amount) || 0);
+      return Math.abs(round2(v) - signed) < 0.005;
+    }).sort((a, b) => Math.abs((a.date || 0) - (detail.date || 0)) -
+      Math.abs((b.date || 0) - (detail.date || 0)));
+    if (cands[0]) found.push(cands[0]);
+  }
+  return found;
+}
+function loanForecastPosting(detail) {
+  if (!detail.posted || detail.status !== "forecast") return null;
+  const delta = Number(detail.forecastDelta) ||
+    Number(detail.amountSar) || 0;
+  if (!delta) return null;
+  return { delta, row: detail.forecastRow ??
+    (detail.kind === "rate-change" ? 16
+      : loanPersonRow(detail.person || detail.sub)) };
+}
 async function updateLoanDetail(id, vals) {
   const detail = state.money.find((e) => e.id === id &&
     e.type === "loanDetail");
@@ -10615,18 +10655,19 @@ async function updateLoanDetail(id, vals) {
     beforePlans[m] = state.monthPlans[m]
       ? cloneData(state.monthPlans[m]) : null;
   const undoDocs = { [id]: cloneData(detail) };
-  const oldLinked = detail.linkedEntryId
-    ? state.money.find((e) => e.id === detail.linkedEntryId) : null;
-  if (oldLinked) undoDocs[oldLinked.id] = cloneData(oldLinked);
+  const oldMains = loanDetailMainEntries(detail);
+  for (const m of oldMains) undoDocs[m.id] = cloneData(m);
   try {
-    // Reverse the old Money posting exactly.
-    if (detail.posted && detail.status === "forecast" &&
-        Number(detail.forecastDelta))
-      await adjustPlanBudgetDelta(oldYm, detail.forecastRow ?? null,
-        detail.person || detail.sub, -Number(detail.forecastDelta));
-    if (oldLinked) {
-      state.money = state.money.filter((e) => e.id !== oldLinked.id);
-      await deleteDocById("money", oldLinked.id);
+    // Reverse the old Money posting exactly (plan Budget delta
+    // and/or main entry — v76: no orphan main entry remains).
+    const oldPosting = loanForecastPosting(detail);
+    if (oldPosting)
+      await adjustPlanBudgetDelta(oldYm, oldPosting.row,
+        detail.person || detail.sub, -oldPosting.delta);
+    if (oldMains.length) {
+      const ids = new Set(oldMains.map((e) => e.id));
+      state.money = state.money.filter((e) => !ids.has(e.id));
+      for (const m of oldMains) await deleteDocById("money", m.id);
     }
     Object.assign(detail, {
       person, sub: person, kind, status, date, month: ym,
@@ -11040,6 +11081,60 @@ function loanView() {
   // v65: Loan shows only its own balances —
   // only Balance, Forecast repay/borrow, people, Add, Records.
   // Every card drags by its ⠿ handle (mouse + touch), order saved.
+  // v76: Budget cashflow FIRST — every Budget entry from the
+  // current month on, inline-editable, with that month's End
+  // Balance, so cashflow can be checked before anything else.
+  const cfMonths = availableMoneyMonths().filter((k) =>
+    /^\d{4}-\d{2}$/.test(k) && k >= currentMonthKey());
+  let cfBorrow = 0, cfRepay = 0;
+  const cfRows = [];
+  for (const k of cfMonths) {
+    const rows = [];
+    let mBorrow = 0, mRepay = 0;
+    for (const p of t.people) {
+      const v = loanPersonMonth(p.person, k, all);
+      if (Math.abs(v.budget) < 0.004 && Math.abs(v.actual) < 0.004)
+        continue;
+      if (v.budget > 0) mBorrow += v.budget; else mRepay += -v.budget;
+      const frozen = isMonthFrozen(k) || /splitwise/i.test(p.person);
+      const cell = (field, val) => frozen
+        ? `<span class="${val < 0 ? "neg" : ""}">${mnySigned(val)}</span>`
+        : `<input class="expense-amt loan-sched-amt" type="text"
+            data-amount-input inputmode="decimal"
+            value="${money(val).replace(/,/g, "")}"
+            data-loan-person-amt="${esc(k)}|${esc(p.person)}|${field}"
+            aria-label="${esc(p.person)} ${esc(planLabel(k))} ${field}">`;
+      rows.push(`<div class="loan-cf-row loan-budget-row">
+        <span>${esc(p.person)}</span>
+        <span class="expense-cell">${cell("budget", v.budget)}</span>
+        <span class="expense-cell">${cell("actual", v.actual)}</span>
+        <button type="button" class="loan-delete-btn"
+          data-del-loan-sched="${esc(k)}|${esc(p.person)}"
+          ${frozen ? "disabled" : ""}
+          aria-label="Delete ${esc(p.person)} loan ${esc(planLabel(k))}">🗑️</button></div>`);
+    }
+    cfBorrow += mBorrow; cfRepay += mRepay;
+    const endV = loanMonthEndBalance(all, k);
+    cfRows.push(`<button type="button" class="loan-cf-month ${k === ym ? "selected" : ""}"
+        data-loan-end-month="${esc(k)}">
+        <span>${k === currentMonthKey() ? "📍 " : ""}${esc(planLabel(k))}</span>
+        <span>Budget ${mnySigned(mBorrow - mRepay)}</span>
+        <strong class="${endV < 0 ? "neg" : ""}">End ${mny(endV)}</strong></button>` +
+      rows.join(""));
+  }
+  const budgetCard = `<div class="card loan-budget-card" data-loan-card="budget">
+    <div class="loan-card-head"><span>💸 Budget cashflow</span>
+      <span class="loan-cf-totals">Borrow ${mny(cfBorrow)} · Repay ${mny(cfRepay)} · Net <strong class="${cfBorrow - cfRepay < 0 ? "neg" : ""}">${mnySigned(cfBorrow - cfRepay)}</strong></span></div>
+    <div class="loan-cf-row loan-budget-row loan-cf-head"><span>Person</span><span>Budget</span><span>Actual</span><span></span></div>
+    <div class="loan-budget-scroll">${cfRows.join("")}</div></div>`;
+  // v76: ALL End Balances — draggable strip + full list.
+  const endStrip = `<div class="loan-end-strip" aria-label="All End Balances — drag to rotate">` +
+    availableMoneyMonths().map((k) => {
+      const endV = loanMonthEndBalance(all, k);
+      return `<button type="button" class="loan-end-chip ${k === ym ? "selected" : ""}"
+        data-loan-end-month="${esc(k)}"><span>${esc(planLabel(k))}</span>
+        <strong class="${endV < 0 ? "neg" : ""}">${mny(endV)}</strong></button>`;
+    }).join("") + `</div>`;
   const sections = new Map();
   sections.set("add", `<div class="card loan-top-card" data-loan-card="add">
     ${loanTopAddHtml(ym)}
@@ -11084,10 +11179,13 @@ function loanView() {
     ${details.length ? details.slice().reverse().map(loanRecordRowHtml).join("") : ""}
     </div>`);
   sections.set("end-list", `<div class="card loan-end-card" data-loan-card="end-list">
-    <div class="loan-card-head"><span>⚖️ End Balance</span>${loanDragHandle("end balance list")}</div>
+    <div class="loan-card-head"><span>⚖️ End Balance — all months</span>${loanDragHandle("end balance list")}</div>
+    ${endStrip}
     ${endBalanceFullListHtml(all, ym, "data-loan-end-month")}</div>`);
-  const restIds = [...sections.keys()].filter((id) => id !== "add");
-  const ordered = sections.get("add") +
+  // Budget cashflow first, End Balances second — always.
+  const restIds = [...sections.keys()].filter((id) =>
+    id !== "end-list");
+  const ordered = budgetCard + sections.get("end-list") +
     loanOrderedIds(restIds).map((id) => sections.get(id)).join("");
   return `<div class="money-sheet loan-sheet">
     <h2>🤝 Loan</h2>
@@ -11229,33 +11327,38 @@ async function deleteLoanDetail(id) {
   if (!detail) return;
   const ym = detail.month || monthKeyOf(detail.date || Date.now());
   if (!guardMonthOpen(ym)) return;
+  const mains = loanDetailMainEntries(detail);
+  const posting = loanForecastPosting(detail);
   if (!await confirmDialog(
-    `Delete this loan detail (${detail.person || detail.sub}, ` +
+    `Delete this loan record (${detail.person || detail.sub}, ` +
     `${money(Math.abs(detail.amountSar || 0))} SAR)?` +
-    (detail.posted ? " Its Money posting will be reversed." : ""),
+    (detail.posted
+      ? " Its main Money entry / Budget posting is deleted too — nothing stays behind."
+      : "") + " ↩ Undo brings it all back.",
     "Delete")) return;
   const beforePlan = state.monthPlans[ym]
     ? cloneData(state.monthPlans[ym]) : null;
   const undoDocs = { [id]: cloneData(detail) };
-  if (detail.linkedEntryId) {
-    const linked = state.money.find((e) => e.id === detail.linkedEntryId);
-    if (linked) undoDocs[linked.id] = cloneData(linked);
-  }
-  state.money = state.money.filter((e) => e.id !== id &&
-    e.id !== detail.linkedEntryId);
+  for (const m of mains) undoDocs[m.id] = cloneData(m);
+  const deleteIds = new Set([id, ...mains.map((e) => e.id)]);
+  state.money = state.money.filter((e) => !deleteIds.has(e.id));
+  if (state.expandedLoanDetailId === id)
+    state.expandedLoanDetailId = null;
+  expenseWindowSig = null;
   render();
   try {
-    if (detail.posted && detail.status === "forecast" &&
-        Number(detail.forecastDelta))
-      await adjustPlanBudgetDelta(ym, detail.forecastRow ?? null,
-        detail.person || detail.sub, -Number(detail.forecastDelta));
-    await deleteDocById("money", id);
-    if (detail.linkedEntryId)
-      await deleteDocById("money", detail.linkedEntryId);
+    if (posting)
+      await adjustPlanBudgetDelta(ym, posting.row,
+        detail.person || detail.sub, -posting.delta);
+    for (const did of deleteIds) await deleteDocById("money", did);
   } catch (err) { console.error(err); }
-  pushUndoEntry("Loan detail delete — " + (detail.person || detail.sub),
+  // v76 verify: no orphan main entry for this record remains.
+  const orphan = state.money.some((e) =>
+    e.loanDetailId === id || e.id === detail.linkedEntryId);
+  pushUndoEntry("Loan record delete — " + (detail.person || detail.sub),
     { plans: { [ym]: beforePlan }, docs: { money: undoDocs } });
-  toast("Loan detail deleted — Money reversed ✓");
+  toast(orphan ? "⚠️ Loan record deleted — check Money"
+    : "Loan record + main Money entry deleted ✓ ↩ Undo recalls");
   render();
 }
 // v66: visible 🗑️ on every Loan item — record, schedule month
@@ -11270,13 +11373,18 @@ function loanMonthDocs(person, ym) {
   const details = loanDetailRecords().filter((e) =>
     String(e.person || e.sub).toLowerCase() === me &&
     (e.month || monthKeyOf(e.date || Date.now())) === ym);
+  const detailIds = new Set(details.map((e) => e.id));
   const linkedIds = new Set(details.map((e) => e.linkedEntryId)
     .filter(Boolean));
-  const plain = state.money.filter((e) => e.type === "loan" &&
-    !linkedIds.has(e.id) &&
-    String(e.sub || e.person).toLowerCase() === me &&
-    monthKeyOf(e.date || Date.now()) === ym);
-  const linked = state.money.filter((e) => linkedIds.has(e.id));
+  const linked = state.money.filter((e) => linkedIds.has(e.id) ||
+    detailIds.has(e.loanDetailId));
+  const linkedAll = new Set(linked.map((e) => e.id));
+  const plain = state.money.filter((e) => !linkedAll.has(e.id) &&
+    monthKeyOf(e.date || Date.now()) === ym &&
+    ((e.type === "loan" &&
+      String(e.sub || e.person).toLowerCase() === me) ||
+     (e.type === "income" && e.sub === "Loan-Rate Change" &&
+      String(e.note || "").toLowerCase().includes(me))));
   return { details, linked, plain };
 }
 async function deleteLoanItems(person, months, label) {
@@ -12861,13 +12969,19 @@ const DRAG_SCROLL_SELECTOR = ".cat-tabs, .section-switcher, " +
   ".forecast-chips, .money-month-nav, .month-year-pills, .tab-bar, " +
   ".month-strip, .end-chart, .quick-amounts, .chips, " +
   ".living-toggle, .month-special-row, .food-month-bar, " +
-  ".expense-fc-strip";
+  ".expense-fc-strip, .loan-end-strip, .end-full-scroll, " +
+  ".loan-budget-scroll";
 let dragScrollBound = false;
+function isVerticalDragEl(el) {
+  return el.id === "forecast-chips" ||
+    el.classList.contains("end-full-scroll") ||
+    el.classList.contains("loan-budget-scroll");
+}
 let suppressDragClickUntil = 0;
 function markDragScrollable() {
   $$(DRAG_SCROLL_SELECTOR).forEach((el) => {
     el.classList.toggle("drag-scrollable",
-      el.id === "forecast-chips"
+      isVerticalDragEl(el)
         ? el.scrollHeight > el.clientHeight + 1
         : el.scrollWidth > el.clientWidth + 1);
   });
@@ -12883,7 +12997,7 @@ function bindDragScroll() {
         "[contenteditable], .inline-editor")) return;
     const el = e.target.closest(DRAG_SCROLL_SELECTOR);
     if (!el) return;
-    const vertical = el.id === "forecast-chips";
+    const vertical = isVerticalDragEl(el);
     if (vertical ? el.scrollHeight <= el.clientHeight + 1
                  : el.scrollWidth <= el.clientWidth + 1) return;
     drag = { el, x: e.clientX, y: e.clientY, left: el.scrollLeft,
@@ -12900,7 +13014,8 @@ function bindDragScroll() {
       e.preventDefault();
       if (drag.vertical) {
         drag.el.scrollTop = drag.top - dy;
-        forecastScrollTop = drag.el.scrollTop;
+        if (drag.el.id === "forecast-chips")
+          forecastScrollTop = drag.el.scrollTop;
       } else drag.el.scrollLeft = drag.left - dx;
     }
   });

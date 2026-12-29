@@ -1763,3 +1763,19 @@ button.end-full-row:active{transform:none}
 .loan-person-toggle small{color:var(--muted);font-weight:600;font-size:.74rem;white-space:nowrap}
 .loan-person-body{padding:2px 0 7px 14px}
 @media(max-width:520px){.loan-top-form{grid-template-columns:minmax(0,1.1fr) minmax(0,.85fr) minmax(0,1fr) 38px;gap:4px}.loan-person-body{padding-left:6px}}
+
+/* v76 Loan: Budget cashflow first + draggable End Balances */
+.loan-budget-scroll{max-height:300px;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scrollbar-width:thin;cursor:grab}
+.loan-budget-scroll.dragging{cursor:grabbing}
+.loan-budget-row{grid-template-columns:minmax(0,1.3fr) .95fr .95fr 36px}
+.loan-cf-month{display:grid;grid-template-columns:minmax(0,1.2fr) 1fr 1fr;gap:6px;width:100%;padding:5px 4px;border:0;border-top:1.5px solid var(--sage-200);background:rgba(23,114,69,.06);color:inherit;font:inherit;font-size:.82rem;font-weight:800;text-align:left;cursor:pointer;font-variant-numeric:tabular-nums}
+.loan-cf-month span:not(:first-child),.loan-cf-month strong{text-align:right;white-space:nowrap}
+.loan-cf-month.selected{background:rgba(23,114,69,.16);border-radius:7px}
+.loan-cf-totals{font-size:.76rem;font-weight:700;font-variant-numeric:tabular-nums}
+.loan-end-strip{display:flex;gap:6px;overflow-x:auto;padding:2px 0 7px;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scrollbar-width:thin;cursor:grab}
+.loan-end-strip.dragging{cursor:grabbing}
+.loan-end-chip{flex:0 0 auto;display:grid;gap:1px;padding:6px 10px;border:1.5px solid var(--sage-200);border-radius:11px;background:var(--surface,#fff);color:inherit;font:inherit;font-size:.72rem;text-align:center;cursor:pointer;font-variant-numeric:tabular-nums}
+.loan-end-chip strong{font-size:.84rem;white-space:nowrap}
+.loan-end-chip.selected{background:rgba(23,114,69,.15);border-color:var(--sage-400,#7fb894);font-weight:800}
+.end-full-scroll{cursor:grab}
+.end-full-scroll.dragging{cursor:grabbing}

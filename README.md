@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v76:** Loan tab proper — Budget cashflow first (every Budget entry, inline-editable, month End Balance), all End Balances in a draggable strip + full list, flexible inline entries; deleting a loan record also deletes its main Money entry / Budget posting (no orphan), ↩ Undo recalls all.
+>
 > **v75:** Money item names — plain click-to-edit everywhere (Money table, search, End Balance window, Template; no pencil/highlight), alias persists in search/End/Template; duplicate Loan item removed — Money keeps one Loan line, loan persons only in Loan tab.
 >
 > **v74:** Loan tab — top person + amount + month one-line add, narrow people list (tap to expand Budget/Actual/End + records), records inline edit/delete, no descriptions.
