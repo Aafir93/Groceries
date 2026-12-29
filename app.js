@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v60";
+const APP_VERSION = "v61";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -119,6 +119,8 @@ const state = {
   slBaseRate: 80,          // sheet base rate: LKR per 1 SAR for SL value
   showMoneyMore: false,    // ⚙️ More tools panel open
   showAddEntry: false,     // Add entry form expanded
+  bankTransferOpenYm: null, // v61 manual Bank Transfer panel month
+  bankTransferDraft: null,  // {ym,from,to,amount,rate,charges,date,note}
   addSearch: "",
   addCategory: "all",
   showNewProduct: false,
@@ -6795,6 +6797,12 @@ function moneyItemCatalogue() {
     for (const l of plan.lines || [])
       if (!l.isHeader && !l.isSubtotal) add(l.sub, l.group);
   for (const e of state.money || []) add(e.sub, e.group);
+  // v61: Bank Transfer is searchable in Add Entry — selecting it
+  // opens the manual transfer form (From/To/amount/rate/charge),
+  // not a plain expense entry.
+  map.set("transfer|bank transfer",
+    { name: "Bank Transfer", group: "transfer",
+      groupName: "Bank Transfer", emoji: "🏦", type: "transfer" });
   return [...map.values()];
 }
 function openNewItemDraft(ym, groupKey) {
@@ -9382,10 +9390,128 @@ function loanTotals(all, uptoYm) {
     forecastRepay: sum("forecastRepay") };
 }
 // One-line Loan summary for Money (detail in Loan tab).
+// v61: Bank Transfer line in Money has a visible ＋ manual-entry
+// button. The form saves ONE transfer entry through
+// addMoneyEntry/transferDerived, so Bank ledger, both account
+// balances and Money Bank Transfer expense (row 141) all update
+// from the same record — no double count. Records for the month
+// list under the form with inline edit (same data-transfer-field
+// handler as Bank ledger) + delete.
+function bankTransferDefaultDate(ym) {
+  if (!/^\d{4}-\d{2}$/.test(ym) || ym === currentMonthKey())
+    return dateInputValue(Date.now());
+  const day = Math.min(new Date().getDate(), 28);
+  return ym + "-" + String(day).padStart(2, "0");
+}
+function openBankTransferManual(ym) {
+  const month = /^\d{4}-\d{2}$/.test(ym || "") ? ym : currentMonthKey();
+  state.bankTransferOpenYm = month;
+  if (!state.bankTransferDraft || state.bankTransferDraft.ym !== month)
+    state.bankTransferDraft = { ym: month,
+      from: state.moneyForm.fromAccount || "sab",
+      to: state.moneyForm.toAccount || "sl-bank",
+      amount: "", rate: String(slRate()), charges: "",
+      date: bankTransferDefaultDate(month), note: "" };
+  render();
+  setTimeout(() => {
+    $("#bank-transfer-amount")?.focus();
+    $("#bank-transfer-panel")?.scrollIntoView(
+      { behavior: "smooth", block: "nearest" });
+  }, 60);
+}
+function bankTransferRecordsHtml(ym) {
+  const frozen = isMonthFrozen(ym);
+  const list = state.money.filter((e) => e.type === "transfer" &&
+      !e.ledgerOnly && inMonth(e.date, ym))
+    .sort((a, b) => (b.date || 0) - (a.date || 0));
+  if (!list.length)
+    return `<p class="hint" style="margin:6px 0 0">No transfer records in ${esc(planLabel(ym))} yet — add one above, it also appears in 🏦 Bank ledger.</p>`;
+  const saudi = accountList().filter((a) =>
+    SAUDI_ACCOUNT_IDS.includes(a.id));
+  const opts = (sel, accounts, blank) =>
+    (blank ? `<option value="" ${sel ? "" : "selected"}>Select account…</option>` : "") +
+    accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === sel ? "selected" : ""}>${a.emoji || "🏦"} ${esc(a.name)}</option>`).join("");
+  const rows = list.map((e) => {
+    const fromName = accountById(e.fromAccount)?.name ||
+      (e.pendingAccountLink ? "⚠️ select From" : e.fromAccount || "—");
+    const toName = accountById(e.toAccount)?.name || e.toAccount || "—";
+    const head = `<div class="account-row"><span class="account-name">${esc(new Date(e.date).toLocaleDateString(undefined, { day: "numeric", month: "short" }))} · ${esc(fromName)} → ${esc(toName)}${e.note ? " · " + esc(e.note) : ""}</span>
+      <span class="account-bal">${mny(e.amount)} ${esc(accountById(e.fromAccount)?.currency || "SAR")}${e.receivedAmount != null ? ` → ${mny(e.receivedAmount)} ${esc(accountById(e.toAccount)?.currency || "")}` : ""}${Number(e.charges) ? ` · charge ${mny(e.charges)}` : ""}</span></div>`;
+    if (frozen) return head;
+    const fromSel = e.fromAccount || "", toSel = e.toAccount || "sl-bank";
+    return head + `<div class="transfer-edit" data-transfer-row="${esc(e.id)}">
+      <label>From <select data-transfer-field="fromAccount">${opts(fromSel, toSel === "sl-bank" ? saudi : accountList(), true)}</select></label>
+      <label>To <select data-transfer-field="toAccount">${opts(toSel, fromSel === "sl-bank" ? saudi : accountList(), false)}</select></label>
+      <label>Amount <input data-transfer-field="amount" data-amount-input inputmode="decimal" value="${esc(e.amount ?? "")}"></label>
+      <label>Rate <input data-transfer-field="rate" data-amount-input inputmode="decimal" value="${esc(e.rate ?? slRate())}"></label>
+      <label>Charge <input data-transfer-field="charges" data-amount-input inputmode="decimal" value="${esc(e.charges ?? 0)}"></label>
+      <label>Date <input data-transfer-field="date" type="date" value="${esc(dateInputValue(e.date))}"></label>
+      <button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete transfer">🗑️</button>
+    </div>`;
+  }).join("");
+  return `<div class="section-label" style="margin:10px 0 2px">🧾 Transfer records — ${esc(planLabel(ym))} (${list.length})</div>
+    <p class="hint" style="margin:0">Edit any field — Bank ledger, accounts and Bank Transfer expense update together.</p>${rows}`;
+}
+function bankTransferManualHtml(ym) {
+  if (state.bankTransferOpenYm !== ym) return "";
+  const d = state.bankTransferDraft?.ym === ym
+    ? state.bankTransferDraft
+    : { ym, from: "sab", to: "sl-bank", amount: "",
+        rate: String(slRate()), charges: "",
+        date: bankTransferDefaultDate(ym), note: "" };
+  const accts = accountList();
+  const saudi = accts.filter((a) => SAUDI_ACCOUNT_IDS.includes(a.id));
+  const fromOptions = d.to === "sl-bank" ? saudi : accts;
+  const toOptions = d.from === "sl-bank" ? saudi : accts;
+  const fromAcct = accountById(d.from) || accts[0];
+  const toAcct = accountById(d.to) || accts[accts.length - 1];
+  const frozen = isMonthFrozen(ym);
+  const opts = (sel, list) => list.map((a) =>
+    `<option value="${esc(a.id)}" ${a.id === sel ? "selected" : ""}>${a.emoji || "🏦"} ${esc(a.name)} (${esc(a.currency)})</option>`).join("");
+  return `<div id="bank-transfer-panel" class="bank-transfer-panel">
+    <form id="bank-transfer-form" class="form-grid">
+      <div class="section-label" style="margin:0">🏦 Manual Bank Transfer — ${esc(planLabel(ym))}</div>
+      ${frozen ? `<p class="hint" style="margin:0">🔒 ${esc(planLabel(ym))} frozen — unfreeze in Money to add/edit transfers.</p>` : ""}
+      <div class="form-row">
+        <label class="field">From account
+          <select id="bank-transfer-from" ${frozen ? "disabled" : ""}>${opts(d.from, fromOptions)}</select></label>
+        <label class="field">To account
+          <select id="bank-transfer-to" ${frozen ? "disabled" : ""}>${opts(d.to, toOptions)}</select></label>
+      </div>
+      <div class="form-row">
+        <label class="field">Amount sent (${esc(fromAcct?.currency || "")})
+          <input id="bank-transfer-amount" type="text" data-amount-input inputmode="decimal" placeholder="0.00" value="${esc(d.amount)}" ${frozen ? "disabled" : ""}></label>
+        <label class="field">Date
+          <input id="bank-transfer-date" type="date" value="${esc(d.date)}" ${frozen ? "disabled" : ""}></label>
+      </div>
+      <div class="form-row">
+        <label class="field">🇱🇰 Rate (1 SAR = ? LKR)
+          <input id="bank-transfer-rate" type="text" data-amount-input inputmode="decimal" value="${esc(d.rate || slRate())}" ${frozen ? "disabled" : ""}></label>
+        <label class="field">Charge (${esc(fromAcct?.currency || "")}, optional)
+          <input id="bank-transfer-charges" type="text" data-amount-input inputmode="decimal" placeholder="0.00" value="${esc(d.charges)}" ${frozen ? "disabled" : ""}></label>
+      </div>
+      <label class="field">Note (optional)
+        <input id="bank-transfer-note" autocomplete="off" value="${esc(d.note)}" ${frozen ? "disabled" : ""}></label>
+      <p class="hint" id="bank-transfer-preview" style="margin:0">From ${esc(fromAcct?.name || "")} → To ${esc(toAcct?.name || "")} — accounts, Bank ledger and Bank Transfer expense update together.</p>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-ghost" data-bank-transfer-close>Close</button>
+        <button type="submit" class="btn btn-primary" ${frozen ? "disabled" : ""}>🔁 Save transfer</button>
+      </div>
+    </form>
+    ${bankTransferRecordsHtml(ym)}
+  </div>`;
+}
 function transferOneLineHtml(ym, s) {
   const v = s.comp[141] || { budget: 0, actual: 0 };
-  return `<button type="button" class="loan-one-line" data-goto-bank
-    title="Bank tab — transfer detail"><span>🏦 Bank Transfer</span><span>Budget ${mny(v.budget)} · Actual ${mny(v.actual)} SAR ›</span></button>`;
+  const open = state.bankTransferOpenYm === ym;
+  return `<div class="bank-transfer-line">
+    <button type="button" class="loan-one-line bank-transfer-main" data-goto-bank
+      title="Bank tab — transfer detail"><span>🏦 Bank Transfer</span><span>Budget ${mny(v.budget)} · Actual ${mny(v.actual)} SAR ›</span></button>
+    <button type="button" class="quick-plus-btn bank-transfer-plus"
+      data-bank-transfer-add="${esc(ym)}" aria-expanded="${open}"
+      aria-label="Add manual Bank Transfer"
+      title="＋ Manual Bank Transfer entry">＋</button>
+  </div>` + bankTransferManualHtml(ym);
 }
 function loanOneLineHtml(ym, s) {
   const all = computeAllMonths();
@@ -10229,6 +10355,11 @@ function bindMoney() {
       const amount = parseAmountInput(get("amount"));
       const rate = parseAmountInput(get("rate"));
       const charges = parseAmountInput(get("charges")) || 0;
+      const dateVal = get("date");
+      const newDate = dateVal
+        ? new Date(dateVal + "T12:00:00").getTime() : e.date;
+      if (!Number.isFinite(newDate) ||
+          !guardMonthOpen(monthKeyOf(newDate))) { render(); return; }
       if (!Number.isFinite(amount) || amount < 0) { toast("Enter a valid amount"); render(); return; }
       let patch;
       if (fromId && amount > 0) {
@@ -10251,6 +10382,7 @@ function bindMoney() {
           fromAccount: null, toAccount: "sl-bank",
           pendingAccountLink: true };
       }
+      patch.date = newDate;
       const before = captureUndoPatch({ docs: { money: [e.id] } });
       // Optimistic local update so balances move immediately.
       Object.assign(e, patch);
@@ -10273,6 +10405,99 @@ function bindMoney() {
     render();
     try { await deleteDocById("money", e.id); } catch (err) { console.error(err); }
   });
+  // v61 manual Bank Transfer in Money (＋ on the line).
+  $$("[data-bank-transfer-add]").forEach((b) => b.onclick = () => {
+    const ym = b.dataset.bankTransferAdd;
+    if (state.bankTransferOpenYm === ym) {
+      state.bankTransferOpenYm = null; render(); return;
+    }
+    openBankTransferManual(ym);
+  });
+  $$("[data-bank-transfer-close]").forEach((b) => b.onclick = () => {
+    state.bankTransferOpenYm = null; render();
+  });
+  const btForm = $("#bank-transfer-form");
+  if (btForm) {
+    const btDraft = () => {
+      const ym = state.bankTransferOpenYm ||
+        state.moneyMonth || currentMonthKey();
+      if (!state.bankTransferDraft ||
+          state.bankTransferDraft.ym !== ym)
+        state.bankTransferDraft = { ym, from: "sab", to: "sl-bank",
+          amount: "", rate: String(slRate()), charges: "",
+          date: bankTransferDefaultDate(ym), note: "" };
+      return state.bankTransferDraft;
+    };
+    const btSync = () => {
+      const d = btDraft();
+      d.from = $("#bank-transfer-from")?.value || d.from;
+      d.to = $("#bank-transfer-to")?.value || d.to;
+      d.amount = $("#bank-transfer-amount")?.value ?? d.amount;
+      d.rate = $("#bank-transfer-rate")?.value ?? d.rate;
+      d.charges = $("#bank-transfer-charges")?.value ?? d.charges;
+      d.date = $("#bank-transfer-date")?.value || d.date;
+      d.note = $("#bank-transfer-note")?.value ?? d.note;
+      return d;
+    };
+    const btPreview = () => {
+      const d = btSync();
+      const el = $("#bank-transfer-preview");
+      if (!el) return;
+      const from = accountById(d.from), to = accountById(d.to);
+      const amt = parseAmountInput(d.amount);
+      const chg = parseAmountInput(d.charges) || 0;
+      const derived = amt > 0
+        ? transferDerived(d.from, d.to, amt,
+            parseAmountInput(d.rate), chg) : null;
+      el.textContent = derived
+        ? `${from.name} −${money(amt + chg)} ${from.currency} (sent + charge) · ${to.name} +${money(derived.receivedAmount)} ${to.currency}${derived.rate ? ` · rate 1 SAR = ${derived.rate} LKR` : ""} · expense in Bank Transfer`
+        : `From ${from?.name || ""} → To ${to?.name || ""} — enter amount; accounts, Bank ledger and Bank Transfer expense update together.`;
+    };
+    ["bank-transfer-amount", "bank-transfer-rate",
+     "bank-transfer-charges", "bank-transfer-note",
+     "bank-transfer-date"].forEach((id) =>
+      $("#" + id)?.addEventListener("input", btPreview));
+    ["bank-transfer-from", "bank-transfer-to"].forEach((id) =>
+      $("#" + id)?.addEventListener("change", () => {
+        const d = btSync();
+        if (d.to === "sl-bank" &&
+            !SAUDI_ACCOUNT_IDS.includes(d.from)) d.from = "sab";
+        if (d.from === "sl-bank" &&
+            !SAUDI_ACCOUNT_IDS.includes(d.to)) d.to = "sab";
+        if (d.from === d.to) d.to = d.from === "sl-bank" ? "sab" : "sl-bank";
+        state.moneyForm.fromAccount = d.from;
+        state.moneyForm.toAccount = d.to;
+        render();
+        setTimeout(() => $("#bank-transfer-amount")?.focus(), 60);
+      }));
+    btPreview();
+    btForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const d = btSync();
+      const amount = parseAmountInput(d.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        toast("Please enter the transfer amount"); return;
+      }
+      const date = d.date
+        ? new Date(d.date + "T12:00:00").getTime() : Date.now();
+      if (!guardMonthOpen(monthKeyOf(date))) return;
+      const saved = await addMoneyEntry({ type: "transfer",
+        group: "transfer", sub: "Bank Transfer", direction: "",
+        fromAccount: d.from, toAccount: d.to,
+        rate: parseAmountInput(d.rate),
+        charges: parseAmountInput(d.charges) || 0,
+        amount, date, note: d.note, currency: "SAR" });
+      if (!saved) { toast("Check From / To accounts and rate"); return; }
+      const ym = monthKeyOf(date);
+      state.moneyMonth = ym === currentMonthKey() ? null : ym;
+      state.bankTransferOpenYm = ym;
+      state.bankTransferDraft = { ym, from: d.from, to: d.to,
+        amount: "", rate: d.rate || String(slRate()), charges: "",
+        date: d.date, note: "" };
+      toast("✓ Transfer saved — Bank ledger, accounts + Bank Transfer expense updated");
+      render();
+    });
+  }
   $$("[data-goto-loan]").forEach((b) => b.onclick = () => {
     const ym = state.moneyMonth || currentMonthKey();
     state.loanMonth = ym === currentMonthKey() ? null : ym;
@@ -10841,6 +11066,12 @@ function bindMoney() {
         (it) => `data-entry-suggest="${esc(it.name)}" data-entry-group="${esc(it.group)}" data-entry-type="${esc(it.type)}"`,
         (it) => it.emoji + " " + it.name, (it) => it.groupName);
       $$("[data-entry-suggest]", entrySug).forEach((b) => b.onclick = () => {
+        if (b.dataset.entryType === "transfer") {
+          state.showAddEntry = false;
+          openBankTransferManual(
+            state.moneyMonth || currentMonthKey());
+          return;
+        }
         state.moneyForm.type = b.dataset.entryType;
         state.moneyForm.group = b.dataset.entryGroup;
         state.moneyForm.sub = b.dataset.entrySuggest;
@@ -11056,6 +11287,7 @@ function bindDragScroll() {
 const OPEN_PANEL_SELECTOR = ".month-picker-wrap, .share-panel, " +
   ".money-more, #money-form, .direct-quick-panel, " +
   ".money-search-results, .details-form, #new-item-form, " +
+  ".bank-transfer-panel, " +
   "#new-product-form, .forecast-list, dialog, .inline-editor";
 const PANEL_OPENER_SELECTOR = "#share-button, [data-money-more], " +
   "[data-toggle-add-entry], [data-quick-open], [data-new-item], " +
@@ -11064,6 +11296,7 @@ const PANEL_OPENER_SELECTOR = "#share-button, [data-money-more], " +
   "[data-month-picker], [data-forecast-list], " +
   "[data-open-templates], [data-end-balance-month], " +
   "[data-add-new], #add-new-btn, [data-new-transfer], " +
+  "[data-bank-transfer-add], " +
   "#money-search, .money-searchbar";
 function closeOpenPanels() {
   const wasOpen = state.monthPicker || state.showShare ||
@@ -11073,6 +11306,7 @@ function closeOpenPanels() {
     state.expandedTripId || state.expandedDineoutId ||
     state.expandedPetrolId || state.expandedMoneyId ||
     state.newItemDraft || state.showNewProduct ||
+    state.bankTransferOpenYm ||
     state.showForecastList || (state.moneySearch || "").trim();
   if (!wasOpen) return false;
   state.monthPicker = null; state.monthPickerYear = null;
@@ -11084,6 +11318,7 @@ function closeOpenPanels() {
   state.expandedTripId = null; state.expandedDineoutId = null;
   state.expandedPetrolId = null; state.expandedMoneyId = null;
   state.newItemDraft = null;
+  state.bankTransferOpenYm = null;
   state.showNewProduct = false;
   state.showForecastList = false;
   state.moneySearch = "";

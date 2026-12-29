@@ -1623,3 +1623,10 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 .money-tally-compact.tally-neg{background:#fdecea}
 .money-tally-compact.tally-pos{background:#e8f7ee}
 @media(prefers-color-scheme:dark){.money-tally-compact.tally-neg{background:#3a1d1d}.money-tally-compact.tally-pos{background:#17301f}}
+
+/* v61 manual Bank Transfer entry in Money */
+.bank-transfer-line{display:flex;align-items:center;gap:6px}
+.bank-transfer-line .bank-transfer-main{flex:1;min-width:0}
+.bank-transfer-plus{margin-left:0;flex:none}
+.bank-transfer-panel{border:1.5px solid var(--sage-200,#d8e2da);border-radius:12px;padding:10px;margin:2px 0 10px;background:rgba(20,122,77,.04)}
+.bank-transfer-panel .transfer-edit input[type="date"]{max-width:140px}

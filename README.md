@@ -936,3 +936,6 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 ## v60
 - Variance tally restored in the Money Summary as one compact row: 💵 Total in hand (all accounts) · ⚖️ Variance tally (in hand − End Balance tally, ✓ everything recorded / expense or income not recorded?), tap goes to Bank. The Bank tab tally remains — both use the same calculation, so they always match.
+
+## v61
+- Bank Transfer manual entry visible in Money: ＋ button on the Bank Transfer line opens a manual form (From / To account, amount, rate 1 SAR = ? LKR, charge, date, note). Saving records ONE linked transfer — Bank ledger, both account balances and Money → Expenses → Bank Transfer update together, no double count. Transfer records for the month list under the form with inline edit (From/To/amount/rate/charge/date) and delete (undoable). Searching “Bank Transfer” in ＋ Add entry opens the same manual form.
