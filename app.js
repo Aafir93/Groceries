@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v76";
+const APP_VERSION = "v77";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -10894,16 +10894,18 @@ function bindLoanInstantAdd(root, ymOf) {
           ? "forecast" : "actual",
         date: loanDefaultDateStr(ym), amount: Math.abs(signed),
         currency: "SAR", post: "on", note: "" });
-      if (ok) { expenseWindowSig = null; render(); }
+      if (ok) { state.loanExpandedPerson = person;
+        expenseWindowSig = null; render(); }
     });
   });
 }
 
-// v74: Loan tab top — person + amount + month, one line.
+// v77: Loan add — person + amount only. Month is the month
+// shown at the top (current month first); future month records
+// Budget, current/past records Actual (binder decides).
 function loanTopAddHtml(ym) {
-  const months = availableMoneyMonths().filter((m) =>
-    /^\d{4}-\d{2}$/.test(m));
-  return `<form id="loan-instant-form-top" class="loan-top-form"
+  if (isMonthFrozen(ym)) return `<div class="loan-simple-frozen">🔒 Frozen</div>`;
+  return `<form id="loan-instant-form-top" class="loan-simple-add"
       data-loan-instant-ym="${esc(ym)}">
     <input name="person" list="loan-persons-top" autocomplete="off"
       placeholder="Person" aria-label="Person" required>
@@ -10912,11 +10914,8 @@ function loanTopAddHtml(ym) {
     <input name="amount" type="text" data-amount-input
       inputmode="decimal" placeholder="+500 / −500"
       aria-label="Amount SAR" required>
-    <select name="month" aria-label="Month">${months.map((m) =>
-      `<option value="${esc(m)}" ${m === ym ? "selected" : ""}>${
-        esc(planLabel(m))}</option>`).join("")}</select>
     <button class="btn btn-primary" type="submit"
-      aria-label="Add loan record">＋</button>
+      aria-label="Add loan">＋</button>
   </form>`;
 }
 // Shared ＋ Add loan form (Loan tab).
@@ -11029,172 +11028,104 @@ function bindLoanDrag(root) {
     });
   });
 }
+// v77: Loan SIMPLE — current month first/fast, ONE list
+// (Person · Budget · Actual · End), person + amount add,
+// tap a person for that month's records (edit/delete),
+// End Balances strip. No sections/cards/descriptions.
+// All loan data/postings/deletes are the existing ones.
 function loanView() {
-  const ym = state.loanMonth || currentMonthKey();
+  const cur = currentMonthKey();
+  const ym = state.loanMonth || cur;
   const all = computeAllMonths();
   const t = loanTotals(all, ym);
-  const sel = state.loanPerson || "all";
-  const people = t.people.filter((p) => sel === "all" ||
-    p.person.toLowerCase() === sel.toLowerCase());
-  const active = people.filter((p) =>
-    Math.abs(p.cumulative) > 0.004 || Math.abs(p.borrowed) > 0.004 ||
-    Math.abs(p.repaid) > 0.004 || p.forecastBorrow > 0.004 ||
-    p.forecastRepay > 0.004 || p.schedule.length);
-  const details = loanDetailRecords().filter((e) => sel === "all" ||
-    String(e.person || e.sub).toLowerCase() === sel.toLowerCase());
-  const personOptions = ["all", ...loanPersons()].map((p) =>
-    `<option value="${esc(p)}" ${p === sel ? "selected" : ""}>${
-      p === "all" ? "All people" : esc(p)}</option>`).join("");
-  const stat = (label, v) => `<div class="summary-stat">
-    <span>${label}</span><strong class="${v < 0 ? "neg" : ""}">${mny(v)}</strong>
-    <small>SAR</small></div>`;
-  const nextOf = (p) => p.schedule.find((r) =>
-    Math.abs(r.budget) > 0.004 || Math.abs(r.actual) > 0.004);
-  // Schedule Budget/Actual edit instantly in place (auto-save).
-  const schedRows = (p) => p.schedule.length ? `
-    <div class="loan-sched">
-    <div class="loan-sched-row loan-sched-head"><span>Month</span>
-      <span>Budget</span><span>Actual</span><span>End Bal</span><span></span></div>
-    ${p.schedule.map((r) => {
-      const frozen = isMonthFrozen(r.ym) ||
-        /splitwise/i.test(p.person);
-      const cell = (field, v) => frozen
-        ? `<span class="${v < 0 ? "neg" : ""}">${mnySigned(v)}</span>`
-        : `<input class="expense-amt loan-sched-amt" type="text"
-            data-amount-input inputmode="decimal"
-            value="${money(v).replace(/,/g, "")}"
-            data-loan-person-amt="${esc(r.ym)}|${esc(p.person)}|${field}"
-            aria-label="${esc(p.person)} ${esc(planLabel(r.ym))} ${field}">`;
-      const endV = loanMonthEndBalance(all, r.ym);
-      return `<div class="loan-sched-row">
-      <span>${esc(planLabel(r.ym))}</span>
-      <span>${cell("budget", r.budget)}</span>
-      <span>${cell("actual", r.actual)}</span>
-      <span class="${endV < 0 ? "neg" : ""}">${mny(endV)}</span>
-      <button type="button" class="loan-delete-btn"
-        data-del-loan-sched="${esc(r.ym)}|${esc(p.person)}"
-        ${frozen ? "disabled" : ""}
-        aria-label="Delete ${esc(p.person)} loan item ${esc(planLabel(r.ym))}"
-        title="${frozen ? (/splitwise/i.test(p.person) ? "Splitwise follows its bank-account balance in 🏦 Bank" : "🔒 Frozen month — unfreeze in Money to delete") : "🗑️ Delete this schedule item (Money posting reversed, ↩ Undo recalls)"}">🗑️</button></div>`;
-    }).join("")}
-    </div>` : "";
-  // v65: Loan shows only its own balances —
-  // only Balance, Forecast repay/borrow, people, Add, Records.
-  // Every card drags by its ⠿ handle (mouse + touch), order saved.
-  // v76: Budget cashflow FIRST — every Budget entry from the
-  // current month on, inline-editable, with that month's End
-  // Balance, so cashflow can be checked before anything else.
-  const cfMonths = availableMoneyMonths().filter((k) =>
-    /^\d{4}-\d{2}$/.test(k) && k >= currentMonthKey());
-  let cfBorrow = 0, cfRepay = 0;
-  const cfRows = [];
-  for (const k of cfMonths) {
-    const rows = [];
-    let mBorrow = 0, mRepay = 0;
-    for (const p of t.people) {
-      const v = loanPersonMonth(p.person, k, all);
-      if (Math.abs(v.budget) < 0.004 && Math.abs(v.actual) < 0.004)
-        continue;
-      if (v.budget > 0) mBorrow += v.budget; else mRepay += -v.budget;
-      const frozen = isMonthFrozen(k) || /splitwise/i.test(p.person);
-      const cell = (field, val) => frozen
-        ? `<span class="${val < 0 ? "neg" : ""}">${mnySigned(val)}</span>`
-        : `<input class="expense-amt loan-sched-amt" type="text"
-            data-amount-input inputmode="decimal"
-            value="${money(val).replace(/,/g, "")}"
-            data-loan-person-amt="${esc(k)}|${esc(p.person)}|${field}"
-            aria-label="${esc(p.person)} ${esc(planLabel(k))} ${field}">`;
-      rows.push(`<div class="loan-cf-row loan-budget-row">
-        <span>${esc(p.person)}</span>
-        <span class="expense-cell">${cell("budget", v.budget)}</span>
-        <span class="expense-cell">${cell("actual", v.actual)}</span>
-        <button type="button" class="loan-delete-btn"
-          data-del-loan-sched="${esc(k)}|${esc(p.person)}"
-          ${frozen ? "disabled" : ""}
-          aria-label="Delete ${esc(p.person)} loan ${esc(planLabel(k))}">🗑️</button></div>`);
-    }
-    cfBorrow += mBorrow; cfRepay += mRepay;
-    const endV = loanMonthEndBalance(all, k);
-    cfRows.push(`<button type="button" class="loan-cf-month ${k === ym ? "selected" : ""}"
-        data-loan-end-month="${esc(k)}">
-        <span>${k === currentMonthKey() ? "📍 " : ""}${esc(planLabel(k))}</span>
-        <span>Budget ${mnySigned(mBorrow - mRepay)}</span>
-        <strong class="${endV < 0 ? "neg" : ""}">End ${mny(endV)}</strong></button>` +
-      rows.join(""));
-  }
-  const budgetCard = `<div class="card loan-budget-card" data-loan-card="budget">
-    <div class="loan-card-head"><span>💸 Budget cashflow</span>
-      <span class="loan-cf-totals">Borrow ${mny(cfBorrow)} · Repay ${mny(cfRepay)} · Net <strong class="${cfBorrow - cfRepay < 0 ? "neg" : ""}">${mnySigned(cfBorrow - cfRepay)}</strong></span></div>
-    <div class="loan-cf-row loan-budget-row loan-cf-head"><span>Person</span><span>Budget</span><span>Actual</span><span></span></div>
-    <div class="loan-budget-scroll">${cfRows.join("")}</div></div>`;
-  // v76: ALL End Balances — draggable strip + full list.
-  const endStrip = `<div class="loan-end-strip" aria-label="All End Balances — drag to rotate">` +
-    availableMoneyMonths().map((k) => {
-      const endV = loanMonthEndBalance(all, k);
+  const endV = loanMonthEndBalance(all, ym);
+  const frozenMonth = isMonthFrozen(ym);
+  // End strip: today/current month FIRST, then coming months,
+  // then past months — current month comes fast, no hunting.
+  const months = availableMoneyMonths();
+  const dated = months.filter((k) => /^\d{4}-\d{2}$/.test(k));
+  const stripMonths = [cur,
+    ...dated.filter((k) => k > cur),
+    ...dated.filter((k) => k < cur).reverse(),
+    ...months.filter((k) => !/^\d{4}-\d{2}$/.test(k))]
+    .filter((k, i, a) => a.indexOf(k) === i);
+  const shortLabel = (k) => /^\d{4}-\d{2}$/.test(k)
+    ? new Date(Number(k.slice(0, 4)), Number(k.slice(5)) - 1, 1)
+        .toLocaleDateString(undefined,
+          { month: "short", year: "2-digit" })
+    : planLabel(k);
+  const strip = `<div class="loan-end-strip" aria-label="End Balances">` +
+    stripMonths.map((k) => {
+      const v = loanMonthEndBalance(all, k);
       return `<button type="button" class="loan-end-chip ${k === ym ? "selected" : ""}"
-        data-loan-end-month="${esc(k)}"><span>${esc(planLabel(k))}</span>
-        <strong class="${endV < 0 ? "neg" : ""}">${mny(endV)}</strong></button>`;
+        data-loan-end-month="${esc(k)}"><span>${k === cur ? "📍 " : ""}${esc(shortLabel(k))}</span>
+        <strong class="${v < 0 ? "neg" : ""}">${mny(v)}</strong></button>`;
     }).join("") + `</div>`;
-  const sections = new Map();
-  sections.set("add", `<div class="card loan-top-card" data-loan-card="add">
-    ${loanTopAddHtml(ym)}
-    <details class="loan-more"><summary>More</summary>
-      ${loanAddFormHtml(ym, sel)}</details></div>`);
-  sections.set("summary", `<div class="card loan-summary-line" data-loan-card="summary">
-    <span>Balance <strong class="${t.cumulative < 0 ? "neg" : ""}">${mny(t.cumulative)}</strong></span>
-    <span>Repay <strong>${mny(t.forecastRepay)}</strong></span>
-    <span>Borrow <strong>${mny(t.forecastBorrow)}</strong></span>
-    <span>End ${esc(planLabel(ym))} <strong class="${loanMonthEndBalance(all, ym) < 0 ? "neg" : ""}">${mny(loanMonthEndBalance(all, ym))}</strong></span>
-    ${loanDragHandle("summary")}</div>`);
-  let personIdx = 0;
-  const personRows = active.map((p) => {
-    personIdx++;
-    const open = state.loanExpandedPerson === p.person;
-    const nx = nextOf(p);
+  // One list: persons with Budget/Actual this month or a balance.
+  const rowsData = t.people.map((p) => ({
+      p, v: loanPersonMonth(p.person, ym, all) }))
+    .filter(({ p, v }) => Math.abs(v.budget) > 0.004 ||
+      Math.abs(v.actual) > 0.004 || Math.abs(p.cumulative) > 0.004)
+    .sort((a, b) =>
+      (Math.abs(b.v.budget) + Math.abs(b.v.actual)) -
+        (Math.abs(a.v.budget) + Math.abs(a.v.actual)) ||
+      Math.abs(b.p.cumulative) - Math.abs(a.p.cumulative));
+  const details = loanDetailRecords().filter((e) =>
+    (e.month || monthKeyOf(e.date || Date.now())) === ym);
+  let totBudget = 0, totActual = 0;
+  const rows = rowsData.map(({ p, v }) => {
+    totBudget += v.budget; totActual += v.actual;
+    const locked = frozenMonth || /splitwise/i.test(p.person);
+    const cell = (field, val) => locked
+      ? `<span class="${val < 0 ? "neg" : ""}">${mnySigned(val)}</span>`
+      : `<input class="expense-amt loan-simple-amt" type="text"
+          data-amount-input inputmode="decimal"
+          value="${money(val).replace(/,/g, "")}"
+          data-loan-person-amt="${esc(ym)}|${esc(p.person)}|${field}"
+          aria-label="${esc(p.person)} ${field}">`;
     const mine = details.filter((e) =>
       String(e.person || e.sub).toLowerCase() ===
         p.person.toLowerCase());
-    return `<div class="loan-person-row${open ? " open" : ""}">
-      <div class="loan-person-line">
-        <button type="button" class="loan-person-toggle"
+    const open = state.loanExpandedPerson === p.person;
+    return `<div class="loan-simple-row">
+        <button type="button" class="loan-simple-person"
           data-loan-person-toggle="${esc(p.person)}"
-          aria-expanded="${open}"><span>${open ? "▾" : "▸"} ${esc(p.person)}</span>
-          <small>${nx ? esc(planLabel(nx.ym)) + " " + mnySigned(nx.budget) : ""}</small></button>
-        <strong class="${p.cumulative < 0 ? "neg" : ""}">${mny(p.cumulative)}</strong>
-        <button type="button" class="loan-delete-btn" data-del-loan-person="${esc(p.person)}" ${/splitwise/i.test(p.person) ? "disabled" : ""} aria-label="Delete all ${esc(p.person)} loan items">🗑️</button>
-      </div>
-      ${open ? `<div class="loan-person-body">${schedRows(p)}
-        ${mine.length ? mine.slice().reverse().map(loanRecordRowHtml).join("") : ""}
-        ${/splitwise/i.test(p.person) || isMonthFrozen(ym) ? ""
-          : loanInstantAddHtml(ym, "person-" + personIdx, p.person)}
-      </div>` : ""}
-    </div>`;
+          aria-expanded="${open}">${mine.length ? (open ? "▾ " : "▸ ") : ""}${esc(p.person)}</button>
+        <span class="expense-cell">${cell("budget", v.budget)}</span>
+        <span class="expense-cell">${cell("actual", v.actual)}</span>
+        <span class="expense-cell ${endV < 0 ? "neg" : ""}">${mny(endV)}</span>
+        <button type="button" class="loan-delete-btn"
+          data-del-loan-sched="${esc(ym)}|${esc(p.person)}"
+          ${locked ? "disabled" : ""}
+          aria-label="Delete ${esc(p.person)} ${esc(planLabel(ym))}">🗑️</button>
+      </div>${open && mine.length ? `<div class="loan-simple-records">${
+        mine.slice().reverse().map(loanRecordRowHtml).join("")}</div>` : ""}`;
   }).join("");
-  sections.set("people", `<div class="card loan-people-card" data-loan-card="people">
-    <div class="loan-card-head"><span>🤝 People</span>${loanDragHandle("people")}</div>
-    ${personRows || `<div class="loan-person-line"><span>No loan.</span></div>`}
-  </div>`);
-  sections.set("records", `<div class="card loan-records-card" data-loan-card="records">
-    <div class="loan-card-head"><span>🧾 Records (${details.length})</span>${loanDragHandle("records")}</div>
-    ${details.length ? details.slice().reverse().map(loanRecordRowHtml).join("") : ""}
-    </div>`);
-  sections.set("end-list", `<div class="card loan-end-card" data-loan-card="end-list">
-    <div class="loan-card-head"><span>⚖️ End Balance — all months</span>${loanDragHandle("end balance list")}</div>
-    ${endStrip}
-    ${endBalanceFullListHtml(all, ym, "data-loan-end-month")}</div>`);
-  // Budget cashflow first, End Balances second — always.
-  const restIds = [...sections.keys()].filter((id) =>
-    id !== "end-list");
-  const ordered = budgetCard + sections.get("end-list") +
-    loanOrderedIds(restIds).map((id) => sections.get(id)).join("");
-  return `<div class="money-sheet loan-sheet">
-    <h2>🤝 Loan</h2>
-    <div class="money-month-nav">
-      <button type="button" class="month-arrow" data-loan-month="-1" aria-label="Previous month">‹</button>
-      ${monthPickerHtml("loan", availableMoneyMonths(), ym, planLabel)}
-      <button type="button" class="month-arrow" data-loan-month="1" aria-label="Next month">›</button>
+  return `<div class="money-sheet loan-sheet loan-simple">
+    <div class="loan-simple-head">
+      <h2>🤝 Loan</h2>
+      <div class="loan-simple-month">
+        <button type="button" class="month-arrow" data-loan-month="-1" aria-label="Previous month">‹</button>
+        <strong>${ym === cur ? "📍 " : ""}${esc(planLabel(ym))}</strong>
+        <button type="button" class="month-arrow" data-loan-month="1" aria-label="Next month">›</button>
+        ${ym !== cur ? `<button type="button" class="btn btn-small" data-loan-today>📍 Today</button>` : ""}
+      </div>
     </div>
-    <div class="loan-cards">${ordered}</div>
+    ${strip}
+    ${loanTopAddHtml(ym)}
+    <div class="loan-simple-list">
+      <div class="loan-simple-row loan-simple-head-row">
+        <span>Person</span><span>Budget</span><span>Actual</span><span>End</span><span></span>
+      </div>
+      ${rows}
+      <div class="loan-simple-row loan-simple-total">
+        <span>Total</span>
+        <span class="expense-cell ${totBudget < 0 ? "neg" : ""}">${mnySigned(totBudget)}</span>
+        <span class="expense-cell ${totActual < 0 ? "neg" : ""}">${mnySigned(totActual)}</span>
+        <span class="expense-cell ${endV < 0 ? "neg" : ""}">${mny(endV)}</span>
+        <span></span>
+      </div>
+    </div>
   </div>`;
 }
 async function adjustPlanBudgetDelta(ym, row, person, delta) {
@@ -11476,29 +11407,30 @@ function deleteLoanPerson(person) {
 function bindLoan() {
   $$("[data-loan-month]").forEach((b) => b.onclick = () => {
     const cur = state.loanMonth || currentMonthKey();
-    state.loanMonth = shiftMonth(cur, Number(b.dataset.loanMonth));
+    const next = shiftMonth(cur, Number(b.dataset.loanMonth));
+    state.loanMonth = next === currentMonthKey() ? null : next;
+    state.loanExpandedPerson = null;
+    render();
+  });
+  $$("[data-loan-today]").forEach((b) => b.onclick = () => {
+    state.loanMonth = null; state.loanExpandedPerson = null;
     render();
   });
   $$("[data-loan-end-month]").forEach((b) => b.onclick = () => {
-    state.loanMonth = b.dataset.loanEndMonth; render(); });
+    const k = b.dataset.loanEndMonth;
+    state.loanMonth = k === currentMonthKey() ? null : k;
+    state.loanExpandedPerson = null;
+    render();
+  });
   $$("[data-loan-person-toggle]").forEach((b) => b.onclick = () => {
     const p = b.dataset.loanPersonToggle;
     state.loanExpandedPerson =
       state.loanExpandedPerson === p ? null : p;
     render();
   });
-  const filter = $("#loan-person-filter");
-  if (filter) filter.onchange = () => {
-    state.loanPerson = filter.value; render(); };
-  const form = $("#loan-detail-form");
-  if (form) form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    await addLoanDetail(form);
-  });
   bindLoanInstantAdd(document,
     () => state.loanMonth || currentMonthKey());
   bindLoanEditControls(document);
-  bindLoanDrag(document);
 }
 
 // ---------- Bank tab (v47, owner-only) ----------
@@ -13412,6 +13344,12 @@ async function boot() {
   $$("[data-section]").forEach((b) => b.addEventListener("click", () => {
     state.section = b.dataset.section === "food"
       ? (state.foodInner || "groceries") : b.dataset.section;
+    // v77: Loan opens on today/current month first, fast.
+    if (state.section === "loan") {
+      state.loanMonth = null;
+      state.loanExpandedPerson = null;
+      state.expandedLoanDetailId = null;
+    }
     render();
   }));
   $$(".tab-bar button").forEach((b) => b.addEventListener("click", () => {

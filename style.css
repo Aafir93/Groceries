@@ -1779,3 +1779,24 @@ button.end-full-row:active{transform:none}
 .loan-end-chip.selected{background:rgba(23,114,69,.15);border-color:var(--sage-400,#7fb894);font-weight:800}
 .end-full-scroll{cursor:grab}
 .end-full-scroll.dragging{cursor:grabbing}
+
+/* v77 Loan SIMPLE: current month first, one list, no cards. */
+.loan-simple{max-width:640px;margin:0 auto}
+.loan-simple-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.loan-simple-head h2{margin:2px 0;font-size:1.05rem}
+.loan-simple-month{display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+.loan-simple .loan-end-strip{padding:4px 0 6px}
+.loan-simple-add{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.9fr) 42px;gap:6px;margin:2px 0 8px}
+.loan-simple-add input{min-height:38px;padding:6px 9px;font-size:16px;border:1.5px solid var(--sage-200,#d8e2da);border-radius:10px;background:var(--surface,#fff);color:inherit;min-width:0;width:100%}
+.loan-simple-add .btn{min-height:38px;padding:4px 0;font-size:1.1rem}
+.loan-simple-frozen{font-weight:800;padding:6px 0}
+.loan-simple-list{border-top:1.5px solid var(--sage-200)}
+.loan-simple-row{display:grid;grid-template-columns:minmax(0,1.25fr) .85fr .85fr .9fr 34px;gap:5px;align-items:center;padding:3px 0;border-top:1px solid var(--sage-200);font-size:.85rem;font-variant-numeric:tabular-nums}
+.loan-simple-row .expense-cell{text-align:right;white-space:nowrap}
+.loan-simple-head-row{border-top:0;font-size:.72rem;font-weight:900;color:var(--muted)}
+.loan-simple-head-row span:not(:first-child){text-align:right}
+.loan-simple-person{background:none;border:0;color:inherit;font:inherit;font-weight:700;text-align:left;cursor:pointer;padding:6px 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.loan-simple-amt{width:100%;min-height:34px;padding:3px 6px;border-radius:8px;font-size:16px;text-align:right}
+.loan-simple-total{font-weight:900;border-top:1.5px solid var(--sage-200)}
+.loan-simple-records{padding:2px 0 6px 12px;border-top:1px dashed var(--sage-200)}
+@media(max-width:520px){.loan-simple-row{grid-template-columns:minmax(0,1.1fr) .8fr .8fr .85fr 32px;font-size:.8rem;gap:4px}}
