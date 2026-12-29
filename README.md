@@ -933,3 +933,6 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 ## v59
 - Money → Expenses has one **Bank Transfer** item (sheet row 141, replacing the old “Transfer net” line): SL transfer net (sent + SL charge − LKR/manual rate) plus ALL bank charges — internal charges and charges on account-to-account transfers move out of Misc into this line, so Total Expenses/End Balance do not double-count or change.
 - A transfer recorded/adjusted manually in Bank (or typed in Money) is the same linked entry and falls into Bank Transfer expense automatically; tap the line to open Bank detail. Account-to-account principal between own accounts is not an expense, only its charge is.
+
+## v60
+- Variance tally restored in the Money Summary as one compact row: 💵 Total in hand (all accounts) · ⚖️ Variance tally (in hand − End Balance tally, ✓ everything recorded / expense or income not recorded?), tap goes to Bank. The Bank tab tally remains — both use the same calculation, so they always match.

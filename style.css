@@ -1616,3 +1616,10 @@ input[readonly],input:disabled{background:#eef1f4!important;border-color:#cbd5e1
 
 /* v58: Confirm & Freeze near month selector, right-side space */
 .money-month-nav .freeze-month-btn{margin-left:auto;flex:0 0 auto;white-space:nowrap;padding:6px 10px;font-size:.8rem;min-height:34px}
+
+/* v60 compact Variance tally in Money summary */
+.money-tally-compact{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;width:100%;text-align:left;border:1px solid var(--border,#d8e2da);border-radius:10px;padding:6px 9px;margin:0 0 8px;background:var(--surface-2,#f4f7f5);color:inherit;font:inherit;font-size:.84rem;cursor:pointer}
+.money-tally-compact small{color:var(--muted);font-size:.72rem}
+.money-tally-compact.tally-neg{background:#fdecea}
+.money-tally-compact.tally-pos{background:#e8f7ee}
+@media(prefers-color-scheme:dark){.money-tally-compact.tally-neg{background:#3a1d1d}.money-tally-compact.tally-pos{background:#17301f}}

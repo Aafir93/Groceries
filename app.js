@@ -53,7 +53,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v59";
+const APP_VERSION = "v60";
 const SEED_VERSION = 2;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -9156,7 +9156,8 @@ function endBalanceHeroHtml(ym, s) {
 }
 // Spacious summary card (previous layout): roomy rows below the
 // frozen header — Starting / Income / Expenses / End / Variance /
-// Budget Adjustment pending/confirmed label / Total in hand.
+// Budget Adjustment pending/confirmed label / Total in hand +
+// Variance tally (v60, compact, tap -> Bank).
 function moneySummaryCardHtml(ym, s) {
   if (moneyCatTab().key !== "all") return "";
   const future = isFutureMonth(ym);
@@ -9175,6 +9176,26 @@ function moneySummaryCardHtml(ym, s) {
       ? `<button type="button" class="summary-stat summary-stat-click" data-end-balance-month="${esc(ym)}" title="Tap: Total Expenses breakdown">${inner}</button>`
       : `<div class="summary-stat">${inner}</div>`;
   };
+  // v60: Variance tally restored in Money summary (compact):
+  // Total in hand (all bank accounts) vs End Balance tally.
+  // Same tallyVariance() as Bank tab — both stay in sync.
+  const inHand = inHandTotal();
+  const tally = tallyVariance();
+  const tallyHtml = `<button type="button"
+      class="money-tally-compact ${tally == null ? "" :
+        Math.abs(tally) > 0.005
+          ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}"
+      data-goto-bank title="Bank tab — accounts & balances">
+      <span>💵 Total in hand <strong>${inHand == null ? "—" :
+        mny(inHand, " SAR")}</strong></span>
+      <span>⚖️ Variance tally <strong class="${tally == null ? "" :
+        tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
+        tally == null ? "—" : mnySigned(tally, " SAR")}</strong>
+        <small>${tally == null ? "loading balances…"
+          : Math.abs(tally) <= 0.005 ? "✓ everything recorded"
+          : tally < 0 ? "expense not recorded?"
+          : "income not recorded?"}</small> ›</span>
+    </button>`;
   return `<div class="card summary-prev">
     <div class="summary-prev-head"><span>📊 Money Summary — ${esc(planLabel(ym))}</span><span class="meta">${s.plan?.livingWith?"Living: "+esc(s.plan.livingWith):""}</span></div>
     <button type="button" class="summary-hero summary-hero-click" data-end-balance-month="${esc(ym)}" title="Tap: Total Expenses breakdown — identify & edit instantly"><span>${future?"🔮 Projected End Balance":"⚖️ End Balance"} · tap: expenses ›</span>
@@ -9184,6 +9205,7 @@ function moneySummaryCardHtml(ym, s) {
       ${stat("Starting",s.starting)}${stat("Total Income",s.totalIncome)}
       ${stat("Total Expenses",s.totalExpenses,true)}${stat("End Balance",s.endBalance,true)}
     </div>
+    ${tallyHtml}
     <div class="bva-row bva-head"><span class="bva-name">Item</span><span class="bva-cell">Budget</span><span class="bva-cell">Actual</span><span class="bva-cell">Bal</span></div>
     ${budgetAdjustmentHtml(ym,s)}
   </div>`;
