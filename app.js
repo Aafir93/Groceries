@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v225";
+const APP_VERSION = "v226";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -11572,16 +11572,17 @@ function expenseWindowHtml(ym) {
   // v223: Actual AND planned loans appear here — a person with
   // an actual balance, or a planned borrow/give-back from this
   // month onward, shows even when this month itself is 0/0.
-  const loanRows = loanT.people.filter((pp) => {
+  const loanPeopleShown = loanT.people.filter((pp) => {
     const mv = loanPersonMonth(pp.person, ym, allMonths);
     return Math.abs(mv.budget) > 0.004 || Math.abs(mv.actual) > 0.004 ||
       Math.abs(pp.cumulative) > 0.004 ||
       Math.abs(pp.forecastBorrow) > 0.004 ||
       Math.abs(pp.forecastRepay) > 0.004;
-  }).map((pp) => {
+  });
+  const loanRows = loanPeopleShown.map((pp) => {
     const mv = loanPersonMonth(pp.person, ym, allMonths);
     const sw = /splitwise/i.test(pp.person);
-    return `<div class="loan-cf-row"><span class="expense-name">🤝 ${esc(pp.person)}</span>
+    return `<div class="loan-cf-row"><span class="expense-name">🤝 ${esc(pp.person)}<small class="loan-person-info">${loanRemainingHtml(pp)}</small></span>
       <span class="expense-cell">${loanCell(pp.person, "budget", mv.budget)}</span>
       <span class="expense-cell">${loanCell(pp.person, "actual", mv.actual)}</span>
       <span class="expense-cell ${monthEnd < 0 ? "neg" : ""}">${mny(monthEnd)}</span>
@@ -11603,6 +11604,7 @@ function expenseWindowHtml(ym) {
       <span>${mny(s.comp[49]?.budget || 0)}</span>
       <span>${mny(s.comp[49]?.actual || 0)}</span>
       <span class="${monthEnd < 0 ? "neg" : ""}">${mny(monthEnd)}</span><span></span></div>
+    ${loanRemainingTotalHtml(loanPeopleShown)}
     ${loanDetails.length ? `<div class="section-label" style="margin:8px 0 2px">Records</div>
       ${loanDetails.slice().reverse().map(loanRecordRowHtml).join("")}` : ""}
     ${frozen || isPastLoanMonth(ym) ? "" : loanInstantAddHtml(ym)}
@@ -12130,6 +12132,33 @@ function loanTotals(all, uptoYm) {
     forecastBorrow: sum("forecastBorrow"),
     forecastRepay: sum("forecastRepay") };
 }
+// v226: remaining loan balances (End Balance window + Loan tab).
+// Remaining to be paid = actual balance still owed (received
+// minus paid, when positive). Remaining to be adjusted in
+// expense = that amount not yet planned as give-back in the
+// budget/expense from the selected month onward — so a planned
+// settle already in the expense reduces it (Splitwise: balance
+// 158.20, planned give-back 158.20 next month -> adjust 0).
+function loanRemaining(p) {
+  const toPay = Math.max(round2(p.cumulative || 0), 0);
+  const planned = Math.max(round2(p.forecastRepay || 0), 0);
+  return { toPay, planned,
+    toAdjust: Math.max(round2(toPay - planned), 0) };
+}
+function loanRemainingHtml(p) {
+  const r = loanRemaining(p);
+  return `<span>Remaining to pay ${mny(r.toPay)} · To adjust in expense ${
+    mny(r.toAdjust)}</span>`;
+}
+function loanRemainingTotalHtml(people) {
+  const t = people.reduce((a, p) => {
+    const r = loanRemaining(p);
+    return { toPay: a.toPay + r.toPay, toAdjust: a.toAdjust + r.toAdjust };
+  }, { toPay: 0, toAdjust: 0 });
+  return `<div class="loan-remaining-total"><span>Remaining balance to be paid ${
+    mny(round2(t.toPay))}</span><span>Remaining to adjust in expense ${
+    mny(round2(t.toAdjust))}</span></div>`;
+}
 // v79: borrow/settle information under every loan person's
 // name (Loan tab + End Balance window, same line):
 //   Borrow +plan · Settle −plan   (Budget, selected month on)
@@ -12211,7 +12240,7 @@ function loanTabInfoHtml(p, all, ym) {
   return `<small class="loan-person-info"><span>Taken ${
     esc(taken || "—")} · Give back ${esc(give || "—")}</span><span>Paid ${
     mny(p.repaid || 0)}${paidDate ? " · " + esc(paidDate) : ""} · Balance ${
-    mny(p.cumulative || 0)}</span></small>`;
+    mny(p.cumulative || 0)}</span>${loanRemainingHtml(p)}</small>`;
 }
 // v79: Budget/Actual cell — the amount input edits the TOTAL
 // (type the full total); the ＋ beside it ADDS an amount to the
@@ -13133,6 +13162,7 @@ function loanView() {
         <span class="expense-cell ${endV < 0 ? "neg" : ""}">${mny(endV)}</span>
         <span></span>
       </div>
+      ${loanRemainingTotalHtml(rowsData.map(({ p }) => p))}
     </div>
   </div>`;
 }
