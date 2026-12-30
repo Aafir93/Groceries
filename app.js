@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v222";
+const APP_VERSION = "v223";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -11542,14 +11542,19 @@ function expenseWindowHtml(ym) {
     field, v,
     frozen || isPastLoanMonth(ym) || /splitwise/i.test(person));
   const monthEnd = loanMonthEndBalance(allMonths, ym);
+  // v223: Actual AND planned loans appear here — a person with
+  // an actual balance, or a planned borrow/give-back from this
+  // month onward, shows even when this month itself is 0/0.
   const loanRows = loanT.people.filter((pp) => {
     const mv = loanPersonMonth(pp.person, ym, allMonths);
-    return Math.abs(mv.budget) > 0.004 || Math.abs(mv.actual) > 0.004;
+    return Math.abs(mv.budget) > 0.004 || Math.abs(mv.actual) > 0.004 ||
+      Math.abs(pp.cumulative) > 0.004 ||
+      Math.abs(pp.forecastBorrow) > 0.004 ||
+      Math.abs(pp.forecastRepay) > 0.004;
   }).map((pp) => {
     const mv = loanPersonMonth(pp.person, ym, allMonths);
     const sw = /splitwise/i.test(pp.person);
-    return `<div class="loan-cf-row"><span class="expense-name">🤝 ${esc(pp.person)}
-        ${loanPersonInfoHtml(pp)}</span>
+    return `<div class="loan-cf-row"><span class="expense-name">🤝 ${esc(pp.person)}</span>
       <span class="expense-cell">${loanCell(pp.person, "budget", mv.budget)}</span>
       <span class="expense-cell">${loanCell(pp.person, "actual", mv.actual)}</span>
       <span class="expense-cell ${monthEnd < 0 ? "neg" : ""}">${mny(monthEnd)}</span>
@@ -11565,7 +11570,7 @@ function expenseWindowHtml(ym) {
     <div class="expense-section-head"><span>🤝 Loan cash flow — ${esc(planLabel(ym))}</span>
       <span>End Balance ${mny(monthEnd)}</span></div>
     <div class="loan-cf-row loan-cf-head"><span>Person · Month</span>
-      <span>Budget</span><span>Actual</span><span>End Bal</span><span></span></div>
+      <span>Planned</span><span>Actual</span><span>End Bal</span><span></span></div>
     ${loanRows}
     <div class="loan-cf-row loan-cf-total"><span>Loan total · ${esc(planLabel(ym))}</span>
       <span>${mny(s.comp[49]?.budget || 0)}</span>
@@ -12109,6 +12114,51 @@ function loanPersonInfoHtml(p) {
     mnySigned(-(p.forecastRepay || 0))}</span><span>Balance ${
     mny(p.cumulative || 0)} · Received ${mny(p.borrowed || 0)} · Paid ${
     mny(p.repaid || 0)}</span></small>`;
+}
+// v223: Loan tab ONLY, under the person's name — when taken,
+// when to give back, paid, balance. Nothing else. Dates come
+// from loan records when present, else from the plan months
+// (sheet history has months, not days).
+function loanTabInfoHtml(p, all, ym) {
+  const me = String(p.person).toLowerCase();
+  const details = loanDetailRecords().filter((e) =>
+    String(e.person || e.sub).toLowerCase() === me);
+  const fmtD = (t) => new Date(t).toLocaleDateString(undefined,
+    { day: "numeric", month: "short", year: "2-digit" });
+  const planFrom = /^\d{4}-\d{2}$/.test(ym || "") &&
+      ym > currentMonthKey() ? ym : currentMonthKey();
+  let taken = "", give = "", paidDate = "";
+  const actualTakes = details.filter((e) =>
+    e.kind === "borrowed" && e.status !== "forecast");
+  if (actualTakes.length)
+    taken = fmtD(actualTakes[actualTakes.length - 1].date);
+  const plannedGives = details.filter((e) =>
+    e.kind === "repayment" && e.status === "forecast" &&
+    (e.month || monthKeyOf(e.date || 0)) >= planFrom);
+  if (plannedGives.length) give = fmtD(plannedGives[0].date);
+  const actualPays = details.filter((e) =>
+    e.kind === "repayment" && e.status !== "forecast");
+  if (actualPays.length)
+    paidDate = fmtD(actualPays[actualPays.length - 1].date);
+  if (!taken || !give || !paidDate) {
+    for (const m of availableMoneyMonths()) {
+      if (!/^\d{4}-\d{2}$/.test(m)) continue;
+      const v = loanPersonMonth(p.person, m, all);
+      if (!taken && m <= ym && v.actual > 0.004) taken = planLabel(m);
+      if (!paidDate && m <= ym && v.actual < -0.004)
+        paidDate = planLabel(m);
+      if (!give && m >= planFrom && v.budget < -0.004 &&
+          !(/splitwise/i.test(p.person) &&
+            m !== shiftMonth(currentMonthKey(), 1)))
+        give = planLabel(m);
+    }
+  }
+  if (!give && Math.abs(p.cumulative || 0) <= 0.004 &&
+      (p.repaid || 0) > 0.004 && paidDate) give = paidDate;
+  return `<small class="loan-person-info"><span>Taken ${
+    esc(taken || "—")} · Give ${esc(give || "—")}</span><span>Paid ${
+    mny(p.repaid || 0)}${paidDate ? " · " + esc(paidDate) : ""} · Balance ${
+    mny(p.cumulative || 0)}</span></small>`;
 }
 // v79: Budget/Actual cell — the amount input edits the TOTAL
 // (type the full total); the ＋ beside it ADDS an amount to the
@@ -12737,21 +12787,29 @@ function loanDefaultDateStr(ym) {
 // + borrow / − repay. The record is a normal loanDetail posted
 // to Money, so it appears in both places instantly.
 function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
-  const budgetOnly = suffix === "window";
+  // v223: End Balance window — add a person + amount as Taken
+  // or Give back, Actual or Planned (Budget). A new person
+  // added here appears in the list above and in the Loan tab.
   const future = isFutureMonth(ym);
-  const budget = budgetOnly || future;
-  return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form" data-loan-instant-ym="${esc(ym)}"${budgetOnly ? ` data-loan-budget-only="1"` : ""}>
-      <div class="section-label loan-add-label">＋ Loan${budgetOnly ? " · Budget" : ""}</div>
-      <div class="loan-instant-row">
+  return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form" data-loan-instant-ym="${esc(ym)}">
+      <div class="section-label loan-add-label">＋ Loan</div>
+      <div class="loan-instant-row loan-instant-row-window">
         <label class="field">Person
           <input name="person" list="loan-persons-${esc(suffix)}" autocomplete="off"
             placeholder="Person name" value="${esc(presetPerson)}" ${presetPerson ? "readonly" : ""} required></label>
         <datalist id="loan-persons-${esc(suffix)}">${loanPersons().map((p) =>
           `<option value="${esc(p)}"></option>`).join("")}</datalist>
-        <label class="field">${budget ? "Add to Budget (SAR)" : "Add to Actual (SAR)"}
+        <label class="field">Amount (SAR)
           <input name="amount" type="text" data-amount-input
-            inputmode="decimal" placeholder="Add +500 / −500"
-            title="Adds to the person's current total — does not replace it" required></label>
+            inputmode="decimal" placeholder="500"
+            title="Amount taken or given back" required></label>
+        <label class="field">Type
+          <select name="loanAction">
+            ${future ? "" : `<option value="take-actual">Taken · Actual</option>
+            <option value="give-actual">Give back · Actual</option>`}
+            <option value="take-plan" ${future ? "selected" : ""}>Plan take · Budget</option>
+            <option value="give-plan">Plan give back · Budget</option>
+          </select></label>
         <button class="btn btn-primary" type="submit">＋ Add</button>
       </div>
     </form>`;
@@ -12767,24 +12825,28 @@ function bindLoanInstantAdd(root, ymOf) {
         ymOf() || form.dataset.loanInstantYm;
       const rawPerson = String(
         form.querySelector('[name="person"]')?.value || "").trim();
-      const signed = parseAmountInput(
+      const action = form.querySelector('[name="loanAction"]')?.value || "";
+      const rawAmt = parseAmountInput(
         form.querySelector('[name="amount"]')?.value);
+      const signed = action
+        ? (action.startsWith("give") ? -Math.abs(rawAmt) : Math.abs(rawAmt))
+        : rawAmt;
       if (isPastLoanMonth(ym)) { toast("🔒 Past month — frozen, no update"); return; }
       if (!rawPerson) { toast("Enter the person name"); return; }
       if (/splitwise/i.test(rawPerson)) {
         toast("Splitwise follows its bank-account balance in 🏦 Bank");
         return; }
       if (!Number.isFinite(signed) || Math.abs(signed) < 0.004) {
-        toast("Enter amount — + borrow, − repay"); return; }
+        toast(action ? "Enter the amount" : "Enter amount — + borrow, − repay"); return; }
       const person = loanPersons().find((p) =>
         p.toLowerCase() === rawPerson.toLowerCase()) || rawPerson;
       const ok = await addLoanDetail(form, {
         person, kind: signed < 0 ? "repayment" : "borrowed",
-        // End Balance window: Budget only, selected month —
-        // even the current month. Loan tab: forecast Budget,
-        // current Actual.
-        status: form.dataset.loanBudgetOnly || isFutureMonth(ym)
-          ? "forecast" : "actual",
+        // v223 End Balance window: Actual or Planned as chosen.
+        // Loan tab signed form: forecast Budget, current Actual.
+        status: action
+          ? (action.endsWith("plan") ? "forecast" : "actual")
+          : (isFutureMonth(ym) ? "forecast" : "actual"),
         date: loanDefaultDateStr(ym), amount: Math.abs(signed),
         currency: "SAR", post: "on", note: "" });
       if (ok) { state.loanExpandedPerson = person;
@@ -12981,7 +13043,7 @@ function loanView() {
     return `<div class="loan-simple-row">
         <span class="loan-simple-person-wrap"><button type="button" class="loan-simple-person"
           data-loan-person-toggle="${esc(p.person)}"
-          aria-expanded="${open}">${mine.length ? (open ? "▾ " : "▸ ") : ""}${esc(p.person)}</button>${loanPersonInfoHtml(p)}</span>
+          aria-expanded="${open}">${mine.length ? (open ? "▾ " : "▸ ") : ""}${esc(p.person)}</button>${loanTabInfoHtml(p, all, ym)}</span>
         <span class="expense-cell">${cell("budget", v.budget)}</span>
         <span class="expense-cell">${cell("actual", v.actual)}</span>
         <span class="expense-cell ${endV < 0 ? "neg" : ""}">${mny(endV)}</span>

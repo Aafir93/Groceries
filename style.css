@@ -2978,3 +2978,8 @@ html[data-theme="dark"] .month-today,
 html[data-theme="dark"] .month-now-btn{
   background:linear-gradient(135deg,#1d9d63,#147a4d);color:#ffffff;
 }
+
+/* v223: End Balance window loan add — Person · Amount · Type · Add */
+.loan-instant-row-window{grid-template-columns:1fr .7fr 1fr auto}
+.loan-instant-row-window .field select{min-height:34px;padding:4px 6px;font-size:16px;width:100%}
+@media(max-width:520px){.loan-instant-row-window{grid-template-columns:1fr 1fr}.loan-instant-row-window .btn{grid-column:1/-1}}
