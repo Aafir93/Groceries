@@ -2952,3 +2952,29 @@ html[data-theme="dark"] #food-bottom-slot .food-bottom-nav button.active{
   #food-bottom-slot .food-bottom-nav button{transition:none}
   #food-bottom-slot .food-bottom-nav button:active{transform:none}
 }
+
+/* v222: fast return to current month — 📍 Now beside every
+   month selector (Groceries/Dine Out, Petrol, Money, Loan and
+   Bank, which had none) whenever another month is shown, plus
+   a full-width Current month button at the top of the month
+   picker. Green gradient + white text, clear in both themes. */
+.month-today{
+  flex:none;border:0;cursor:pointer;border-radius:999px;
+  padding:8px 14px;min-height:38px;font:inherit;
+  font-weight:900;font-size:.86rem;color:#ffffff;
+  background:linear-gradient(135deg,#147a4d,#0e7c86);
+  box-shadow:0 6px 16px rgba(20,122,77,.35);
+}
+.month-today:active{transform:scale(.96)}
+.month-now-btn{
+  display:block;width:100%;border:0;cursor:pointer;
+  border-radius:12px;padding:11px 12px;margin:0 0 10px;
+  font:inherit;font-weight:900;font-size:.95rem;color:#ffffff;
+  background:linear-gradient(135deg,#147a4d,#0e7c86);
+  box-shadow:0 6px 16px rgba(20,122,77,.35);text-align:center;
+}
+.month-now-btn:active{transform:scale(.98)}
+html[data-theme="dark"] .month-today,
+html[data-theme="dark"] .month-now-btn{
+  background:linear-gradient(135deg,#1d9d63,#147a4d);color:#ffffff;
+}

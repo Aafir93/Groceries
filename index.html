@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=221">
+  <link rel="stylesheet" href="style.css?v=222">
 </head>
 <body>
 
@@ -107,13 +107,13 @@
 
     <main id="view" class="view" aria-live="polite"></main>
 
-    <!-- v221: Groceries | Dine Out bottom-fixed bar renders
+    <!-- v222: reserved Firestore system-doc IDs migrated to sys-* (Bank phone Set balance + catalogue marker); 📍 Now current-month return everywhere. v221: Groceries | Dine Out bottom-fixed bar renders
          here (direct child of #app-screen, outside the sticky
          budget slot whose backdrop-filter trapped fixed
          positioning at the top). Empty outside that section. -->
     <div id="food-bottom-slot"></div>
 
-    <!-- v221: Groceries/Dine Out only bottom-fixed, nothing hanging at top. v220: fixed-height shorter grocery boxes; Add item input fixed in freeze pane. v219: Groceries/Dine Out fixed modern bottom tab bar; Add/Shop/History stay under budget. v216: modern Grocery look (narrow boxes, small tabs under budget, clear contrast). v215: deterministic Electronics/catalogue restore (broken check before seed gate, retry, per-doc fallback). v214: current month open + 7-day grace, explicit Confirm & Freeze only. v213: Electronics/catalogue restore + one clear Add item input. v212: Money totals under each section, no separate total box. v211: narrow grocery boxes, small Add/Shop/History tabs,
+    <!-- v222: Groceries/Dine Out only bottom-fixed, nothing hanging at top. v220: fixed-height shorter grocery boxes; Add item input fixed in freeze pane. v219: Groceries/Dine Out fixed modern bottom tab bar; Add/Shop/History stay under budget. v216: modern Grocery look (narrow boxes, small tabs under budget, clear contrast). v215: deterministic Electronics/catalogue restore (broken check before seed gate, retry, per-doc fallback). v214: current month open + 7-day grace, explicit Confirm & Freeze only. v213: Electronics/catalogue restore + one clear Add item input. v212: Money totals under each section, no separate total box. v211: narrow grocery boxes, small Add/Shop/History tabs,
        Freeze always inside phone display, phone/PC session +
        listener self-heal. v210: tabs under the grocery
          budget inside #budget-slot (app.js groceryTabsHtml). -->
@@ -229,8 +229,8 @@
     <div id="expense-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=221"></script>
-  <script src="seed.js?v=221"></script>
-  <script type="module" src="app.js?v=221"></script>
+  <script src="config.js?v=222"></script>
+  <script src="seed.js?v=222"></script>
+  <script type="module" src="app.js?v=222"></script>
 </body>
 </html>

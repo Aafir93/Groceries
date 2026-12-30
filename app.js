@@ -54,10 +54,33 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v221";
+const APP_VERSION = "v222";
 const SEED_VERSION = 8;
-const SEED_MARKER_ID = "__seed_version__";
-const BUDGETS_MARKER_ID = "__budgets__";
+// v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
+// marker error): Firestore RESERVES document IDs matching
+// __.*__ — every write/read of __accounts__, __templates__,
+// __budgets__ and __seed_version__ failed server-side with
+// invalid-argument "Resource id ... is reserved". The PC only
+// LOOKED correct because its localStorage accounts backup
+// painted the balances; the phone, with no backup, honestly
+// showed "Set balance". System docs now use sys-* IDs (not
+// reserved). Legacy __.*__ docs are still READ from collection
+// snapshots if they exist, and migrated to sys-* once; all
+// writes go to sys-* only.
+const SEED_MARKER_ID = "sys-seed-version";
+const LEGACY_SEED_MARKER_ID = "__seed_version__";
+const BUDGETS_MARKER_ID = "sys-budgets";
+const LEGACY_BUDGETS_MARKER_ID = "__budgets__";
+const ACCOUNTS_DOC_ID = "sys-accounts";
+const LEGACY_ACCOUNTS_DOC_ID = "__accounts__";
+const TEMPLATES_DOC_ID = "sys-templates";
+const LEGACY_TEMPLATES_DOC_ID = "__templates__";
+const SYSTEM_DOC_IDS = new Set([SEED_MARKER_ID,
+  LEGACY_SEED_MARKER_ID, BUDGETS_MARKER_ID,
+  LEGACY_BUDGETS_MARKER_ID, ACCOUNTS_DOC_ID,
+  LEGACY_ACCOUNTS_DOC_ID, TEMPLATES_DOC_ID,
+  LEGACY_TEMPLATES_DOC_ID]);
+const isFirestoreReservedId = (id) => /^__.*__$/.test(String(id));
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
 
 const state = {
@@ -676,12 +699,12 @@ async function applyUndoPatch(patch) {
       else { const { id: _id, ...rest } = doc;
              ops.push(["set", docRef(col, id), rest]); }
     }
-  if (patch.accounts) ops.push(["set", docRef("money", "__accounts__"),
+  if (patch.accounts) ops.push(["set", docRef("money", ACCOUNTS_DOC_ID),
     sanitizeAccountsPayload(state.accounts, state.slBaseRate,
       state.splitwiseRolloverMonth || null),
     { merge: true }]);
   if ("templates" in patch) ops.push(["set",
-    docRef("money", "__templates__"),
+    docRef("money", TEMPLATES_DOC_ID),
     { templates: state.moneyTemplates }, { merge: true }]);
   if ("budgets" in patch) ops.push(["set",
     docRef("money", BUDGETS_MARKER_ID),
@@ -832,7 +855,10 @@ function journalLoad() {
       ["set","update","delete"].includes(e.kind) &&
       // v217 anti-shrink: a stale journaled catalogue delete must
       // never replay and shrink Products (551 -> 301 live).
-      !(e.kind === "delete" && e.path[e.path.length - 2] === "products")) : [];
+      !(e.kind === "delete" && e.path[e.path.length - 2] === "products") &&
+      // v222: a journaled write to a Firestore-reserved __.*__
+      // ID can never land — drop it instead of retrying forever.
+      !isFirestoreReservedId(e.path[e.path.length - 1])) : [];
   } catch (e) { return []; }
 }
 function journalSave(list) {
@@ -891,7 +917,8 @@ const journalSkipPath = (path) =>
     (path[0] === "families" || path[0] === "users")) ||
   (path[path.length - 2] === "products" &&
     (String(path[path.length - 1]).startsWith("seed_") ||
-     path[path.length - 1] === "__seed_version__"));
+     path[path.length - 1] === SEED_MARKER_ID ||
+     path[path.length - 1] === LEGACY_SEED_MARKER_ID));
 function journalHasSentinel(v, depth = 0) {
   if (!v || typeof v !== "object" || depth > 6) return false;
   if (v._methodName || v._delegate ||
@@ -1723,9 +1750,11 @@ function subscribeAll() {
       maybeMergeSeed(); // server confirmation may arrive metadata-only
       return;
     }
-    const marker = docs.find((d) => d.id === SEED_MARKER_ID);
+    const marker = docs.find((d) => d.id === SEED_MARKER_ID) ||
+      docs.find((d) => d.id === LEGACY_SEED_MARKER_ID);
     state.seedVersion = marker ? (Number(marker.seedVersion) || 0) : 0;
-    state.products = docs.filter((d) => d.id !== SEED_MARKER_ID)
+    state.products = docs.filter((d) =>
+      d.id !== SEED_MARKER_ID && d.id !== LEGACY_SEED_MARKER_ID)
       .sort(byName);
     state.productsLoaded = true;
     segregateGroceries();
@@ -1838,7 +1867,7 @@ async function loadAccounts(fid, attempt = 0) {
     // not definitive, the live snapshot decides that.
     const snap = await withTimeout(fb.fsMod.getDoc(
       fb.fsMod.doc(fb.db, "families", fid, "money",
-        "__accounts__")), 9000, "accounts load");
+        ACCOUNTS_DOC_ID)), 9000, "accounts load");
     if (gen !== accountsLoadGen || fid !== state.familyId ||
         !isOwner()) return;
     if (snap.exists() && hasAccountAnchors(snap.data().accounts))
@@ -1854,6 +1883,74 @@ async function loadAccounts(fid, attempt = 0) {
         accountsFetchInFlightFor === fid)
       accountsFetchInFlightFor = null;
   }
+}
+
+// v222: one-time migration of reserved-ID system docs to
+// sys-* IDs. Runs only on a SERVER money snapshot, owner-only.
+// Accounts: if sys-accounts has no anchors on the server but
+// this device knows them (legacy doc in the snapshot,
+// in-memory anchors, or this device's backup — the PC that
+// imported them), write them to sys-accounts once so the phone
+// loads balances from the server instead of "Set balance".
+// Templates/budgets migrate only from a legacy doc actually
+// present in the snapshot (never invent/overwrite). A device
+// with no anchors writes nothing. Failure shows the exact
+// error and retries after 30s; success is confirmed by the
+// next snapshot carrying sys-accounts.
+const systemDocMigrationDone = new Set();
+async function maybeMigrateSystemDocs(fid, docs) {
+  if (DEMO_MODE || !fb || !fid || fid !== state.familyId ||
+      !isOwner()) return;
+  const byId = (id) => docs.find((d) => d.id === id);
+  const write = async (kind, id, payload) => {
+    const key = fid + ":" + kind;
+    if (systemDocMigrationDone.has(key)) return;
+    systemDocMigrationDone.add(key);
+    try {
+      await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "families",
+        fid, "money", id), payload, { merge: true });
+      if (kind === "accounts")
+        toast("Bank balances synced to server \u2713 " +
+          "phone will load them now");
+    } catch (e) {
+      console.warn("system doc migration", kind, e);
+      toastExactError("Bank sync failed:", e);
+      setTimeout(() => systemDocMigrationDone.delete(key), 30000);
+    }
+  };
+  const sysAcct = byId(ACCOUNTS_DOC_ID);
+  if (!sysAcct || !hasAccountAnchors(sysAcct.accounts)) {
+    const legacy = byId(LEGACY_ACCOUNTS_DOC_ID);
+    const backup = readAccountsBackupFor(fid);
+    const source = hasAccountAnchors(legacy?.accounts) ? legacy
+      : hasAccountAnchors(state.accounts)
+        ? { accounts: state.accounts,
+            slBaseRate: state.slBaseRate,
+            splitwiseRolloverMonth:
+              state.splitwiseRolloverMonth }
+        : backup;
+    if (source && hasAccountAnchors(source.accounts)) {
+      const merged = mergeAccountsWithBackup(
+        sysAcct?.accounts || source.accounts,
+        source.accounts).accounts;
+      const accounts = hasAccountAnchors(merged)
+        ? merged : source.accounts;
+      await write("accounts", ACCOUNTS_DOC_ID,
+        sanitizeAccountsPayload(accounts,
+          Number(source.slBaseRate) > 0
+            ? Number(source.slBaseRate) : state.slBaseRate,
+          source.splitwiseRolloverMonth ||
+            state.splitwiseRolloverMonth));
+    }
+  }
+  const legacyTpl = byId(LEGACY_TEMPLATES_DOC_ID);
+  if (!byId(TEMPLATES_DOC_ID) && legacyTpl?.templates)
+    await write("templates", TEMPLATES_DOC_ID,
+      { templates: legacyTpl.templates });
+  const legacyBud = byId(LEGACY_BUDGETS_MARKER_ID);
+  if (!byId(BUDGETS_MARKER_ID) && legacyBud?.budgets)
+    await write("budgets", BUDGETS_MARKER_ID,
+      { budgets: legacyBud.budgets });
 }
 function ensureMoneySubscription() {
   if (DEMO_MODE || !fb) return;
@@ -1899,7 +1996,8 @@ function ensureMoneySubscription() {
     if (!snap.metadata?.fromCache &&
         !hasAccountAnchors(state.accounts) &&
         !hasAccountsBackupFor(fid)) {
-      const acctDoc = docs.find((d) => d.id === "__accounts__");
+      const acctDoc = docs.find((d) => d.id === ACCOUNTS_DOC_ID) ||
+        docs.find((d) => d.id === LEGACY_ACCOUNTS_DOC_ID);
       if (!acctDoc || !hasAccountAnchors(acctDoc.accounts)) {
         accountsServerMissingFor = fid;
         state.accountsLoadError = null;
@@ -1917,12 +2015,15 @@ function ensureMoneySubscription() {
     // accounts reset while the signature lived on) — balances
     // come from this snapshot.
     const snapHasAnchors = docs.some((d) =>
-      d.id === "__accounts__" && hasAccountAnchors(d.accounts));
+      (d.id === ACCOUNTS_DOC_ID ||
+       d.id === LEGACY_ACCOUNTS_DOC_ID) &&
+      hasAccountAnchors(d.accounts));
     if (!snapChanged("money:" + fid, docs) &&
         state.moneyLoaded && state.accountsLoaded &&
         (hasAccountAnchors(state.accounts) || !snapHasAnchors))
       return;
-    const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID);
+    const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID) ||
+      docs.find((d) => d.id === LEGACY_BUDGETS_MARKER_ID);
     if (marker && marker.budgets && typeof marker.budgets === "object")
       state.budgets = marker.budgets;
     state.monthPlans = {};
@@ -1930,10 +2031,20 @@ function ensureMoneySubscription() {
       if (d.id.startsWith(PLAN_DOC_PREFIX) && d.plan && d.plan.month)
         state.monthPlans[d.plan.month] = d.plan;
     }
-    const tpl = docs.find((d) => d.id === "__templates__");
+    const tpl = docs.find((d) => d.id === TEMPLATES_DOC_ID) ||
+      docs.find((d) => d.id === LEGACY_TEMPLATES_DOC_ID);
     if (tpl && tpl.templates)
       state.moneyTemplates = normalizeTemplates(tpl.templates);
-    const acct = docs.find((d) => d.id === "__accounts__");
+    const acct = docs.find((d) => d.id === ACCOUNTS_DOC_ID) ||
+      docs.find((d) => d.id === LEGACY_ACCOUNTS_DOC_ID);
+    // v222 migration: server snapshot has NO sys-accounts doc
+    // with anchors, but this device knows the balances (legacy
+    // doc in snapshot, in-memory anchors, or this device's
+    // backup — e.g. the PC that imported them). Write them to
+    // sys-accounts ONCE so every device (phone) loads them from
+    // the server. Never overwrites an existing sys-accounts.
+    if (!snap.metadata?.fromCache)
+      void maybeMigrateSystemDocs(fid, docs);
     if (acct && hasAccountAnchors(acct.accounts)) {
       // Fill any missing/invalid anchor from this phone's backup
       // (partial wipe) without overwriting a real server anchor,
@@ -1979,8 +2090,7 @@ function ensureMoneySubscription() {
     } else if (!state.accountsLoaded) {
       void loadAccounts(fid); // normal snapshot load
     }
-    state.money = docs.filter((d) => d.id !== BUDGETS_MARKER_ID &&
-        d.id !== "__templates__" && d.id !== "__accounts__" &&
+    state.money = docs.filter((d) => !SYSTEM_DOC_IDS.has(d.id) &&
         !d.id.startsWith(PLAN_DOC_PREFIX))
       .sort((a, b) => (b.date || 0) - (a.date || 0));
     state.moneyLoaded = true;
@@ -2124,8 +2234,7 @@ function createDocOptimistic(collection, data) {
   render();
   return { doc, promise };
 }
-const RESERVED_DOC_IDS = new Set(["__accounts__", "__templates__",
-  "__budgets__", "__seed_version__"]);
+const RESERVED_DOC_IDS = SYSTEM_DOC_IDS;
 function isReservedDocId(collection, id) {
   return RESERVED_DOC_IDS.has(id) ||
     (collection === "money" && String(id).startsWith(PLAN_DOC_PREFIX));
@@ -4354,6 +4463,10 @@ function monthPickerHtml(kind, months, selected, labelFn) {
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const pop = open ? `<div class="month-popover month-popover-short"
       role="dialog" aria-label="Choose month">
+    <button type="button" class="month-now-btn"
+      data-month-pick="${kind}|${currentMonthKey()}"
+      aria-current="${selected === currentMonthKey()}">
+      📍 Current month · ${esc(monthLabel(currentMonthKey()))}</button>
     <div class="month-year-row">
       <button type="button" class="month-year-arrow"
         data-month-year="${kind}|${pickerYear - 1}"
@@ -4459,7 +4572,7 @@ function foodMonthSelectorHtml() {
     <button type="button" class="month-arrow"
       data-food-month="1" aria-label="Next month">›</button>
     ${ym !== cur ? `<button type="button" class="month-today"
-      data-food-month="0">📍 Today</button>` : ""}
+      data-food-month="0" title="Back to current month">📍 Now</button>` : ""}
   </div>`;
 }
 // Last-6-months grocery vs dine-out summary strip; tap a month
@@ -7501,7 +7614,7 @@ function petrolMonthSelectorHtml() {
     <button type="button" class="month-arrow"
       data-petrol-month="1" aria-label="Next month">›</button>
     ${ym !== cur ? `<button type="button" class="month-today"
-      data-petrol-month="0">📍 Today</button>` : ""}
+      data-petrol-month="0" title="Back to current month">📍 Now</button>` : ""}
   </div>`;
 }
 function petrolFreezeBarHtml(ym) {
@@ -7967,7 +8080,7 @@ async function importBudgetData(data) {
         // rollover marker is never cleared by an import.
         const payload = sanitizeAccountsPayload(state.accounts,
           state.slBaseRate, state.splitwiseRolloverMonth);
-        await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+        await fb.fsMod.setDoc(docRef("money", ACCOUNTS_DOC_ID),
           payload, { merge: true });
       }
     }
@@ -8001,7 +8114,7 @@ async function importBudgetData(data) {
         tpl.aliases = state.moneyTemplates.aliases;
       state.moneyTemplates = tpl;
       if (!DEMO_MODE) {
-        try { await fb.fsMod.setDoc(docRef("money", "__templates__"),
+        try { await fb.fsMod.setDoc(docRef("money", TEMPLATES_DOC_ID),
           { templates: tpl }, { merge: true }); } catch (e) {}
       }
     }
@@ -9409,7 +9522,7 @@ function endBalanceChartHtml() {
 // balance + EVERY app transfer movement (v67, any date); imported
 // Excel transfers are ledgerOnly so history is not double-counted.
 // Editing a balance stores typed value minus existing movements.
-// Stored in money/__accounts__ (owner-only by rules).
+// Stored in money/sys-accounts (owner-only by rules).
 const DEFAULT_ACCOUNTS = [
   { id: "sab", name: "SAB", currency: "SAR", emoji: "🏦" },
   { id: "snb", name: "SNB", currency: "SAR", emoji: "🏦" },
@@ -9459,7 +9572,7 @@ function accountsReady() {
 // Account entries are built by spreading defaults/saved/backup
 // objects, so a missing anchorDate/emoji/slBaseRate could ride
 // along as undefined and kill Restore/saveAccounts. Every
-// __accounts__ write now goes through this whitelist sanitizer:
+// sys-accounts write now goes through this whitelist sanitizer:
 // only known fields, only defined finite values, no hasAnchor
 // or other in-memory-only keys.
 function sanitizeAccountForWrite(a) {
@@ -9588,7 +9701,7 @@ async function maybeHealAccounts() {
   try {
     const payload = sanitizeAccountsPayload(state.accounts,
       state.slBaseRate, state.splitwiseRolloverMonth);
-    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+    await fb.fsMod.setDoc(docRef("money", ACCOUNTS_DOC_ID),
       payload, { merge: true });
     console.warn("accounts doc was empty — healed from backup");
   } catch (e) { console.warn("accounts heal", e); }
@@ -9924,13 +10037,13 @@ async function saveAccounts() {
   try {
     const payload = sanitizeAccountsPayload(state.accounts,
       state.slBaseRate, state.splitwiseRolloverMonth);
-    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+    await fb.fsMod.setDoc(docRef("money", ACCOUNTS_DOC_ID),
       payload, { merge: true });
     endSave(true);
   } catch (err) {
     endSave(false);
     console.error(err);
-    toast("Accounts kept on this phone — check Firestore rules.");
+    toastExactError("Accounts not synced:", err);
   }
   render();
 }
@@ -9941,7 +10054,7 @@ async function saveAccountsMeta() {
   if (DEMO_MODE) { demoStore.save(); return; }
   if (!state.splitwiseRolloverMonth) return;
   try {
-    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+    await fb.fsMod.setDoc(docRef("money", ACCOUNTS_DOC_ID),
       { splitwiseRolloverMonth: state.splitwiseRolloverMonth },
       { merge: true });
   } catch (err) { console.warn("accounts marker", err); }
@@ -10264,7 +10377,7 @@ async function restoreKnownBalances() {
       "change.", "Restore balances")) return;
   await ensureAuthReady(state.user);
   const ref = fb.fsMod.doc(fb.db, "families",
-    DEFAULT_FAMILY_ID, "money", "__accounts__");
+    DEFAULT_FAMILY_ID, "money", ACCOUNTS_DOC_ID);
   let server = null, readError = null;
   try {
     const snap = await withTimeout(fb.fsMod.getDoc(ref),
@@ -10599,9 +10712,9 @@ async function saveTemplateCell(which, label, value, lkrValue) {
   state.moneyTemplates = tpl;
   if (DEMO_MODE) { demoStore.save(); render(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
   beginSave();
-  const ref = docRef("money", "__templates__");
+  const ref = docRef("money", TEMPLATES_DOC_ID);
   const _journalEntry = journalAdd("update",
-    ["families", state.familyId, "money", "__templates__"],
+    ["families", state.familyId, "money", TEMPLATES_DOC_ID],
     { templates: tpl }, true);
   try {
     const { updateDoc, FieldPath } = fb.fsMod;
@@ -10642,7 +10755,7 @@ function extractTemplatesFromImport(data) {
     throw new Error("Templates in that file are identical too");
   return tpl;
 }
-// Templates-only reset: writes ONLY money/__templates__. Month
+// Templates-only reset: writes ONLY money/sys-templates. Month
 // plans, accounts and everything else stay exactly as they are.
 async function importTemplatesOnly(data) {
   if (undoTxnDepth === 0 && !applyingUndo)
@@ -10654,7 +10767,7 @@ async function importTemplatesOnly(data) {
     tpl.aliases = state.moneyTemplates.aliases;
   state.moneyTemplates = tpl;
   if (DEMO_MODE) demoStore.save();
-  else await fb.fsMod.setDoc(docRef("money", "__templates__"),
+  else await fb.fsMod.setDoc(docRef("money", TEMPLATES_DOC_ID),
     { templates: tpl }, { merge: true });
   render();
   renderTemplatePopup();
@@ -10679,7 +10792,7 @@ async function handleTemplateResetFile(file) {
   }
 }
 // Accounts-only reset from the private Excel import file:
-// writes ONLY money/__accounts__ (anchors + SL rate, preserving
+// writes ONLY money/sys-accounts (anchors + SL rate, preserving
 // the Splitwise rollover marker). Plans/templates untouched.
 function extractAccountsFromImport(data) {
   const raw = data?.parameters?.accounts || data?.accounts || null;
@@ -10717,7 +10830,7 @@ async function importAccountsOnly(data) {
     await ensureAuthReady(state.user);
     await withTimeout(fb.fsMod.setDoc(
       fb.fsMod.doc(fb.db, "families", DEFAULT_FAMILY_ID,
-        "money", "__accounts__"), payload, { merge: true }),
+        "money", ACCOUNTS_DOC_ID), payload, { merge: true }),
       9000, "accounts restore write");
     try {
       localStorage.setItem(
@@ -10738,7 +10851,7 @@ async function importAccountsOnly(data) {
     state.accountsLoaded = true;
     if (slRate > 0) state.slBaseRate = slRate;
     backupAccounts();
-    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
+    await fb.fsMod.setDoc(docRef("money", ACCOUNTS_DOC_ID),
       payload, { merge: true });
   }
   render();
@@ -10826,7 +10939,7 @@ function ensureTemplateItemLine(plan, label, meta, which, ym) {
 }
 async function saveTemplatesWhole() {
   if (DEMO_MODE) { demoStore.save(); return; }
-  await fb.fsMod.setDoc(docRef("money", "__templates__"),
+  await fb.fsMod.setDoc(docRef("money", TEMPLATES_DOC_ID),
     { templates: state.moneyTemplates }, { merge: true });
 }
 // Add a NEW item in the Template: name + Money category +
@@ -12888,7 +13001,7 @@ function loanView() {
           aria-label="Previous month" title="${ym <= cur ? "Past months are frozen — not shown in Loan" : "Previous month"}">‹</button>
         <strong>${ym === cur ? "📍 " : ""}${esc(planLabel(ym))}</strong>
         <button type="button" class="month-arrow" data-loan-month="1" aria-label="Next month">›</button>
-        ${ym !== cur ? `<button type="button" class="btn btn-small" data-loan-today>📍 Today</button>` : ""}
+        ${ym !== cur ? `<button type="button" class="btn btn-small" data-loan-today class="month-today" title="Back to current month">📍 Now</button>` : ""}
       </div>
     </div>
     ${strip}
@@ -13286,7 +13399,10 @@ function bankView() {
       ${monthPickerHtml("money", monthsList, ym, planLabel)}
       <button type="button" class="month-arrow" data-money-month="1"
         aria-label="Next month">›</button>
-      
+      ${ym !== currentMonthKey()
+        ? `<button type="button" class="month-today"
+            data-money-month="0"
+            title="Back to current month">📍 Now</button>` : ""}
       <button type="button" class="btn btn-small btn-ghost money-icon-btn"
         data-money-undo ${undoStack.length ? "" : "disabled"}
         aria-label="Undo">↩</button>
@@ -13526,8 +13642,9 @@ function moneyView() {
         <button type="button" class="month-arrow" data-money-month="1"
           aria-label="Next month">›</button>
         
-        ${isCurrent ? "" : `<button type="button" class="btn btn-small btn-ghost"
-          data-money-month="0">Today</button>`}
+        ${isCurrent ? "" : `<button type="button" class="month-today"
+          data-money-month="0"
+          title="Back to current month">📍 Now</button>`}
         <button type="button" class="btn btn-small btn-ghost money-icon-btn"
           data-money-undo ${undoStack.length ? "" : "disabled"}
           title="Undo last change (Ctrl+Z)${undoStack.length
