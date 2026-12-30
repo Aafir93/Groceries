@@ -1,4 +1,6 @@
-# Our Family Basket — v205 (full v106 restored, fresh sync core)
+# Our Family Basket — v206 (full v106 restored, fresh sync core)
+
+v206: poisoned legacy journal entries (money plan / families / users stuck x37 "(not null)") dropped on load; known-owner workspace loads regardless of journal/listener errors — never torn down to retry screen.
 
 v205: journal families already-exists / users null entries no longer block workspace — top-level families/users replay as null-stripped merge, invalid/null journal entries dropped, replay continues past permanent errors.
 

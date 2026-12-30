@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v205";
+const APP_VERSION = "v206";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -891,7 +891,7 @@ function recoverFirestoreInternalAssertion(err) {
   if (!isFirestoreInternalAssertion(err)) return false;
   try {
     const raw = localStorage.getItem(OUTBOX_KEY);
-    if (raw) localStorage.setItem(OUTBOX_KEY + ":backup:v205", raw);
+    if (raw) localStorage.setItem(OUTBOX_KEY + ":backup:v206", raw);
   } catch (e) {}
   scheduleOutboxRetry(1000); // journal replay resends kept writes
   return true;
@@ -1164,6 +1164,24 @@ function loadOutbox() {
       // them pin Syncing… and block workspace load.
       const e = cleanJournalEntry(rawEntry);
       if (!e) { changed = true; continue; }
+      // v206: drop ALL poisoned legacy journal entries — the
+      // screenshot's money/__plan_2026-12, families/our-family
+      // and users/<uid> stuck at x37 "(not null)" (fid != the
+      // torn-down null familyId). System docs (top-level
+      // families/users, money plans) already exist exact on the
+      // server; a legacy entry that failed repeatedly can never
+      // land and must not pin Syncing… or block workspace load.
+      // Fresh v206 writes are stamped v:206 and kept.
+      const _att = Number(e.attempts) || 0;
+      const _err = String(e.lastError || "");
+      const _systemDoc = isTopDocPath(e.path) ||
+        (e.collection === "money" &&
+         String(e.docId || "").startsWith("__plan_"));
+      if (!e.v && (_att >= 10 ||
+          /not null|already-exists|invalid-argument/i.test(_err) ||
+          (_systemDoc && _att >= 3))) {
+        changed = true; continue;
+      }
       // Old-persistence assertion: clear the stale error/backoff
       // so the kept write replays immediately on memory cache.
       if (isFirestoreInternalAssertion(e.lastError)) {
@@ -1262,7 +1280,7 @@ function journalWrite(kind, collection, docId, data, fid, path) {
   let clean = null;
   try { clean = data == null ? null
     : JSON.parse(JSON.stringify(data)); } catch (e) { return null; }
-  const entry = cleanJournalEntry({ id: uid(),
+  const entry = cleanJournalEntry({ id: uid(), v: 206,
     uid: state.user.uid, fid, collection, docId, kind,
     data: clean, at: Date.now(), path: path || null,
     attempts: 0, lastError: null, nextRetryAt: 0 });
@@ -1396,7 +1414,8 @@ function outboxDetail() {
     .filter((e) => !e.uid || e.uid === state.user.uid)
     .slice(0, 3)
     .map((e) => e.collection + "/" + e.docId + " @" + e.fid +
-      (e.fid !== state.familyId ? " (not " + state.familyId + ")" : "") +
+      (state.familyId && e.fid !== state.familyId
+        ? " (not " + state.familyId + ")" : "") +
       (e.attempts ? "×" + e.attempts : "") +
       (e.lastError ? ":" + e.lastError : ""))
     .join(", ");
@@ -2746,11 +2765,32 @@ function armWorkspaceWatchdog(attempt, user, ms) {
       state.workspaceLoading = false;
       return;
     }
+    // v206: known owner in our-family — workspace loads
+    // regardless of journal/listener state. Never tear it down
+    // to the retry screen; subscriptions keep retrying and the
+    // family snapshot confirms when it lands.
+    if (state.familyId === DEFAULT_FAMILY_ID && state.role &&
+        isKnownOwnerIdentity(user)) {
+      state.workspaceLoading = false;
+      state.workspaceError = null;
+      render();
+      return;
+    }
     failWorkspaceLoading(attempt);
   }, ms);
 }
 function failUnconfirmedWorkspace(fid) {
   if (fid !== state.familyId) return;
+  // v206: known owner + our-family loads regardless of journal
+  // or a family-listener error — keep the workspace, resubscribe.
+  if (fid === DEFAULT_FAMILY_ID && state.user &&
+      isKnownOwnerIdentity(state.user)) {
+    state.workspaceLoading = false;
+    state.workspaceError = null;
+    scheduleSharedResubscribe(fid, "family");
+    render();
+    return;
+  }
   try {
     if (state.user) sessionStorage.setItem(
       "fgDirectOwnerFailed:" + state.user.uid, fid);
@@ -3026,6 +3066,7 @@ async function resolveFamily(user, options = {}) {
     WORKSPACE_USER_TIMEOUT_MS;
   const loadingTimeoutMs = options.loadingTimeoutMs ??
     WORKSPACE_LOADING_TIMEOUT_MS;
+  loadOutbox(); // v206: purge poisoned legacy journal first
   const attempt = ++workspaceResolveAttempt;
   const deadline = Date.now() + loadingTimeoutMs;
   const stale = () => attempt !== workspaceResolveAttempt;
@@ -3220,6 +3261,22 @@ async function resolveFamily(user, options = {}) {
   }
 
   if (stale()) return false;
+  // v206: known owner loads our-family regardless of probe /
+  // journal outcome (explicit shared switch still wins above).
+  if (isKnownOwnerIdentity(user) &&
+      (!explicit || explicit === user.uid ||
+       explicit === DEFAULT_FAMILY_ID)) {
+    const profile = { username: user.username,
+      email: user.email || "", joinedAt: Date.now() };
+    const adopted = await adoptFamily(DEFAULT_FAMILY_ID,
+      { ownerUid: user.uid, members: [user.uid],
+        memberProfiles: { [user.uid]: profile } },
+      user, { attempt, role: "owner", unconfirmed: true,
+        persistMemberships: false });
+    if (adopted && !stale())
+      armWorkspaceWatchdog(attempt, user, 20000);
+    return adopted;
+  }
   clearWorkspaceWatchdog();
   state.familyId = null; state.role = null;
   state.workspaceLoading = false;
