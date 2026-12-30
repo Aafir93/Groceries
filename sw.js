@@ -1,14 +1,78 @@
-// v202 fresh: network-first shell, never cache Firebase APIs.
-const CACHE="family-groceries-v202";
-const SHELL=["./","./index.html","./style.css?v=202","./app.js?v=202","./config.js?v=202","./seed.js?v=202","./manifest.json","./icons/icon-192.png","./icons/icon-512.png"];
-self.addEventListener("install",e=>{e.waitUntil(caches.open(CACHE)
-  .then(c=>Promise.all(SHELL.map(u=>fetch(new Request(u,{cache:"reload"}))
-    .then(r=>{if(r.ok)return c.put(u,r)})))).then(()=>self.skipWaiting()))});
-self.addEventListener("activate",e=>{e.waitUntil(caches.keys()
-  .then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k))))
-  .then(()=>self.clients.claim()))});
-self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
-  if(e.request.method!=="GET"||/googleapis|gstatic|firebase/.test(u.hostname))return;
-  e.respondWith(fetch(e.request,{cache:"no-store"}).then(r=>{
-    const c=r.clone();caches.open(CACHE).then(x=>x.put(e.request,c));return r;
-  }).catch(()=>caches.match(e.request).then(r=>r||caches.match("./index.html"))))});
+// Our Family Basket service worker.
+// Caches ONLY the app shell (HTML/CSS/JS/icons) so the app opens
+// instantly and offline. Firebase / Google API requests are never
+// cached here — Firestore is memory-only (v96); data comes from the server.
+//
+// Bump CACHE_VERSION whenever you change app files, so phones
+// pick up the new version.
+const CACHE_VERSION = "family-groceries-v203";
+const APP_SHELL = [
+  "./",
+  "./index.html",
+  "./style.css?v=203",
+  "./app.js?v=203",
+  "./config.js?v=203",
+  "./seed.js?v=203",
+  "./manifest.json",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png"
+];
+
+self.addEventListener("install", (event) => {
+  // v93: fetch the shell with cache:"reload" so a stale HTTP
+  // cache can never seed the new cache with old code, then
+  // activate immediately (no waiting for all tabs to close).
+  event.waitUntil(
+    caches.open(CACHE_VERSION)
+      .then((cache) => Promise.all(APP_SHELL.map((url) =>
+        fetch(new Request(url, { cache: "reload" }))
+          .then((resp) => {
+            if (!resp.ok)
+              throw new Error(url + " " + resp.status);
+            return cache.put(url, resp);
+          }))))
+      .then(() => self.skipWaiting())
+  );
+});
+
+// v93: page asks a waiting worker to activate now; the page
+// then clears stale caches and reloads once.
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SKIP_WAITING")
+    self.skipWaiting();
+});
+
+// v93: clear ALL stale app caches on activate, then claim.
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(
+        keys.filter((k) => k !== CACHE_VERSION).map((k) => caches.delete(k))
+      ))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+
+  // Never intercept Firebase / Google APIs or non-GET requests.
+  const isApi =
+    url.hostname.endsWith("googleapis.com") ||
+    url.hostname.endsWith("gstatic.com") ||
+    url.hostname.endsWith("firebaseio.com") ||
+    url.hostname.endsWith("firebaseapp.com");
+  if (event.request.method !== "GET" || isApi) return;
+
+  // App shell: NETWORK-FIRST (cache fallback offline). Cache-first
+  // kept shared editors on an old app version, which looked like
+  // "live editing is not updating". Fresh code when online always.
+  event.respondWith(
+    fetch(event.request, { cache: "no-store" }).then((resp) => {
+      const copy = resp.clone();
+      caches.open(CACHE_VERSION).then((c) => c.put(event.request, copy));
+      return resp;
+    }).catch(() => caches.match(event.request)
+      .then((cached) => cached || caches.match("./index.html")))
+  );
+});
