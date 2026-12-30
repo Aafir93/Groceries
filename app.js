@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v230";
+const APP_VERSION = "v231";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -984,6 +984,10 @@ async function journalWrite(kind, ref, data, opts) {
       : kind === "update" ? journalRaw.updateDoc(ref, sendData)
       : opts ? journalRaw.setDoc(ref, sendData, opts)
              : journalRaw.setDoc(ref, sendData);
+    // v231: a timed-out write may still land later; ack then
+    // so replay never re-sends it over a newer edit.
+    Promise.resolve(write).then(() => journalAck(entry?.id),
+      () => {});
     const out = await journalTimeout(write, 20000, path.join("/"));
     journalAck(entry?.id);
     return out;
@@ -1018,7 +1022,19 @@ async function journalReplay(force = false) {
             });
           const sd = snap?.exists() ? snap.data() : null;
           const serverAt = Number(sd?._syncAt || sd?.updatedAt || 0);
-          if (serverAt > e.at) { journalAck(e.id); continue; }
+          // v231 ROOT FIX: user docs (items/history/dineout/
+          // money entries) are NEVER dropped as "stale". Device
+          // clocks differ and derived auto-writes from a stale
+          // phone stamped newer _syncAt, silently discarding
+          // PC entries (cable/chicken/bread never reached the
+          // server, tally stayed -94.07). Replay is idempotent
+          // (client-id set / merge update / delete). Only
+          // whole-doc system docs keep the stale guard.
+          const isSystemDoc = e.path[e.path.length-2] === "money" &&
+            (String(e.path[e.path.length-1]).startsWith("sys-") ||
+             String(e.path[e.path.length-1]).startsWith(PLAN_DOC_PREFIX));
+          if (isSystemDoc && serverAt > e.at) {
+            journalAck(e.id); continue; }
           if (e.kind !== "delete" && sd && serverAt === e.at) {
             journalAck(e.id); continue; // already landed
           }
@@ -1028,12 +1044,18 @@ async function journalReplay(force = false) {
           : e.merge ? journalRaw.setDoc(ref, e.data || {},
               { merge: true })
             : journalRaw.setDoc(ref, e.data || {});
+        Promise.resolve(write).then(() => journalAck(e.id),
+          () => {});
         await journalTimeout(write, 20000, e.path.join("/"));
         journalAck(e.id);
       } catch (err) {
         const code = String(err?.code || err?.message || "");
-        if (/already-exists|invalid-argument|not-found/.test(code)) {
-          journalAck(e.id); continue; // can never land; drop
+        // v231: only a delete of an already-gone doc is done.
+        // not-found/invalid on a user entry must not silently
+        // discard it — keep journaled and surface via Syncing.
+        if (/already-exists/.test(code) ||
+            (e.kind === "delete" && /not-found/.test(code))) {
+          journalAck(e.id); continue;
         }
         const list = journalLoad();
         const cur = list.find((x) => x.id === e.id);
@@ -1517,8 +1539,16 @@ async function forceSyncRefresh(reason = "resume", opts = {}) {
       // Kill the zombie socket: disable+enable forces a fresh
       // Firestore connection; queued journal writes resume on
       // enable, nothing is discarded.
+      // v231: replay pending writes FIRST and never cycle the
+      // network while journal writes are pending/in flight —
+      // cycling stranded PC writes until they timed out and
+      // were dropped as stale, so phone never saw them.
+      if (typeof journalReplay === "function")
+        await Promise.race([journalReplay(true),
+          new Promise((r) => setTimeout(r, 6000))]);
       try {
-        if (fb.fsMod.disableNetwork && fb.fsMod.enableNetwork) {
+        if (!journalPendingCount() &&
+            fb.fsMod.disableNetwork && fb.fsMod.enableNetwork) {
           await withTimeout(fb.fsMod.disableNetwork(fb.db),
             2500, "sync network off").catch(() => {});
           await withTimeout(fb.fsMod.enableNetwork(fb.db),
@@ -6661,6 +6691,13 @@ function syncFoodPoolMirror() {
   if ((!isOwner() && !DEMO_MODE) || foodMirrorWriting) return;
   if (!state.moneyLoaded || !state.historyLoaded ||
       !state.dineoutLoaded) return;
+  // v231: a stale device must not overwrite the shared mirror
+  // (or revert PC food totals): only mirror from fresh server
+  // snapshots with no pending journal writes.
+  if (!DEMO_MODE && (journalPendingCount() ||
+      ["money","history","dineout"].some((n) =>
+        Date.now() - Number(state.sync[n]?.serverAt || 0) > 90000)))
+    return;
   // Mirror EVERY month with data so editors can view past months'
   // pool too, not only the current month.
   const months = {};
@@ -7979,9 +8016,16 @@ async function finishShopping() {
       for (const i of bought) bumpBoughtCount(i, false);
       demoStore.save();
     } else {
+      // v231 optimistic: show trip + clear checked NOW; the
+      // journal guarantees delivery. Before, a hung batch
+      // showed "Could not finish" while journal entries were
+      // still pending, so entries looked lost / were re-entered.
+      const tripId = uid();
+      state.history.unshift({ id: tripId, ...trip });
+      state.items = state.items.filter((i) => !i.checked);
       const { writeBatch, increment } = fb.fsMod;
       const batch = writeBatch(fb.db);
-      batch.set(docRef("history", uid()), trip);
+      batch.set(docRef("history", tripId), trip);
       for (const i of done) batch.delete(docRef("items", i.id));
       for (const i of bought) {
         if (i.productId) {
@@ -7989,7 +8033,11 @@ async function finishShopping() {
             { boughtCount: increment(1) });
         }
       }
-      await batch.commit();
+      batch.commit().catch((err) => {
+        console.warn("finish shopping sync", err);
+        toast("🛒 Saved — syncing to phone…");
+        void journalReplay(true);
+      });
     }
     if (remainingAfter != null) {
       toast(remainingAfter >= 0
@@ -8003,7 +8051,7 @@ async function finishShopping() {
     render();
   } catch (err) {
     console.error(err);
-    toast("Could not finish — check your connection and try again.");
+    toast("Saved on this device — will sync automatically.");
   }
 }
 
