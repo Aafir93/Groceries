@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=207">
+  <link rel="stylesheet" href="style.css?v=208">
 </head>
 <body>
 
@@ -77,9 +77,6 @@
         <span class="net-badge" title="Connection">
           <span id="net-dot" class="net-dot"></span>
           <span id="net-text"></span>
-          <span id="net-detail" hidden></span>
-          <button id="sync-retry" type="button" hidden
-            title="Force sync now">⟳ Retry</button>
         </span>
         <button id="share-button" class="btn btn-small btn-ghost-light" type="button"
                 title="Sharing & people">👥</button>
@@ -106,16 +103,16 @@
         🏦 Bank</button>
     </div>
     </div>
+    <div id="budget-slot" class="budget-slot"></div>
+
+    <main id="view" class="view" aria-live="polite"></main>
+
     <nav class="tab-bar" aria-label="Main">
       <button type="button" data-tab="add"><span class="tab-icon">➕</span>Add</button>
       <button type="button" data-tab="shop"><span class="tab-icon">🛒</span>Shop
         <span id="list-badge" class="tab-badge" hidden></span></button>
       <button type="button" data-tab="history"><span class="tab-icon">🧾</span>History</button>
     </nav>
-    <div id="budget-slot" class="budget-slot"></div>
-
-    <main id="view" class="view" aria-live="polite"></main>
-
   </div>
 
   <!-- Auto-save indicator: Saving… / ✓ Saved -->
@@ -226,8 +223,8 @@
     <div id="expense-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=207"></script>
-  <script src="seed.js?v=207"></script>
-  <script type="module" src="app.js?v=207"></script>
+  <script src="config.js?v=208"></script>
+  <script src="seed.js?v=208"></script>
+  <script type="module" src="app.js?v=208"></script>
 </body>
 </html>

@@ -1,20 +1,6 @@
-# Our Family Basket — v207 (full v106 restored, fresh sync core)
+# Our Family Basket — v208 (exact v95 restored + live sync)
 
-v207: grocery All items boxed list, every item with a clear ＋ button; Add/Shop/History tabs frozen on top; Groceries/Dine Out tabs frozen at bottom; pending families/our-family journal cleared, system docs (families/users) never journaled.
-
-v206: poisoned legacy journal entries (money plan / families / users stuck x37 "(not null)") dropped on load; known-owner workspace loads regardless of journal/listener errors — never torn down to retry screen.
-
-v205: journal families already-exists / users null entries no longer block workspace — top-level families/users replay as null-stripped merge, invalid/null journal entries dropped, replay continues past permanent errors.
-
-v204: seed journal entries dropped, auto seed writes stopped, exact Money plan guard/import restored, old-persistence assertion ignored with journal replay on memory cache.
-
-Exactly the v106 appearance, features and figures. Only the sync
-core is fresh: Firestore memory cache only (no IndexedDB layer),
-every write journaled in localStorage before sending, removed
-only on server ack, replayed on load/online/focus/Retry.
-Publish: app.js, index.html, style.css, sw.js, README.md
-
-# Our Family Basket — your own installable family app
+> **v208:** Exact pre-30-Dec v95 app restored from git commit b029e59 — same UI, same entries/features (Template, End Balance window, Loan, Bank, freeze). ONLY sync changed: Firestore memory cache (no persistent IndexedDB to corrupt or clear) + durable localStorage write journal replayed until server ack, so phone/PC/shared-editor updates sync live and cannot be lost by closing the app. No UI/entry changes. Data overwritten during 30 Dec still needs the explicit restore listed in the handoff; this build does not silently rewrite data.
 
 **Groceries & Dine Out • Petrol • Money • Loan • Bank** — Groceries & Dine Out is the only shareable tab; Petrol, Money, Loan and Bank are owner-only.
 
@@ -22,7 +8,7 @@ A shared family grocery list that:
 
 - installs on iPhone/Android home screens like a real app (it's a PWA),
 - syncs live between family members' phones,
-- app shell opens offline; data syncs live; durable persistence + outbox journal since v101,
+- keeps working offline and syncs when you're back online,
 - has three top-level sections — **🛒 Groceries & Dine Out**
   (the only shareable tab; inner **🛒 Groceries**
   Add/Shop/History + **🍽️ Dine Out**, one shared
@@ -48,20 +34,6 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
-> **v106:** Firestore `INTERNAL ASSERTION FAILED: Unexpected state` (seen on both phone and PC, grocery stuck in the journal) now self-recovers: the outbox journal is preserved verbatim (plus a backup copy), the device switches to memory cache for 7 days and reloads once, then journal replay resends the kept write to the server so it reaches the other device. IndexedDB is not deleted. A journal entry already carrying the assertion error starts the next load directly in memory mode.
->
-> **v105:** Phone grocery stuck on Syncing… fixed — outbox replay no longer skips a hung in-flight write forever, retries on a timer and on focus/online, force-replay ignores backoff, entries replay to their captured workspace, and the header shows the exact pending journal entry + workspace + error with a **⟳ Retry** button. Writes time out with `deadline-exceeded` instead of hanging silently.
->
-> **v104:** Live status is based on server snapshots + the outbox journal only — stale `hasPendingWrites` metadata (seen as "pending family, products" with no journal entry and no write error) no longer pins the header on Syncing…; it is shown only as a `metadata-pending` diagnostic in the header badge title and owner Bank line. Syncing… means the journal holds an un-acked write; Live means every relevant collection has a server snapshot and the journal is empty.
->
-> **v103:** Family/products pending requeue stopped — exact sync write errors are surfaced (toast once per label+code, header badge title, owner Bank diagnostic: pending collections, journal entries, last error) instead of swallowed into console. Outbox journal coalesces to one entry per document, replay skips writes still in flight and backs off failures (attempts/error recorded on the entry); food-pool mirror, seed merge/marker, category segregation and pending categories/budget writes back off instead of requeueing the identical failing write every load.
->
-> **v102:** No more unchanged writes on load — food-pool mirror and category list compare canonically (Firestore key order made JSON.stringify mismatch every load, rewriting the family doc and pinning "pending family/products"); seed marker writes only when the seed version advances, seed items use deterministic ids, and unchanged generic edits write nothing. Pending now means a real edit only.
->
-> **v97:** Shared Groceries & Dine Out live sync hardened both ways (owner ↔ editor): short header status (Live / Syncing… / Connecting… / Offline, Live only after server snapshots for family/products/items/history/dineout), shared listener errors resubscribe with backoff, returning to the app/coming online refreshes a stale stream, grocery adds use client-id optimistic docs so they cannot vanish before ack, and "Saved" is never claimed while a write is still pending. Firestore stays memory-only (v96); Money/Petrol/Loan/Bank remain owner-only.
->
-> **v96:** Firestore IndexedDB persistence disabled entirely (memory-only cache) after the owner phone kept showing Bank balances "missing" from a stuck persistent cache; old Firestore persistence databases are deleted once on first v96 load (Firebase Auth login preserved), and owner balances load from the server snapshot on each cold start. Trade-off: Firestore data no longer loads offline.
->
 > **v95:** Owner Bank balances still "missing" on one phone while loaded on the server: auto-clear corrupt Firestore persistence once (terminate + clearIndexedDbPersistence + reload, online + known owner + our-family only), preserving Firebase Auth login; one-time marker prevents reload loops.
 >
 > **v94:** Bank Restore/save accounts writes sanitized — no undefined fields can fail Firestore with invalid-argument (whitelist account fields, finite rate/marker only, `ignoreUndefinedProperties`); Restore falls back to a direct server read if the local cache read fails.
@@ -1198,15 +1170,3 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 ## v87
 - Settings: Theme Dark / White / System inside Settings; Change password collapsed until tapped. Added working Text size (Normal/Large), Amounts (2 decimals/Whole), Start tab (Last used/Groceries/Money), and Notifications enable/test.
 - Top tabs: one horizontal row, drag with mouse or swipe left/right on touch; a drag/swipe does not select a tab on release.
-
-## v98
-- All tabs (Groceries, Dine Out, Petrol, Money, Loan, Bank) share one Live/Syncing/Reconnecting/Offline header status. Owner Money listener errors resubscribe with backoff; returning to the app/coming online resubscribes shared + Money when stale. Pending writes stay visible as Syncing until the server confirms.
-
-## v99
-- Live status no longer sticks on Syncing… while data is present: one pending/server stamp per collection (family, products, items, history, dineout, money), pending derived from those stamps only (not the save counter), Firestore waitForPendingWrites clears a stuck pending stamp once writes are acked, server stamps survive same-workspace resubscribes, and "no snapshot for 20s" (normal when nothing changed) no longer triggers a resubscribe. Asset stamps bumped to v99 everywhere (index + service worker shell were still v97).
-
-## v100
-- Header Syncing… no longer sticks: Syncing shows only for a recent write (<10s); once every collection (family, products, items, history, dineout, and money for the owner) has a server snapshot the header is Live even if one collection's pending stamp is stale. The pending collection name + age are shown in the header badge title and the owner Bank diagnostic line. Asset stamps bumped to v100.
-
-## v101
-- PC/phone same-email sync fixed at the root: durable Firestore persistence re-enabled (persistentLocalCache + multi-tab manager) and NEVER cleared — v95/v96 cache deletion could destroy un-acked phone writes. Durable outbox journal (localStorage) records every Grocery/Dine Out/shared doc write with workspace fid captured at edit time, removed only on server ack, replayed on load/online to the same workspace (newer server version wins). Honest pending: header shows Syncing… until ack however long (v100 10s mask reverted), close warning while pending, no false "saved on this phone" toasts. Owner workspace our-family direct; Groceries & Dine Out shared both ways, Money/Petrol/Loan/Bank owner-only. Asset stamps v101.

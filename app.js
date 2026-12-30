@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v207";
+const APP_VERSION = "v208";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -88,8 +88,6 @@ const state = {
                fromAccount: "sab", toAccount: "sl-bank" },
   expandedMoneyId: null,
   categories: null,        // [{name, emoji}] custom list, or null = defaults
-  serverCategories: null,  // v103: categories as stored on family doc
-  serverBudget: null,      // v103: monthlyBudget as stored on family doc
   expandedItemId: null,    // list row with inline details open
   expandedProductId: null, // product row with inline details open
   expandedDineoutId: null, // dine-out row with inline details open
@@ -137,12 +135,7 @@ const state = {
   familyDocLoaded: false,  // categories/budget snapshot has arrived
   productsLoaded: false,   // products snapshot has arrived
   seedVersion: 0,          // catalogue seed version already merged
-  sync: {},                // v100 collection -> {at, fromCache, pending,
-                           // pendingSince, serverAt} for EVERY collection
-  sharedServerAt: {},      // shared collection -> last SERVER snap
-  sharedSyncError: null,   // last shared listener error code
-  moneyServerAt: 0,        // owner money -> last SERVER snap
-  moneySyncError: null,    // last money listener error code
+  sync: {},                // collection -> {at, fromCache, pending}
   memberships: [],         // [{familyId,label,role}] known workspaces
   workspaceError: null,    // set when workspace setup truly fails
   workspaceLoading: false, // bounded by the resolve watchdog
@@ -457,8 +450,6 @@ function amountDialog({ title, message, value = "", okLabel = "Save",
 //  undo survives a reload in the same tab session.
 // ============================================================
 let savePending = 0;
-let savePendingSince = 0; // oldest in-flight save start
-let lastLocalWriteAt = 0; // v100: most recent local write start
 let saveHideTimer = null;
 let saveStuckTimer = null;
 const SAVE_INDICATOR_TIMEOUT_MS = 8000;
@@ -476,40 +467,25 @@ function setSaveIndicator(text, cls = "", hideAfter = 0) {
   }, hideAfter);
 }
 function beginSave() {
-  if (!savePending) savePendingSince = Date.now();
-  lastLocalWriteAt = Date.now();
   savePending++;
-  // v99: a new write invalidates any pending-writes settle check
-  // started before it; the pending snapshot stamp re-checks.
-  pendingWritesCheckGen++;
   setSaveIndicator("Saving…", "saving");
   // A Firestore write can stay pending a long time (offline /
   // slow ack). The indicator must never sit on "Saving…" for
   // minutes: after the timeout the change is on this phone and
   // syncing in the background — say so and clear the pill.
   clearTimeout(saveStuckTimer);
-  // v97: never claim "Saved" while the write is still pending —
-  // that hid phone->PC sync failures. Header shows Syncing…
-  // until Firestore acks (snapshot hasPendingWrites clears).
   saveStuckTimer = setTimeout(() => {
-    if (!savePending) return;
-    // v104: same basis as the header — Syncing… only while the
-    // journal holds an un-acked write. A hung non-journaled
-    // save promise clears the pill without claiming "Saved".
-    if (outboxPendingCount() > 0)
-      setSaveIndicator("Syncing…", "saving");
-    else setSaveIndicator("");
-    renderNet();
+    if (savePending)
+      setSaveIndicator(journalPendingCount()
+        ? "Syncing…" : "✓ Saved",
+        journalPendingCount() ? "saving" : "saved", 3200);
   }, SAVE_INDICATOR_TIMEOUT_MS);
-  renderNet();
 }
 function endSave(ok = true) {
   savePending = Math.max(0, savePending - 1);
-  if (!savePending) savePendingSince = 0;
-  renderNet();
   if (savePending) return;
   clearTimeout(saveStuckTimer);
-  if (ok && outboxPendingCount() > 0)
+  if (ok && journalPendingCount())
     setSaveIndicator("Syncing…", "saving");
   else if (ok) setSaveIndicator("✓ Saved", "saved", 1800);
   else setSaveIndicator("⚠️ Could not save", "save-error", 3200);
@@ -692,9 +668,26 @@ async function applyUndoPatch(patch) {
   if ("budgets" in patch) ops.push(["set",
     docRef("money", BUDGETS_MARKER_ID),
     { budgets: state.budgets }, { merge: true }]);
-  await journaledBatch(ops);
+  const writeBatch = fb?.fsMod?.writeBatch;
+  if (writeBatch) {
+    for (let n = 0; n < ops.length; n += 400) {
+      const batch = writeBatch(fb.db);
+      for (const [kind, ref, data, opts] of ops.slice(n, n + 400)) {
+        if (kind === "delete") batch.delete(ref);
+        else if (opts) batch.set(ref, data, opts);
+        else batch.set(ref, data);
+      }
+      await batch.commit();
+    }
+  } else {
+    for (const [kind, ref, data, opts] of ops) {
+      if (kind === "delete") await fb.fsMod.deleteDoc(ref);
+      else if (opts) await fb.fsMod.setDoc(ref, data, opts);
+      else await fb.fsMod.setDoc(ref, data);
+    }
+  }
   if ("familyBudget" in patch)
-    await journaledUpdateDoc(familyDocRef(),
+    await fb.fsMod.updateDoc(familyDocRef(),
       { monthlyBudget: state.budget === null ? 0 : state.budget });
   syncFoodPoolMirror();
   render();
@@ -780,941 +773,297 @@ function bindAutoSaveForm(form, collect, save) {
 }
 const autoSaveHintHtml = "";
 
-// ---------- v104: Live = server snapshots + journal only ----------
-// v104: diagnostic showed "pending family, products" metadata
-// with NO journal entry and NO write error, yet the header sat
-// on Syncing… (v101 counted hasPendingWrites stamps forever).
-// That metadata stamp is stale/unactionable on its own: every
-// real generic write is journaled before it is sent and leaves
-// the journal only on ack, and failures surface as errors
-// (v103). So the header now ignores hasPendingWrites stamps:
-// Syncing… only while the outbox journal holds an un-acked
-// write; Live once every relevant collection has delivered a
-// server snapshot and the journal is empty. Pending metadata
-// is still named in the badge title / Bank diagnostic as
-// "metadata-pending" for diagnosis, but never blocks Live.
-// ---------- v100: all-tabs live-sync status + reconnect ----------
-// v100: header still said Syncing… on v99. Diagnosis: ONE
-// collection's hasPendingWrites stamp can stay pending long
-// after every collection has delivered a server snapshot
-// (e.g. a family-doc mirror write whose ack metadata snapshot
-// is missed, or a write promise that never settles). That one
-// stale stamp must not pin the header. Now Syncing… shows
-// ONLY for a recent write (<10s: pending stamp younger than
-// 10s, or a local write started <10s ago while a collection
-// is pending); once every relevant collection has a server
-// snapshot the header is Live even if an old pending stamp
-// remains. The pending collection(s) + age are named in the
-// header badge title and the owner Bank diagnostic line, so a
-// screenshot shows exactly which collection is pending.
-// v99 root cause of "Syncing… stuck although data is there":
-// (1) the header counted the global savePending counter, so ONE
-// write promise that never settled (ack lost while the data
-// itself landed) pinned Syncing… forever; (2) every resubscribe
-// reset ALL server stamps, and the stale check treated "no
-// snapshot for 20s" (normal when nothing changed) as stale, so
-// focus/visibility kept resubscribing and wiping the stamps;
-// (3) money stamped pending/server separately from the shared
-// collections. Now: ONE stamp per collection (family, products,
-// items, history, dineout, money) with pendingSince + serverAt,
-// pending derived from those stamps only, Firestore's own
-// waitForPendingWrites() as the ack authority that clears a
-// stuck pending stamp, and server stamps survive a same-
-// workspace resubscribe (reset only on workspace switch).
-// Groceries & Dine Out (family doc, products, items, history,
-// dineout) must update BOTH ways live: owner -> editor and
-// editor -> owner. Firestore listeners do that, but a listener
-// that errors is DEAD (no more snapshots) and an iOS PWA
-// suspended in the background can return with a stale stream —
-// both looked like "phone and PC not syncing". So: (1) a short
-// header status (Live / Syncing… / Connecting… / Offline),
-// (2) shared listener errors resubscribe with backoff, and
-// (3) returning to the app / coming online resubscribes when
-// the last server snapshot is stale. Memory-only cache (v96)
-// stays: no stale phone data can mask the server.
-const SHARED_SYNC_COLLECTIONS =
-  ["family", "products", "items", "history", "dineout"];
-const ALL_SYNC_COLLECTIONS = [...SHARED_SYNC_COLLECTIONS, "money"];
-let sharedRetryTimer = null;
-let sharedRetryAttempt = 0;
-let lastSharedResubscribeAt = 0;
-let subscribedAt = 0; // when current listeners were (re)started
-let pendingWritesCheckGen = 0;
-let pendingWritesChecking = false;
-// v103: exact write errors, surfaced — never swallowed. Auto
-// writes (food-pool mirror, category list, seed merge, category
-// segregation, outbox replay) used to fail into console.warn
-// only, then requeue on the next load/snapshot, pinning
-// "pending family/products" with no visible cause. Every such
-// failure now records label + Firestore error code, toasts once
-// per label+code, and shows in the header badge title and the
-// owner Bank diagnostic line; each auto-write also backs off
-// instead of requeueing the identical failing write.
-let lastSyncWriteError = null; // {label, code, at}
-const syncWriteErrorToasted = new Set();
-// v106: Firestore INTERNAL ASSERTION FAILED (Unexpected state)
-// on BOTH phone and PC, e.g. "Sync failed: items/<id>
-// (FIRESTORE (10.12.2) INTERNAL ASSERTION FAILED: Unexpected
-// state)". That is the persistent-cache layer corrupting its
-// own state; retrying writes against it never recovers and the
-// journaled grocery never reaches the other device. Recovery:
-// preserve the outbox journal exactly as-is (localStorage,
-// untouched), switch this device to memory cache, reload once,
-// and let journal replay re-send the kept write to the server.
-// IndexedDB is NOT deleted (v95/v96 deletion destroyed
-// un-acked writes) — memory mode simply stops using it. The
-// flag expires after 7 days so durable persistence is retried;
-// if it asserts again, recovery re-arms itself.
-const FS_MEMORY_ONLY_KEY = "fgFirestoreMemoryOnly:v106";
-const FS_RECOVERY_RELOADED_KEY = "fgFirestoreRecoveryReloaded:v106";
-let firestoreMemoryOnly = false; // set by initFirebase
-function isFirestoreInternalAssertion(err) {
-  const text = String((err && (err.message || err.code)) || err || "");
-  return /INTERNAL ASSERTION FAILED|Unexpected state/i.test(text);
-}
-function firestoreMemoryOnlyActive() {
-  try {
-    const at = Number(localStorage.getItem(FS_MEMORY_ONLY_KEY) || 0);
-    if (at && Date.now() - at < 7 * 24 * 3600 * 1000) return true;
-    if (at) localStorage.removeItem(FS_MEMORY_ONLY_KEY);
-  } catch (e) {}
-  // A journal entry that already failed with the assertion
-  // (recorded before this build / on the other device profile)
-  // means persistent cache is broken here too: go straight to
-  // memory mode on this load, no failed retry first.
-  try {
-    return loadOutbox().some((e) =>
-      isFirestoreInternalAssertion(e.lastError));
-  } catch (e) { return false; }
-}
-function recoverFirestoreInternalAssertion(err) {
-  if (!isFirestoreInternalAssertion(err)) return false;
-  try {
-    const raw = localStorage.getItem(OUTBOX_KEY);
-    if (raw) localStorage.setItem(OUTBOX_KEY + ":backup:v206", raw);
-  } catch (e) {}
-  scheduleOutboxRetry(1000); // journal replay resends kept writes
-  return true;
-}
-window.addEventListener("unhandledrejection", (ev) => {
-  recoverFirestoreInternalAssertion(ev.reason);
-});
-function noteSyncWriteError(label, err) {
-  // v204: assertion is from the OLD persistent cache; memory
-  // cache + journal replay is the recovery — no scary toast,
-  // no stuck error detail, just resend via the live SDK.
-  if (isFirestoreInternalAssertion(err)) {
-    recoverFirestoreInternalAssertion(err); return null;
+// ---------- online / offline indicator ----------
+function renderNet() {
+  const online = navigator.onLine;
+  for (const [dot, text] of [["#net-dot", "#net-text"],
+                             ["#login-net-dot", "#login-net-text"]]) {
+    const d = $(dot), t = $(text);
+    if (d) d.classList.toggle("offline", !online);
+    if (t) t.textContent = !online ? "Offline"
+      : journalPendingCount() ? "Syncing…" : "";
   }
-  const code = (err && (err.code || err.message)) || "error";
-  lastSyncWriteError = { label, code: String(code), at: Date.now() };
-  console.error("sync write failed:", label, err);
-  const key = label + "|" + code;
-  if (!syncWriteErrorToasted.has(key)) {
-    syncWriteErrorToasted.add(key);
-    toast("⚠️ Sync failed: " + label + " (" + code +
-          ") — kept safe, will retry");
-  }
-  renderNet();
-  recoverFirestoreInternalAssertion(err);
-  return lastSyncWriteError;
 }
-function syncWriteErrorDetail() {
-  return lastSyncWriteError
-    ? lastSyncWriteError.label + ":" + lastSyncWriteError.code : "";
-}
-// v99: single stamp writer for every collection. A server
-// snapshot (fromCache=false) proves Live for that collection;
-// a pending stamp records when the oldest un-acked write was
-// first seen so a stuck one can be detected and cleared.
-function stampSync(name, snap) {
-  const now = Date.now();
-  const prev = state.sync[name] || {};
-  const pending = !!snap?.metadata?.hasPendingWrites;
-  const fromCache = !!snap?.metadata?.fromCache;
-  state.sync[name] = {
-    at: now, fromCache, pending,
-    pendingSince: pending ? (prev.pendingSince || now) : 0,
-    serverAt: fromCache ? (prev.serverAt || 0) : now
-  };
-  if (!fromCache) {
-    state.lastSyncAt = now;
-    if (SHARED_SYNC_COLLECTIONS.includes(name)) {
-      state.sharedServerAt[name] = now;
-      if (SHARED_SYNC_COLLECTIONS
-          .every((n) => state.sharedServerAt[n])) {
-        state.sharedSyncError = null;
-        sharedRetryAttempt = 0;
-      }
-    }
-    if (name === "money") {
-      state.moneyServerAt = now;
-      state.moneySyncError = null;
-      moneyRetryAttempt = 0;
-    }
-  }
-  if (pending) checkPendingWritesSettled();
-  renderNet();
-}
-// v100: which collections are pending right now (diagnosis),
-// regardless of age. Money counts for the owner only.
-function pendingSyncCollections() {
-  return ALL_SYNC_COLLECTIONS.filter((n) =>
-    state.sync[n]?.pending &&
-    (n !== "money" || state.role === "owner"));
-}
-function pendingSyncDetail(now = Date.now()) {
-  return pendingSyncCollections().map((n) => {
-    const since = state.sync[n]?.pendingSince || 0;
-    const age = since ? Math.max(0, Math.round((now - since) / 1000)) : 0;
-    return n + " " + age + "s";
-  }).join(", ");
-}
-// v104: Syncing… is based on the journal only. A
-// hasPendingWrites metadata stamp with no journal entry and
-// no error (seen for family/products) is stale and must not
-// block Live; a real un-acked generic write is always in the
-// journal until Firestore acks it. savePending (a write
-// promise in flight this session) likewise no longer pins
-// the header — the save pill still reports that edit, and
-// beforeunload still warns while either is outstanding.
-function anySyncPending() {
-  return outboxPendingCount() > 0;
-}
-function allServerSnapshots() {
-  return SHARED_SYNC_COLLECTIONS
-      .every((n) => state.sharedServerAt[n]) &&
-    (state.role !== "owner" || !!state.moneyServerAt);
-}
-// v99: Firestore itself knows when every pending write has been
-// acked. If that settles while a stamp still says pending (ack
-// metadata snapshot missed / write promise hung), clear stamps
-// that were pending when the check started — data is on the
-// server, so Syncing… must end. Newer pending writes re-check.
-function checkPendingWritesSettled() {
-  if (DEMO_MODE || !fb?.fsMod?.waitForPendingWrites ||
-      pendingWritesChecking || !navigator.onLine) return;
-  pendingWritesChecking = true;
-  const gen = pendingWritesCheckGen;
-  const startedAt = Date.now();
-  let settled;
-  try { settled = fb.fsMod.waitForPendingWrites(fb.db); }
-  catch (e) { pendingWritesChecking = false; return; }
-  Promise.resolve(settled).then(() => {
-    pendingWritesChecking = false;
-    if (gen !== pendingWritesCheckGen) {
-      // A save began during the check: re-check once its pending
-      // stamp lands (or now, if it already has).
-      if (anySyncPending()) checkPendingWritesSettled();
-      return;
-    }
-    let cleared = false;
-    for (const n of ALL_SYNC_COLLECTIONS) {
-      const st = state.sync[n];
-      if (st?.pending && st.pendingSince &&
-          st.pendingSince <= startedAt) {
-        st.pending = false; st.pendingSince = 0; cleared = true;
-      }
-    }
-    if (cleared && !outboxPendingCount() && savePending &&
-        savePendingSince && savePendingSince <= startedAt) {
-      // The write landed; only its promise hung. Unstick the
-      // save pill too instead of showing Syncing… forever.
-      savePending = 0; savePendingSince = 0;
-      clearTimeout(saveStuckTimer);
-      setSaveIndicator("✓ Saved", "saved", 1800);
-    }
-    renderNet();
-  }).catch((err) => {
-    pendingWritesChecking = false;
-    noteSyncWriteError("pending-writes check", err);
-  });
-}
-function sharedSyncStatus() {
-  if (DEMO_MODE || !state.user || !state.familyId) return "";
-  if (!navigator.onLine) return "Offline";
-  if (state.sharedSyncError ||
-      (state.role === "owner" && state.moneySyncError))
-    return "Reconnecting…";
-  // v104: Live = every relevant collection has a server
-  // snapshot AND the journal is empty. Stale hasPendingWrites
-  // metadata (family/products, no journal, no error) is
-  // ignored here and only shown as a diagnostic label.
-  if (anySyncPending()) return "Syncing…";
-  return allServerSnapshots() ? "Live" : "Connecting…";
-}
+window.addEventListener("online", renderNet);
+window.addEventListener("offline", renderNet);
 
-// ---------- v101: durable outbox journal ----------
-// Every generic doc write (Groceries/Dine Out items, products,
-// history, dineout, money entries) is journaled in localStorage
-// BEFORE the Firestore write, with the workspace fid captured at
-// edit time. The entry is removed only when Firestore acks.
-// On load / back online, un-acked entries replay to the SAME
-// workspace, so a phone edit made offline or before a slow ack
-// still reaches PC / the shared editor. Nothing ever clears
-// this journal except an ack (or a newer server version).
-const OUTBOX_KEY = "fgOutbox:v101";
-// v204: catalogue seed writes are NOT user data. Old seed
-// journal entries (products/seed_* + marker) pinned Syncing…
-// forever when they asserted/failed — drop them on sight and
-// never journal seed writes again. Real grocery/dine-out/
-// money writes are untouched.
-const isSeedJournalEntry = (e) => !!e &&
-  e.collection === "products" &&
-  (String(e.docId || "").startsWith("seed_") ||
-   e.docId === "__seed_version__");
-// v205: journal entries for the top-level families/{fid} and
-// users/{uid} docs blocked workspace load forever: a replayed
-// workspace-create set (no merge) hit already-exists / rules
-// denial on the EXISTING doc, and users entries could carry
-// null fields (familyId/username/memberships) or null path
-// segments. Replay now MERGES those docs, null/invalid fields
-// and entries are dropped, and one bad entry never blocks the
-// rest of the journal or the workspace.
-const JOURNAL_KINDS = new Set(["set","update","delete",
-  "arrayUnion","arrayRemove"]);
-const badSeg = (v) => typeof v !== "string" || !v.trim() ||
-  v === "null" || v === "undefined";
-function journalPathOf(e) {
-  if (Array.isArray(e.path) && e.path.length)
-    return e.path;
-  if (!badSeg(e.fid) && !badSeg(e.collection) && !badSeg(e.docId))
-    return ["families", e.fid, e.collection, e.docId];
-  return null;
-}
-const isTopDocPath = (path) => Array.isArray(path) &&
-  path.length === 2 &&
-  (path[0] === "families" || path[0] === "users");
-// Strip null/undefined values (deep, plain objects/arrays) so a
-// merge replay can never null-out familyId/username/members/
-// foodPool on the server doc. Empty objects are dropped too.
-function stripNulls(v) {
-  if (Array.isArray(v)) {
-    const a = v.map(stripNulls).filter((x) => x !== undefined);
-    return a;
-  }
-  if (v && typeof v === "object") {
-    const o = {};
-    for (const [k, val] of Object.entries(v)) {
-      if (val === null || val === undefined) continue;
-      const c = stripNulls(val);
-      if (c === undefined) continue;
-      if (c && typeof c === "object" && !Array.isArray(c) &&
-          !Object.keys(c).length) continue;
-      o[k] = c;
-    }
-    return o;
-  }
-  return v;
-}
-// Validate + normalise one journal entry; null = drop it.
-function cleanJournalEntry(e) {
-  if (!e || typeof e !== "object") return null;
-  if (badSeg(e.id) || !JOURNAL_KINDS.has(e.kind)) return null;
-  const path = journalPathOf(e);
-  if (!path || path.length % 2 !== 0 || path.some(badSeg))
-    return null;
-  if (e.uid != null && badSeg(e.uid)) return null;
-  if (isSeedJournalEntry(e)) return null;
-  // v207: NO system journal. Top-level families/{fid} and
-  // users/{uid} docs (food-pool mirror, categories, budget,
-  // freeze flag, user pointer) are derived/system state that
-  // already exists on the server — journaling them pinned
-  // Syncing… (families/our-family x2) and blocked workspace.
-  // Drop existing entries on load and never journal new ones;
-  // the direct write still runs. Membership arrayUnion/
-  // arrayRemove (join/leave) is a real user action: kept.
-  if (isTopDocPath(path) && e.kind !== "arrayUnion" &&
-      e.kind !== "arrayRemove") return null;
-  e.path = path;
-  e.collection = path[path.length - 2];
-  e.docId = path[path.length - 1];
-  if (path[0] === "families") e.fid = path[1];
-  else if (badSeg(e.fid)) e.fid = state.familyId || "our-family";
-  if (e.kind === "delete") { e.data = null; return e; }
-  if (!e.data || typeof e.data !== "object" ||
-      Array.isArray(e.data)) return null;
-  if (isTopDocPath(path)) {
-    // Top-level families/users: merge-only, no null fields.
-    if (e.kind === "set") e.kind = "update";
-    e.data = stripNulls(e.data);
-    if (path[0] === "users" && Array.isArray(e.data.memberships))
-      e.data.memberships = e.data.memberships.filter(
-        (m) => m && !badSeg(m.familyId));
-    if (!Object.keys(e.data).length) return null;
-  }
-  return e;
-}
-function loadOutbox() {
+
+// ============================================================
+//  v208 live-sync journal (ONLY change from v95 besides the
+//  memory cache below and version stamps; UI/entries exact).
+//  Every Firestore write is recorded in localStorage BEFORE
+//  it is sent and removed only on server ack. On load /
+//  online / focus it replays to the path captured at edit
+//  time, so a phone edit reaches PC + shared editor live and
+//  cannot be lost by closing the app or a hung write.
+//  Derived system docs (families/users top docs, catalogue
+//  seed) are never journaled: they already exist on the
+//  server and journaling them pinned Syncing… on 30 Dec.
+// ============================================================
+const JOURNAL_KEY = "fgOutbox:v208";
+let journalRaw = null; // unwrapped Firestore write functions
+let journalReplaying = false;
+const journalInFlight = new Map(); // entry id -> startedAt
+function journalLoad() {
   try {
-    // Migrate stuck writes journaled by the fresh v200-v202 build.
-    for (const k of ["fgOutbox:v201", "fgOutbox:v200"]) {
-      const old = JSON.parse(localStorage.getItem(k) || "[]");
-      if (Array.isArray(old) && old.length) {
-        const cur = JSON.parse(localStorage.getItem(OUTBOX_KEY) || "[]");
-        for (const o of old) if (o && o.col && o.id)
-          cur.push({ id: uid(), uid: state.user?.uid || null,
-            fid: o.fid || "our-family", collection: o.col,
-            docId: o.id, kind: o.data === null ? "delete"
-              : o.merge === false ? "set" : "update",
-            data: o.data, at: o.at || Date.now(), attempts: 0,
-            lastError: null, nextRetryAt: 0 });
-        localStorage.setItem(OUTBOX_KEY, JSON.stringify(cur));
-        localStorage.removeItem(k);
-      }
-    }
-    const raw = localStorage.getItem(OUTBOX_KEY);
-    const list = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(list)) return [];
-    let changed = false;
-    const kept = [];
-    for (const rawEntry of list) {
-      // v205: drop invalid/null entries (bad path segments,
-      // null data, unknown kind, seed) instead of letting
-      // them pin Syncing… and block workspace load.
-      const e = cleanJournalEntry(rawEntry);
-      if (!e) { changed = true; continue; }
-      // v206: drop ALL poisoned legacy journal entries — the
-      // screenshot's money/__plan_2026-12, families/our-family
-      // and users/<uid> stuck at x37 "(not null)" (fid != the
-      // torn-down null familyId). System docs (top-level
-      // families/users, money plans) already exist exact on the
-      // server; a legacy entry that failed repeatedly can never
-      // land and must not pin Syncing… or block workspace load.
-      // Fresh v206 writes are stamped v:206 and kept.
-      const _att = Number(e.attempts) || 0;
-      const _err = String(e.lastError || "");
-      const _systemDoc = isTopDocPath(e.path) ||
-        (e.collection === "money" &&
-         String(e.docId || "").startsWith("__plan_"));
-      if (!e.v && (_att >= 10 ||
-          /not null|already-exists|invalid-argument/i.test(_err) ||
-          (_systemDoc && _att >= 3))) {
-        changed = true; continue;
-      }
-      // Old-persistence assertion: clear the stale error/backoff
-      // so the kept write replays immediately on memory cache.
-      if (isFirestoreInternalAssertion(e.lastError)) {
-        e.lastError = null; e.nextRetryAt = 0; changed = true;
-      }
-      // v205: an entry already failed already-exists on a
-      // top-level doc is done — the doc exists; replay merge
-      // below is only for entries not yet proven landed.
-      if (isTopDocPath(e.path) &&
-          String(e.lastError || "").includes("already-exists")) {
-        changed = true; continue;
-      }
-      kept.push(e);
-    }
-    if (changed) {
-      try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(kept)); }
-      catch (e) {}
-    }
-    return kept;
+    const list = JSON.parse(localStorage.getItem(JOURNAL_KEY) || "[]");
+    return Array.isArray(list) ? list.filter((e) => e &&
+      Array.isArray(e.path) && e.path.length % 2 === 0 &&
+      e.path.every((s) => typeof s === "string" && s &&
+        s !== "null" && s !== "undefined") &&
+      ["set","update","delete"].includes(e.kind)) : [];
   } catch (e) { return []; }
 }
-function saveOutbox(list) {
-  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list)); }
-  catch (e) { console.warn("outbox save", e); }
+function journalSave(list) {
+  try { localStorage.setItem(JOURNAL_KEY, JSON.stringify(list)); }
+  catch (e) { console.warn("journal save", e); }
 }
-function outboxPendingCount() {
+// One-time salvage from today's (30 Dec) journals: keep only
+// real user docs (items/history/dineout/money entries,
+// products non-seed, invites); drop system/seed/plan/account/
+// template entries that poisoned sync. Their data restore is
+// a separate, explicit step — never a silent journal replay.
+function journalSalvageOld() {
+  try {
+    if (localStorage.getItem(JOURNAL_KEY)) return;
+    const kept = [];
+    const _keys = [];
+    for (let i = 0; i < localStorage.length; i++)
+      _keys.push(localStorage.key(i));
+    for (const k of _keys) {
+      if (!k.startsWith("fgOutbox:") || k === JOURNAL_KEY) continue;
+      let old = [];
+      try { old = JSON.parse(localStorage.getItem(k) || "[]"); }
+      catch (e) {}
+      for (const e of Array.isArray(old) ? old : []) {
+        const path = Array.isArray(e?.path) ? e.path
+          : e?.fid && e?.collection && e?.docId
+            ? ["families", e.fid, e.collection, e.docId] : null;
+        if (!path || path.length !== 4 || path[0] !== "families")
+          continue;
+        const col = path[2], id = String(path[3]);
+        if (!["items","history","dineout","money","products"]
+            .includes(col)) continue;
+        if (id.startsWith("__") || id.startsWith("seed_")) continue;
+        if (!["set","update","delete"].includes(e.kind)) continue;
+        if (e.kind !== "delete" &&
+            (!e.data || typeof e.data !== "object")) continue;
+        kept.push({ id: uid(), path, kind: e.kind,
+          data: e.kind === "delete" ? null : e.data,
+          merge: e.kind === "update",
+          at: Number(e.at) || Date.now(), attempts: 0,
+          nextRetryAt: 0, uid: e.uid || null });
+      }
+      localStorage.removeItem(k);
+    }
+    if (kept.length) journalSave(kept);
+  } catch (e) { /* journal starts empty */ }
+}
+function journalPendingCount() {
   if (DEMO_MODE || !state.user) return 0;
-  return loadOutbox().filter((e) =>
+  return journalLoad().filter((e) =>
     !e.uid || e.uid === state.user.uid).length;
 }
-// v103: journal ids whose ORIGINAL Firestore write is still
-// in flight this session. Replay must skip those — Firestore's
-// own queue already holds the write, and replaying it queued a
-// duplicate on every load/online event, so family/products
-// stayed pending and the same write requeued forever.
-const outboxInFlight = new Map(); // id -> startedAt (v105)
-function markOutboxInFlight(id) {
-  if (id) outboxInFlight.set(id, Date.now());
-  scheduleOutboxRetry();
+const journalSkipPath = (path) =>
+  (path.length === 2 &&
+    (path[0] === "families" || path[0] === "users")) ||
+  (path[path.length - 2] === "products" &&
+    (String(path[path.length - 1]).startsWith("seed_") ||
+     path[path.length - 1] === "__seed_version__"));
+function journalHasSentinel(v, depth = 0) {
+  if (!v || typeof v !== "object" || depth > 6) return false;
+  if (v._methodName || v._delegate ||
+      /FieldValue|FieldPath/.test(v.constructor?.name || ""))
+    return true;
+  return Object.values(v).some((x) =>
+    journalHasSentinel(x, depth + 1));
 }
-function unmarkOutboxInFlight(id) { if (id) outboxInFlight.delete(id); }
-// v105: a phone grocery add sat on Syncing… and never reached
-// PC. Causes: (1) replay SKIPPED any entry whose original
-// setDoc promise was still in flight — a hung Firestore write
-// (suspended iOS PWA / dead socket) therefore blocked replay
-// for the whole session; (2) failed entries backed off up to
-// 5min with NO timer to retry when the backoff expired;
-// (3) entries journaled under a different workspace were
-// counted as pending but silently never replayed. Now replay
-// runs on a timer while anything is pending, force-replay
-// ignores backoff and stale in-flight marks, entries replay
-// to their captured workspace, and the header shows the exact
-// journal entry + workspace + error with a Retry button.
-let outboxRetryTimer = null;
-function scheduleOutboxRetry(delay = 12000) {
-  if (outboxRetryTimer || DEMO_MODE) return;
-  outboxRetryTimer = setTimeout(() => {
-    outboxRetryTimer = null;
-    if (!outboxPendingCount()) return;
-    if (navigator.onLine) replayOutbox(true);
-    scheduleOutboxRetry(15000); // keep forcing until acked
-  }, delay);
-}
-function withSyncTimeout(promise, ms, label) {
-  return Promise.race([Promise.resolve(promise),
-    new Promise((_, reject) => setTimeout(() => {
-      const e = new Error(label + " timed out");
-      e.code = "deadline-exceeded"; reject(e);
-    }, ms))]);
-}
-// v103: one journal entry per document. Repeated edits (or a
-// replay racing the original) used to stack entries for the
-// same doc; coalescing keeps the newest intent only: a set or
-// delete supersedes everything before it, an update merges
-// into a pending set/update so no field is lost.
-function coalesceOutboxEntry(list, entry) {
-  const same = (e) => (entry.path
-      ? JSON.stringify(e.path || null) === JSON.stringify(entry.path)
-      : e.fid === entry.fid && e.collection === entry.collection &&
-        e.docId === entry.docId) &&
-    (!e.uid || !entry.uid || e.uid === entry.uid);
-  const prior = list.filter(same);
-  const rest = list.filter((e) => !same(e));
-  if (!prior.length) return [...rest, entry];
-  const last = prior[prior.length - 1];
-  if (entry.kind === "update" &&
-      (last.kind === "set" || last.kind === "update")) {
-    entry = { ...entry, kind: last.kind,
-      data: { ...(last.data || {}), ...(entry.data || {}) } };
-  }
-  return [...rest, entry];
-}
-function journalWrite(kind, collection, docId, data, fid, path) {
-  if (DEMO_MODE || !state.user || badSeg(fid)) return null;
-  if (isSeedJournalEntry({ collection, docId })) return null;
+function journalAdd(kind, path, data, merge) {
+  if (DEMO_MODE || !state.user || journalSkipPath(path) ||
+      journalHasSentinel(data)) return null;
   let clean = null;
   try { clean = data == null ? null
     : JSON.parse(JSON.stringify(data)); } catch (e) { return null; }
-  const entry = cleanJournalEntry({ id: uid(), v: 207,
-    uid: state.user.uid, fid, collection, docId, kind,
-    data: clean, at: Date.now(), path: path || null,
-    attempts: 0, lastError: null, nextRetryAt: 0 });
-  if (!entry) return null; // invalid/null: never journal it
-  saveOutbox(coalesceOutboxEntry(loadOutbox(), entry));
-  scheduleOutboxRetry();
-  renderNet();
-  return entry.id;
-}
-function ackOutbox(id) {
-  if (!id) return;
-  unmarkOutboxInFlight(id);
-  saveOutbox(loadOutbox().filter((e) => e.id !== id));
-  renderNet();
-}
-// v203: EVERY direct Firestore write goes through the journal
-// (plans, accounts, templates, budgets, family doc, users,
-// invites, seed) — not only generic docs. Path captured at
-// edit time; entry removed only on server ack; a hung write
-// times out at 15s and the journal retry resends it.
-async function journaledWrite(kind, ref, data, opts) {
-  // v204: stop seed writes entirely (auto-merge + marker).
-  const _p = String(ref.path || "").split("/").filter(Boolean);
-  if (isSeedJournalEntry({ collection: _p[_p.length - 2],
-      docId: _p[_p.length - 1] })) return null;
-  if (DEMO_MODE || !state.user) {
-    if (kind === "delete") return fb.fsMod.deleteDoc(ref);
-    if (kind === "update") return fb.fsMod.updateDoc(ref, data);
-    return opts ? fb.fsMod.setDoc(ref, data, opts)
-                : fb.fsMod.setDoc(ref, data);
+  const at = Date.now();
+  if (clean && typeof clean === "object") clean._syncAt = at;
+  const entry = { id: uid(), path, kind, data: clean,
+    merge: !!merge, at, attempts: 0, nextRetryAt: 0,
+    uid: state.user.uid };
+  // Coalesce per document: set/delete supersede, update
+  // merges into a pending set/update. Newest intent only.
+  const rest = [], prior = [];
+  for (const e of journalLoad())
+    (JSON.stringify(e.path) === JSON.stringify(path) &&
+     (!e.uid || e.uid === entry.uid) ? prior : rest).push(e);
+  const last = prior[prior.length - 1];
+  if (kind === "update" && last &&
+      (last.kind === "set" || last.kind === "update")) {
+    entry.kind = last.kind; entry.merge = last.merge;
+    entry.data = { ...(last.data || {}), ...clean };
   }
-  const path = String(ref.path || "").split("/").filter(Boolean);
-  const fid = path[0] === "families" ? path[1]
-    : (state.familyId || "our-family");
-  const jkind = kind === "set" && opts?.merge ? "update" : kind;
-  const jid = journalWrite(jkind, path[path.length - 2] || "_",
-    path[path.length - 1] || "_", kind === "delete" ? null : data,
-    fid, path);
-  markOutboxInFlight(jid);
+  journalSave([...rest, entry]);
+  renderNet();
+  return entry;
+}
+function journalAck(id) {
+  if (!id) return;
+  journalInFlight.delete(id);
+  journalSave(journalLoad().filter((e) => e.id !== id));
+  renderNet();
+}
+const journalTimeout = (p, ms, label) => Promise.race([
+  Promise.resolve(p),
+  new Promise((_, rej) => setTimeout(() => {
+    const e = new Error(label + " timed out");
+    e.code = "deadline-exceeded"; rej(e);
+  }, ms))]);
+async function journalWrite(kind, ref, data, opts) {
+  const path = String(ref?.path || "").split("/").filter(Boolean);
+  const entry = path.length % 2 === 0
+    ? journalAdd(kind, path, kind === "delete" ? null : data,
+        kind === "update" || !!opts?.merge) : null;
+  const sendData = entry?.data ?? data;
+  if (entry) journalInFlight.set(entry.id, Date.now());
   try {
-    const write = kind === "delete" ? fb.fsMod.deleteDoc(ref)
-      : kind === "update" ? fb.fsMod.updateDoc(ref, data)
-      : opts ? fb.fsMod.setDoc(ref, data, opts)
-             : fb.fsMod.setDoc(ref, data);
-    const out = await withSyncTimeout(write, 15000,
-      path.join("/"));
-    ackOutbox(jid);
+    const write = kind === "delete" ? journalRaw.deleteDoc(ref)
+      : kind === "update" ? journalRaw.updateDoc(ref, sendData)
+      : opts ? journalRaw.setDoc(ref, sendData, opts)
+             : journalRaw.setDoc(ref, sendData);
+    const out = await journalTimeout(write, 20000, path.join("/"));
+    journalAck(entry?.id);
     return out;
   } catch (err) {
-    unmarkOutboxInFlight(jid);
-    // v205: workspace/user doc already exists — goal achieved,
-    // drop the journal entry instead of blocking on it.
-    if (isTopDocPath(path) &&
-        String(err?.code || err?.message || "")
-          .includes("already-exists")) {
-      ackOutbox(jid); return null;
-    }
-    throw err;
+    if (entry) journalInFlight.delete(entry.id);
+    throw err; // entry stays journaled; replay resends it
   }
 }
-const journaledSetDoc = (ref, data, opts) =>
-  journaledWrite("set", ref, data, opts);
-const journaledUpdateDoc = (ref, data) =>
-  journaledWrite("update", ref, data);
-const journaledDeleteDoc = (ref) =>
-  journaledWrite("delete", ref, null);
-async function journaledSpecial(kind, ref, data) {
-  const path = String(ref.path || "").split("/").filter(Boolean);
-  const fid = path[0] === "families" ? path[1]
-    : (state.familyId || "our-family");
-  const jid = journalWrite(kind, path[path.length - 2] || "_",
-    path[path.length - 1] || "_", data, fid, path);
-  markOutboxInFlight(jid);
-  try {
-    let write;
-    if (kind === "arrayUnion") {
-      const { arrayUnion: _au, ...extra } = data;
-      write = fb.fsMod.updateDoc(ref,
-        { members: fb.fsMod.arrayUnion(_au), ...extra });
-    } else {
-      write = fb.fsMod.updateDoc(ref, {
-        members: fb.fsMod.arrayRemove(data.arrayRemove),
-        ["memberProfiles." + data.deleteProfile]:
-          fb.fsMod.deleteField() });
-    }
-    const out = await withSyncTimeout(write, 15000, path.join("/"));
-    ackOutbox(jid); return out;
-  } catch (err) { unmarkOutboxInFlight(jid); throw err; }
-}
-// Batch: journal every op first, ack all on commit.
-async function journaledBatch(ops) {
-  ops = ops.filter(([, ref]) => {
-    const p = String(ref.path || "").split("/").filter(Boolean);
-    return !isSeedJournalEntry({ collection: p[p.length - 2],
-      docId: p[p.length - 1] });
-  });
-  if (!ops.length) return null;
-  // ops: [kind, ref, data, opts] kind set|update|delete
-  const jids = ops.map(([kind, ref, data, opts]) => {
-    const path = String(ref.path || "").split("/").filter(Boolean);
-    const fid = path[0] === "families" ? path[1]
-      : (state.familyId || "our-family");
-    return journalWrite(kind === "set" && opts?.merge
-        ? "update" : kind,
-      path[path.length - 2] || "_", path[path.length - 1] || "_",
-      kind === "delete" ? null : data, fid, path);
-  });
-  jids.forEach(markOutboxInFlight);
-  try {
-    for (let n = 0; n < ops.length; n += 400) {
-      const batch = fb.fsMod.writeBatch(fb.db);
-      for (const [kind, ref, data, opts] of ops.slice(n, n + 400)) {
-        if (kind === "delete") batch.delete(ref);
-        else if (kind === "update") batch.update(ref, data);
-        else if (opts) batch.set(ref, data, opts);
-        else batch.set(ref, data);
-      }
-      await withSyncTimeout(batch.commit(), 20000, "batch");
-    }
-    jids.forEach(ackOutbox);
-  } catch (err) {
-    jids.forEach(unmarkOutboxInFlight);
-    throw err;
-  }
-}
-// v103: exact pending journal writes for diagnosis, e.g.
-// "products/seed_cable×2:permission-denied".
-function outboxDetail() {
-  if (DEMO_MODE || !state.user) return "";
-  return loadOutbox()
-    .filter((e) => !e.uid || e.uid === state.user.uid)
-    .slice(0, 3)
-    .map((e) => e.collection + "/" + e.docId + " @" + e.fid +
-      (state.familyId && e.fid !== state.familyId
-        ? " (not " + state.familyId + ")" : "") +
-      (e.attempts ? "×" + e.attempts : "") +
-      (e.lastError ? ":" + e.lastError : ""))
-    .join(", ");
-}
-let outboxReplaying = false;
-async function replayOutbox(force = false) {
-  if (DEMO_MODE || !fb || !state.user || !state.familyId ||
-      outboxReplaying) return;
-  if (!navigator.onLine) { renderNet(); return; }
+async function journalReplay(force = false) {
+  if (DEMO_MODE || !fb || !journalRaw || !state.user ||
+      journalReplaying || !navigator.onLine) return;
   const now = Date.now();
-  const mine = loadOutbox().filter((e) => {
-    if (e.uid && e.uid !== state.user.uid) return false;
-    if (!force && e.nextRetryAt > now) return false;
-    const started = outboxInFlight.get(e.id) || 0;
-    // v105: only skip a FRESH in-flight original (<10s, or
-    // <30s when not forcing). A hung original must not block
-    // replay forever — re-sending the same doc id is idempotent.
-    if (started && now - started < (force ? 10000 : 30000))
-      return false;
-    return true;
-  });
-  if (!mine.length) { scheduleOutboxRetry(); return; }
-  outboxReplaying = true;
-  renderNet();
+  const mine = journalLoad().filter((e) =>
+    (!e.uid || e.uid === state.user.uid) &&
+    (force || !(e.nextRetryAt > now)) &&
+    !(journalInFlight.get(e.id) &&
+      now - journalInFlight.get(e.id) < 10000));
+  if (!mine.length) return;
+  journalReplaying = true; renderNet();
   try {
-    try { await withSyncTimeout(
-      fb.fsMod.enableNetwork?.(fb.db), 5000, "enableNetwork"); }
-    catch (e) { /* write attempt below surfaces the real error */ }
     for (const e of mine) {
-      // v105: replay to the CAPTURED workspace, even if the
-      // phone has since switched — never silently hold it.
-      const ref = e.path
-        ? fb.fsMod.doc(fb.db, ...e.path)
-        : fb.fsMod.doc(fb.db, "families", e.fid,
-            e.collection, e.docId);
-      let serverSnap = null;
       try {
+        const ref = fb.fsMod.doc(fb.db, ...e.path);
+        // Stale guard: a newer server write (PC/editor) wins;
+        // never replay an older phone edit over it.
         if (fb.fsMod.getDocFromServer) {
-          try {
-            const snap = await withSyncTimeout(
-              fb.fsMod.getDocFromServer(ref), 8000, "server check");
-            serverSnap = snap;
-            const _sd = snap.exists() ? snap.data() : null;
-            const serverAt = Number(_sd?.updatedAt ||
-              _sd?.plan?.updatedAt || _sd?.plan?.importedAt || 0);
-            const mineAt = Number(e.data?.updatedAt ||
-              e.data?.plan?.updatedAt ||
-              e.data?.plan?.importedAt || e.at || 0);
-            // Exact-plan guard: a stale journaled plan must
-            // never overwrite a newer imported/edited server plan.
-            if (String(e.docId).startsWith("__plan_") &&
-                serverAt && mineAt && serverAt >= mineAt) {
-              ackOutbox(e.id); continue;
-            }
-            if (serverAt > mineAt) { ackOutbox(e.id); continue; }
-            if (e.kind !== "delete" && snap.exists() &&
-                serverAt === mineAt && mineAt) {
-              ackOutbox(e.id); continue;
-            }
-          } catch (checkErr) {
-            if (checkErr?.code !== "deadline-exceeded") throw checkErr;
-            // Server check hung: still attempt the write itself.
+          const snap = await journalTimeout(
+            fb.fsMod.getDocFromServer(ref), 8000, "server check")
+            .catch((err) => {
+              if (err?.code === "deadline-exceeded") return null;
+              throw err;
+            });
+          const sd = snap?.exists() ? snap.data() : null;
+          const serverAt = Number(sd?._syncAt || sd?.updatedAt || 0);
+          if (serverAt > e.at) { journalAck(e.id); continue; }
+          if (e.kind !== "delete" && sd && serverAt === e.at) {
+            journalAck(e.id); continue; // already landed
           }
         }
-        let write;
-        if (isTopDocPath(e.path) &&
-            (e.kind === "set" || e.kind === "update")) {
-          // v205: families/users replay is ALWAYS a merge of
-          // null-stripped fields — never a create/overwrite.
-          let data = stripNulls(e.data || {});
-          if (e.path[0] === "families" && serverSnap?.exists()) {
-            // Existing workspace: only rules-allowed update
-            // keys, and never shrink members / change owner
-            // from a stale create payload.
-            const allowed = ["monthlyBudget","groceryBudget",
-              "dineoutBudget","foodPool","categories",
-              "memberProfiles","lastJoinCode"];
-            data = Object.fromEntries(Object.entries(data)
-              .filter(([k]) => allowed.includes(k)));
-            const srv = serverSnap.data() || {};
-            if (data.memberProfiles && srv.memberProfiles) {
-              for (const [uid2, prof] of
-                   Object.entries(data.memberProfiles)) {
-                const cur = srv.memberProfiles[uid2];
-                if (cur) data.memberProfiles[uid2] =
-                  { ...prof, ...stripNulls(cur),
-                    username: cur.username || prof.username,
-                    email: cur.email || prof.email };
-              }
-            }
-          }
-          if (e.path[0] === "users" &&
-              Array.isArray(data.memberships))
-            data.memberships = data.memberships.filter(
-              (m) => m && !badSeg(m.familyId));
-          if (!Object.keys(data).length) {
-            ackOutbox(e.id); continue;
-          }
-          write = fb.fsMod.setDoc(ref, data, { merge: true });
-        } else if (e.kind === "arrayUnion") {
-          const { arrayUnion: _au, ...extra } = e.data || {};
-          write = fb.fsMod.updateDoc(ref,
-            { members: fb.fsMod.arrayUnion(_au), ...extra });
-        } else if (e.kind === "arrayRemove") {
-          const { arrayRemove: _ar, deleteProfile } = e.data || {};
-          write = fb.fsMod.updateDoc(ref, {
-            members: fb.fsMod.arrayRemove(_ar),
-            ["memberProfiles." + deleteProfile]:
-              fb.fsMod.deleteField() });
-        } else write = e.kind === "delete"
-          ? fb.fsMod.deleteDoc(ref)
-          : e.kind === "update"
-            ? fb.fsMod.setDoc(ref, e.data || {}, { merge: true })
-            : fb.fsMod.setDoc(ref, e.data || {});
-        await withSyncTimeout(write, 15000,
-          "outbox " + e.collection + "/" + e.docId);
-        ackOutbox(e.id);
+        const write = e.kind === "delete"
+          ? journalRaw.deleteDoc(ref)
+          : e.merge ? journalRaw.setDoc(ref, e.data || {},
+              { merge: true })
+            : journalRaw.setDoc(ref, e.data || {});
+        await journalTimeout(write, 20000, e.path.join("/"));
+        journalAck(e.id);
       } catch (err) {
-        const list = loadOutbox();
+        const code = String(err?.code || err?.message || "");
+        if (/already-exists|invalid-argument|not-found/.test(code)) {
+          journalAck(e.id); continue; // can never land; drop
+        }
+        const list = journalLoad();
         const cur = list.find((x) => x.id === e.id);
         if (cur) {
           cur.attempts = (Number(cur.attempts) || 0) + 1;
-          // v106: keep the assertion text, not just a code, so
-          // the next load detects it and starts in memory mode.
-          cur.lastError = isFirestoreInternalAssertion(err)
-            ? String(err.message || err.code).slice(0, 160)
-            : String((err && err.code) || "error");
           cur.nextRetryAt = Date.now() + Math.min(60000,
             5000 * Math.pow(2, Math.min(cur.attempts, 4)));
-          saveOutbox(list);
+          journalSave(list);
         }
-        const code = String(err?.code || err?.message || "");
-        // v205: permanent failures drop the entry and replay
-        // CONTINUES — one bad families/users entry must not
-        // block the journal or workspace load. already-exists
-        // on a top doc means it landed; invalid-argument is a
-        // malformed/null payload that can never succeed.
-        if (code.includes("already-exists") ||
-            code.includes("invalid-argument")) {
-          ackOutbox(e.id); continue;
-        }
-        noteSyncWriteError("outbox " + e.collection + "/" +
-          e.docId + " @" + e.fid, err);
-        continue;
+        console.warn("journal replay", e.path.join("/"), err);
       }
     }
-  } finally {
-    outboxReplaying = false;
-    if (outboxPendingCount()) scheduleOutboxRetry(15000);
-    renderNet();
-  }
+  } finally { journalReplaying = false; renderNet(); }
 }
-// v105: manual force-sync (header Retry button).
-async function forceSyncNow() {
-  toast("Syncing now…");
-  try { await fb?.fsMod?.enableNetwork?.(fb.db); } catch (e) {}
-  await replayOutbox(true);
-  refreshSharedSyncIfStale(true);
-  renderNet();
-  if (!outboxPendingCount() && sharedSyncStatus() === "Live")
-    toast("✓ Live — synced");
-  else if (outboxPendingCount())
-    toast("⚠️ Still pending: " + outboxDetail());
+function installJournalWrappers() {
+  if (!fb || journalRaw) return;
+  journalSalvageOld();
+  const m = fb.fsMod;
+  journalRaw = { setDoc: m.setDoc, updateDoc: m.updateDoc,
+    deleteDoc: m.deleteDoc, addDoc: m.addDoc,
+    writeBatch: m.writeBatch };
+  m.setDoc = (ref, data, opts) =>
+    journalWrite("set", ref, data, opts);
+  m.updateDoc = (ref, data, ...rest) =>
+    rest.length || !data || typeof data !== "object" ||
+    journalHasSentinel(data)
+      ? journalRaw.updateDoc(ref, data, ...rest)
+      : journalWrite("update", ref, data);
+  m.deleteDoc = (ref) => journalWrite("delete", ref, null);
+  m.addDoc = async (col, data) => {
+    // Client-id setDoc: journalable + idempotent on replay.
+    const id = uid();
+    const ref = m.doc(col, id);
+    await journalWrite("set", ref, data);
+    return ref;
+  };
+  if (journalRaw.writeBatch) m.writeBatch = (db) => {
+    const batch = journalRaw.writeBatch(db);
+    const ops = [];
+    return {
+      set(ref, data, opts) { ops.push(["set", ref, data, opts]);
+        return this; },
+      update(ref, data) { ops.push(["update", ref, data]);
+        return this; },
+      delete(ref) { ops.push(["delete", ref, null]); return this; },
+      async commit() {
+        const entries = ops.map(([kind, ref, data, opts]) => {
+          const path = String(ref?.path || "")
+            .split("/").filter(Boolean);
+          const entry = path.length % 2 === 0
+            ? journalAdd(kind, path,
+                kind === "delete" ? null : data,
+                kind === "update" || !!opts?.merge) : null;
+          return { kind, ref, opts, entry,
+            data: entry?.data ?? data };
+        });
+        for (const o of entries) {
+          if (o.entry) journalInFlight.set(o.entry.id, Date.now());
+          if (o.kind === "delete") batch.delete(o.ref);
+          else if (o.kind === "update") batch.update(o.ref, o.data);
+          else if (o.opts) batch.set(o.ref, o.data, o.opts);
+          else batch.set(o.ref, o.data);
+        }
+        try {
+          const out = await journalTimeout(batch.commit(), 30000,
+            "batch");
+          entries.forEach((o) => journalAck(o.entry?.id));
+          return out;
+        } catch (err) {
+          entries.forEach((o) =>
+            o.entry && journalInFlight.delete(o.entry.id));
+          throw err;
+        }
+      }
+    };
+  };
+  window.addEventListener("online", () => journalReplay(true));
+  window.addEventListener("focus", () => journalReplay());
+  window.addEventListener("pageshow", () => journalReplay(true));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) journalReplay();
+  });
+  setInterval(() => { if (journalPendingCount()) journalReplay(); },
+    15000);
 }
-window.addEventListener("beforeunload", (ev) => {
-  if (outboxPendingCount() > 0 || savePending > 0) {
-    ev.preventDefault(); ev.returnValue = "";
-  }
-});
-function renderNet() {
-  const online = navigator.onLine;
-  const ld = $("#login-net-dot"), lt = $("#login-net-text");
-  if (ld) ld.classList.toggle("offline", !online);
-  if (lt) lt.textContent = online ? "" : "Offline";
-  const d = $("#net-dot"), t = $("#net-text");
-  const status = sharedSyncStatus();
-  if (d) {
-    d.classList.toggle("offline",
-      status === "Offline" || status === "Reconnecting…");
-    d.classList.toggle("syncing",
-      status === "Syncing…" || status === "Connecting…");
-  }
-  if (t) t.textContent = status;
-  // v105: visible exact pending detail + Retry on the phone
-  // (badge title is invisible on touch).
-  const retryBtn = $("#sync-retry");
-  const detailEl = $("#net-detail");
-  const pendingN = outboxPendingCount();
-  if (retryBtn) retryBtn.hidden = !(pendingN > 0 ||
-    status === "Reconnecting…" || status === "Offline");
-  if (detailEl) {
-    const jd = outboxDetail();
-    const ed = syncWriteErrorDetail();
-    detailEl.textContent = pendingN
-      ? jd + (ed && !jd.includes(ed) ? " · " + ed : "")
-      : "";
-    detailEl.hidden = !detailEl.textContent;
-  }
-  const badge = d?.closest?.(".net-badge");
-  if (badge) {
-    // v100 diagnosis: name the pending collection(s) + age and
-    // which collections still lack a server snapshot.
-    const pendingDetail = pendingSyncDetail();
-    const waiting = ALL_SYNC_COLLECTIONS.filter((n) =>
-      (n !== "money" || state.role === "owner") &&
-      !(n === "money" ? state.moneyServerAt
-                      : state.sharedServerAt[n]));
-    const errDetail = syncWriteErrorDetail();
-    const journalDetail = outboxDetail();
-    badge.title = status
-      ? "All tabs sync: " + status +
-        (pendingDetail ? " · metadata-pending: " + pendingDetail : "") +
-        " · workspace: " + (state.familyId || "—") +
-        (journalDetail ? " · journal: " + journalDetail : "") +
-        (errDetail ? " · error: " + errDetail : "") +
-        (waiting.length ? " · waiting server: " + waiting.join(", ") : "")
-      : "Connection";
-    badge.dataset.pendingCollections =
-      pendingSyncCollections().join(",");
-    badge.dataset.syncError = errDetail;
-  }
-}
-function scheduleSharedResubscribe(fid, reason) {
-  if (DEMO_MODE || !fid || fid !== state.familyId || !state.user)
-    return;
-  state.sharedSyncError = reason || "listener-error";
-  renderNet();
-  if (sharedRetryTimer) return;
-  const delay = Math.min(30000,
-    2000 * Math.pow(2, sharedRetryAttempt++));
-  sharedRetryTimer = setTimeout(() => {
-    sharedRetryTimer = null;
-    if (fid !== state.familyId || !state.user) return;
-    lastSharedResubscribeAt = Date.now();
-    subscribeAll(); // fresh listeners; server snapshots confirm
-    render();
-  }, delay);
-}
-function refreshSharedSyncIfStale(force = false) {
-  if (DEMO_MODE || !state.user || !state.familyId || !fb) return;
-  if (!navigator.onLine) { renderNet(); return; }
-  const now = Date.now();
-  const stamps = SHARED_SYNC_COLLECTIONS
-    .map((n) => state.sharedServerAt[n] || 0);
-  if (state.role === "owner") stamps.push(state.moneyServerAt || 0);
-  // v99: "no snapshot for 20s" is NORMAL when nothing changed —
-  // Firestore does not emit periodic snapshots. Treating it as
-  // stale resubscribed on every focus and wiped the server
-  // stamps, churning Syncing…/Connecting… despite live data.
-  // Stale now means: a collection NEVER reached the server
-  // 20s after subscribing, a listener error, or a pending
-  // stamp stuck >30s (then re-check acks, don't resubscribe).
-  const neverServer = stamps.some((t) => !t) &&
-    subscribedAt && now - subscribedAt > 20000;
-  const pendingStuck = ALL_SYNC_COLLECTIONS.some((n) =>
-    state.sync[n]?.pendingSince &&
-    now - state.sync[n].pendingSince > 30000);
-  if (pendingStuck && !state.sharedSyncError &&
-      !state.moneySyncError) {
-    checkPendingWritesSettled();
-    if (!force) return;
-  }
-  if (!force && !neverServer && !state.sharedSyncError &&
-      !state.moneySyncError) return;
-  if (now - lastSharedResubscribeAt < 8000) return;
-  lastSharedResubscribeAt = now;
-  try { fb.fsMod.enableNetwork?.(fb.db)?.catch?.(() => {}); }
-  catch (e) {}
-  subscribeAll(); // shared + owner money (all tabs)
-  render();
-}
-window.addEventListener("online", () => {
-  renderNet(); refreshSharedSyncIfStale(true); replayOutbox(true);
-});
-window.addEventListener("offline", renderNet);
-document.addEventListener("click", (ev) => {
-  if (ev.target.closest?.("#sync-retry")) forceSyncNow();
-});
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") {
-    refreshSharedSyncIfStale(); replayOutbox(true);
-  }
-});
-window.addEventListener("focus", () => {
-  refreshSharedSyncIfStale(); replayOutbox(true);
-});
-window.addEventListener("pageshow", () => {
-  refreshSharedSyncIfStale(); replayOutbox(true);
-});
 
 // ============================================================
 //  Data layer — one interface, two backends
@@ -1750,14 +1099,6 @@ const demoStore = {
 let fb = null; // { auth, db, fns } when Firebase mode is active
 let unsubscribers = [];
 
-
-// v203 fresh sync core, full v106 app: Firestore MEMORY cache
-// only — the persistent IndexedDB layer corrupted itself
-// (INTERNAL ASSERTION) and is never used or deleted. Every
-// write is journaled in localStorage before sending and removed
-// only on server ack; un-acked writes replay on load/online/
-// focus/Retry to their captured path. Phone, PC and shared
-// editor read/write the same server documents, live.
 async function initFirebase() {
   const V = "10.12.2";
   const base = `https://www.gstatic.com/firebasejs/${V}`;
@@ -1767,15 +1108,21 @@ async function initFirebase() {
     import(`${base}/firebase-firestore.js`)
   ]);
   const app = appMod.initializeApp(FB);
-  firestoreMemoryOnly = true;
   let db;
   try {
+    // v208: memory cache ONLY. The persistent IndexedDB layer
+    // corrupted itself (INTERNAL ASSERTION FAILED) and clearing
+    // it destroyed un-acked phone writes. Durability now comes
+    // from the journal above, replayed until server ack.
     db = fsMod.initializeFirestore(app, {
       ignoreUndefinedProperties: true,
       localCache: fsMod.memoryLocalCache()
     });
-  } catch (e) { db = fsMod.getFirestore(app); }
+  } catch (e) {
+    db = fsMod.getFirestore(app);
+  }
   fb = { auth: authMod.getAuth(app), db, authMod, fsMod };
+  installJournalWrappers();
   return fb;
 }
 
@@ -1901,29 +1248,6 @@ function syncVersionVisibility() {
 // finger-down and click — taps were lost ("all freeze"). Identical
 // data now never re-renders, and real changes coalesce briefly.
 const snapSigs = {};
-// v102: canonical deep-equal (object key order ignored).
-// Firestore returns map keys in its own order, so a plain
-// JSON.stringify compare of a locally-built object (food-pool
-// mirror, category list) NEVER matched the stored copy — the
-// app rewrote the family doc on every load, pinning
-// "pending family" forever. Only real changes may write.
-function sameData(a, b) {
-  if (a === b) return true;
-  if (typeof a === "number" && typeof b === "number")
-    return Number.isFinite(a) && Number.isFinite(b) &&
-      Math.abs(a - b) < 0.000001;
-  if (!a || !b || typeof a !== "object" || typeof b !== "object")
-    return false;
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  if (Array.isArray(a))
-    return a.length === b.length &&
-      a.every((v, i) => sameData(v, b[i]));
-  const ka = Object.keys(a).filter((k) => a[k] !== undefined);
-  const kb = Object.keys(b).filter((k) => b[k] !== undefined);
-  return ka.length === kb.length &&
-    ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) &&
-      sameData(a[k], b[k]));
-}
 function snapChanged(name, docs) {
   const sig = JSON.stringify(docs);
   if (snapSigs[name] === sig) return false;
@@ -1973,25 +1297,17 @@ function subscribeAll() {
     return;
   }
   if (!state.familyId) return; // no workspace resolved yet
-  const fid = state.familyId;
-  // v99: server/pending stamps reset ONLY on a workspace
-  // switch. A same-workspace resubscribe (error retry, return
-  // to app) keeps them, so Live does not collapse back to
-  // Connecting…/Syncing… while the data is already there.
-  const workspaceSwitch = state.subscribedFamilyId !== fid;
   stopSubscriptions(); // never stack duplicate listeners
-  if (workspaceSwitch) {
-    state.sharedServerAt = {};
-    state.sharedSyncError = null;
-    state.moneyServerAt = 0;
-    state.moneySyncError = null;
-    for (const n of ALL_SYNC_COLLECTIONS) delete state.sync[n];
-  }
-  subscribedAt = Date.now();
-  renderNet();
+  const fid = state.familyId;
   state.subscribedFamilyId = fid;
   const stale = () => fid !== state.familyId;
   const { onSnapshot, query, orderBy } = fb.fsMod;
+  const stampSync = (name, snap) => {
+    state.sync[name] = { at: Date.now(),
+      fromCache: !!snap.metadata?.fromCache,
+      pending: !!snap.metadata?.hasPendingWrites };
+    if (!snap.metadata?.fromCache) state.lastSyncAt = Date.now();
+  };
   const watch = (name, key, sortFn) => {
     unsubscribers.push(onSnapshot(colRef(name, fid),
       { includeMetadataChanges: true }, (snap) => {
@@ -2007,10 +1323,8 @@ function subscribeAll() {
       maybeFoodBaselineAndMirror();
       scheduleRender();
     }, (err) => {
-      if (!stale()) {
-        noteSyncWriteError(name + " listener", err);
-        scheduleSharedResubscribe(fid, (err && err.code) || name);
-      }
+      console.error(name, err);
+      toast("Could not load " + name + " — check family membership & rules.");
     }));
   };
   // Monthly budget lives on the family document (shared by everyone).
@@ -2072,26 +1386,14 @@ function subscribeAll() {
       state.foodPool = data.foodPool;
     // Custom category list lives on the family doc too; a pending
     // on-phone copy (old rules) wins until it can sync.
-    state.serverCategories = Array.isArray(data.categories)
-      ? data.categories : null;
-    state.serverBudget = data.monthlyBudget != null
-      ? Number(data.monthlyBudget) || 0 : null;
     const pendingCats = localStorage.getItem("fgCategoriesPending");
     if (pendingCats !== null) {
       try { state.categories = JSON.parse(pendingCats); } catch (e) {}
-      // v103: pending copy already landed / matches server: clear
-      // it instead of overriding the family doc forever.
-      if (sameData(state.categories, state.serverCategories))
-        localStorage.removeItem("fgCategoriesPending");
     } else if (Array.isArray(data.categories)) {
       state.categories = data.categories;
     }
     const pending = localStorage.getItem("fgBudgetPending");
-    if (pending !== null &&
-        (Number(pending) || 0) === (state.serverBudget || 0)) {
-      localStorage.removeItem("fgBudgetPending");
-      state.budget = state.serverBudget || null;
-    } else if (pending !== null) {
+    if (pending !== null) {
       state.budget = Number(pending) || null;
     } else if (data.monthlyBudget != null) {
       state.budget = Number(data.monthlyBudget) || null;
@@ -2107,18 +1409,14 @@ function subscribeAll() {
     state.workspaceError = null;
     clearWorkspaceWatchdog();
     ensureMoneySubscription();
-    retryPendingFamilyWrites();
     segregateGroceries();
     maybeMergeSeed();
     maybeFoodBaselineAndMirror();
     if (familyChanged) scheduleRender();
   }, (err) => {
-    if (stale()) return;
-    noteSyncWriteError("family listener", err);
-    if (state.workspaceUnconfirmed)
+    console.error("family doc", err);
+    if (!stale() && state.workspaceUnconfirmed)
       failUnconfirmedWorkspace(fid);
-    else scheduleSharedResubscribe(fid,
-      (err && err.code) || "family");
   }));
   // Products carry a hidden seed-version marker doc (not a real
   // product) so catalogue auto-merge runs once per seed version
@@ -2138,10 +1436,8 @@ function subscribeAll() {
     maybeMergeSeed();
     scheduleRender();
   }, (err) => {
-    if (!stale()) {
-      noteSyncWriteError("products listener", err);
-      scheduleSharedResubscribe(fid, (err && err.code) || "products");
-    }
+    console.error("products", err);
+    toast("Could not load products — check family membership & rules.");
   }));
   watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
@@ -2155,8 +1451,8 @@ function subscribeAll() {
 // the role (previously checked once at subscribe time, before the
 // role was known, so Money could silently never load / editors
 // could keep a stale listener after a workspace switch).
-// v96: Bank balances load from the NORMAL money snapshot
-// (memory cache, then live server updates — Firestore retries
+// v91: Bank balances load from the NORMAL money snapshot
+// (cache first, then live server updates — Firestore retries
 // internally), plus one normal getDoc for __accounts__ and this
 // phone's backup for instant paint. NO server-only reads: on
 // the phone getDocFromServer timed out / was denied while auth
@@ -2170,8 +1466,21 @@ let accountsFetchTimer = null;
 let accountsLoadGen = 0;
 let moneyServerSnapshotFor = null; // fid with a server money snap
 let lastAccountsErrorCode = null;
-let moneyRetryTimer = null;
-let moneyRetryAttempt = 0;
+// v95: the owner's phone can keep showing balances "missing"
+// even though the server doc is loaded elsewhere: a corrupt
+// Firestore persistence layer / stale pending-write overlay on
+// that one device masks __accounts__. When the known owner in
+// our-family settles as missing while online, clear ONLY
+// Firestore's IndexedDB persistence once (terminate first, as
+// the SDK requires), then reload so balances re-fetch from the
+// server. Firebase Auth persistence is a separate store and is
+// deliberately untouched, so the login survives. A per-user
+// localStorage marker makes this strictly one-time for v95 —
+// if balances are genuinely missing afterwards, no reload loop.
+// v208: v95 auto-clear of Firestore persistence REMOVED —
+// with memory cache there is nothing to clear, and clearing
+// could destroy un-acked writes. Kept as a no-op for callers.
+async function maybeClearCorruptFirestorePersistence() { return; }
 function applyAccountsData(data, fid, fromServer) {
   if (!data || !hasAccountAnchors(data.accounts)) return false;
   const merged = mergeAccountsWithBackup(data.accounts,
@@ -2218,6 +1527,7 @@ async function loadAccounts(fid, attempt = 0) {
     if (moneyServerSnapshotFor === fid) {
       accountsServerMissingFor = fid; // truly missing: Set balance
       state.accountsLoadError = null;
+      void maybeClearCorruptFirestorePersistence(fid);
     } else {
       state.accountsLoadError = lastAccountsErrorCode ||
         state.authErrorCode || "snapshot-timeout";
@@ -2225,7 +1535,7 @@ async function loadAccounts(fid, attempt = 0) {
     scheduleRender();
   }, 9000);
   try {
-    // Normal getDoc (memory cache, then server).
+    // Normal getDoc (cache, then server) — never server-only.
     // Only an anchors answer is applied; a cached "missing" is
     // not definitive, the live snapshot decides that.
     const snap = await withTimeout(fb.fsMod.getDoc(
@@ -2277,9 +1587,13 @@ function ensureMoneySubscription() {
   moneyUnsub = onSnapshot(colRef("money", fid),
     { includeMetadataChanges: true }, (snap) => {
     if (fid !== state.familyId) return;
-    stampSync("money", snap); // v99: same stamp as every collection
-    if (!snap.metadata?.fromCache)
+    state.sync.money = { at: Date.now(),
+      fromCache: !!snap.metadata?.fromCache,
+      pending: !!snap.metadata?.hasPendingWrites };
+    if (!snap.metadata?.fromCache) {
+      state.lastSyncAt = Date.now();
       moneyServerSnapshotFor = fid; // normal snapshot reached server
+    }
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     // A server snapshot with no __accounts__ anchors and no
     // backup is a definitive "missing" (Set balance), even if
@@ -2292,7 +1606,8 @@ function ensureMoneySubscription() {
         accountsServerMissingFor = fid;
         state.accountsLoadError = null;
         state.accountsLoaded = true;
-        }
+        void maybeClearCorruptFirestorePersistence(fid);
+      }
     }
     // Dedupe is keyed by workspace, and never drops a snapshot
     // while accounts are still unconfirmed: a first cache snapshot
@@ -2381,33 +1696,18 @@ function ensureMoneySubscription() {
     // permission-denied) instead of a misleading toast; painted
     // balances stay, and the subscription retries by itself.
     lastAccountsErrorCode = (err && err.code) || "money-snapshot";
-    state.moneySyncError = lastAccountsErrorCode;
-    // v99: a dead listener must not leave a pending stamp stuck;
-    // Reconnecting… (error) outranks Syncing… until it recovers.
-    if (state.sync.money) {
-      state.sync.money.pending = false;
-      state.sync.money.pendingSince = 0;
-    }
-    renderNet();
     if (!hasAccountAnchors(state.accounts)) {
       state.accountsLoadError = lastAccountsErrorCode;
       state.accountsLoaded = true;
     }
     scheduleRender();
-    clearTimeout(moneyRetryTimer);
-    moneyRetryTimer = setTimeout(() => {
-      moneyRetryTimer = null;
-      if (fid === state.familyId && isOwner())
-        ensureMoneySubscription();
-    }, Math.min(30000, 2000 * Math.pow(2, moneyRetryAttempt++)));
+    setTimeout(() => ensureMoneySubscription(), 5000);
   });
   // v91: backup paint + normal getDoc; snapshot is authority.
   void loadAccounts(fid);
 }
 
 function stopSubscriptions() {
-  clearTimeout(sharedRetryTimer); sharedRetryTimer = null;
-  clearTimeout(moneyRetryTimer); moneyRetryTimer = null;
   for (const k of Object.keys(snapSigs)) delete snapSigs[k];
   unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   unsubscribers = [];
@@ -2481,25 +1781,8 @@ async function createDoc(collection, data) {
       demoStore.save(); render();
       return doc;
     }
-    // v97: client-generated id + setDoc (not addDoc). The pending
-    // doc appears in local snapshots immediately (latency
-    // compensation) and hasPendingWrites tracks it until the
-    // server acks — the shared editor sees it as soon as it
-    // lands, and it can never vanish behind a temp id.
-    const id = uid();
-    const fid = activeFamilyId();
-    const jid = journalWrite("set", collection, id, data, fid);
-    markOutboxInFlight(jid);
-    try {
-      await journaledSetDoc(fb.fsMod.doc(fb.db, "families",
-        fid, collection, id), data);
-      ackOutbox(jid);
-    } catch (err) {
-      unmarkOutboxInFlight(jid);
-      noteSyncWriteError(collection + "/" + id, err);
-      throw err;
-    }
-    return { id, ...data };
+    const ref = await fb.fsMod.addDoc(colRef(collection), data);
+    return { id: ref.id, ...data };
   });
 }
 // Optimistic create (v29): the doc appears locally with a
@@ -2525,23 +1808,17 @@ function createDocOptimistic(collection, data) {
   const rec = { cancelled: false };
   pendingDocWrites.set(key, rec);
   const { id: _id, ...rest } = doc;
-  const fid = activeFamilyId();
-  const jid = journalWrite("set", collection, doc.id, rest, fid);
-  markOutboxInFlight(jid);
   const promise = withSaveIndicator(async () => {
-    await journaledSetDoc(fb.fsMod.doc(fb.db, "families",
-      fid, collection, doc.id), rest);
-    ackOutbox(jid);
+    await fb.fsMod.setDoc(docRef(collection, doc.id), rest);
     if (rec.cancelled) {
-      try { await journaledDeleteDoc(fb.fsMod.doc(fb.db,
-        "families", fid, collection, doc.id)); }
+      try { await fb.fsMod.deleteDoc(docRef(collection, doc.id)); }
       catch (e) { /* already gone */ }
     }
     return doc;
   }).catch((err) => {
-    unmarkOutboxInFlight(jid);
-    noteSyncWriteError(collection + "/" + doc.id, err);
-    renderNet();
+    console.error(err);
+    if (!rec.cancelled)
+      toast("⚠️ Not synced yet — will retry automatically.");
     return doc;
   }).finally(() => pendingDocWrites.delete(key));
   render();
@@ -2559,11 +1836,6 @@ async function updateDocById(collection, id, patch) {
   // NEVER touch them (a stray id here could wipe bank balances).
   if (isReservedDocId(collection, id))
     throw new Error("Reserved document: " + id);
-  // v102: unchanged edit = no write, no journal, no pending.
-  const currentDoc = (state[collection] || [])
-    .find((d) => d.id === id);
-  if (currentDoc && Object.entries(patch).every(
-      ([k, v]) => sameData(currentDoc[k], v))) return;
   patch = { ...patch, updatedAt: Date.now(),
             updatedBy: state.user ? state.user.username : "" };
   await withSaveIndicator(async () => {
@@ -2573,18 +1845,7 @@ async function updateDocById(collection, id, patch) {
       demoStore.save(); render();
       return;
     }
-    const fid = activeFamilyId();
-    const jid = journalWrite("update", collection, id, patch, fid);
-    markOutboxInFlight(jid);
-    try {
-      await journaledUpdateDoc(fb.fsMod.doc(fb.db, "families",
-        fid, collection, id), patch);
-      ackOutbox(jid);
-    } catch (err) {
-      unmarkOutboxInFlight(jid);
-      noteSyncWriteError(collection + "/" + id, err);
-      throw err;
-    }
+    await fb.fsMod.updateDoc(docRef(collection, id), patch);
   });
 }
 async function deleteDocById(collection, id) {
@@ -2596,18 +1857,7 @@ async function deleteDocById(collection, id) {
       demoStore.save(); render();
       return;
     }
-    const fid = activeFamilyId();
-    const jid = journalWrite("delete", collection, id, null, fid);
-    markOutboxInFlight(jid);
-    try {
-      await journaledDeleteDoc(fb.fsMod.doc(fb.db, "families",
-        fid, collection, id));
-      ackOutbox(jid);
-    } catch (err) {
-      unmarkOutboxInFlight(jid);
-      noteSyncWriteError(collection + "/" + id, err);
-      throw err;
-    }
+    await fb.fsMod.deleteDoc(docRef(collection, id));
   });
 }
 
@@ -2648,7 +1898,6 @@ function resetWorkspaceData() {
   state.dineout = []; state.money = []; state.budgets = {};
   state.monthPlans = {}; state.moneyMonth = null; state.foodMonth = null;
   state.categories = null; state.budget = null;
-  state.serverCategories = null; state.serverBudget = null;
   state.groceryBudget = null; state.dineoutBudget = null;
   state.foodPool = null;
   state.historyLoaded = false; state.dineoutLoaded = false;
@@ -2775,32 +2024,11 @@ function armWorkspaceWatchdog(attempt, user, ms) {
       state.workspaceLoading = false;
       return;
     }
-    // v206: known owner in our-family — workspace loads
-    // regardless of journal/listener state. Never tear it down
-    // to the retry screen; subscriptions keep retrying and the
-    // family snapshot confirms when it lands.
-    if (state.familyId === DEFAULT_FAMILY_ID && state.role &&
-        isKnownOwnerIdentity(user)) {
-      state.workspaceLoading = false;
-      state.workspaceError = null;
-      render();
-      return;
-    }
     failWorkspaceLoading(attempt);
   }, ms);
 }
 function failUnconfirmedWorkspace(fid) {
   if (fid !== state.familyId) return;
-  // v206: known owner + our-family loads regardless of journal
-  // or a family-listener error — keep the workspace, resubscribe.
-  if (fid === DEFAULT_FAMILY_ID && state.user &&
-      isKnownOwnerIdentity(state.user)) {
-    state.workspaceLoading = false;
-    state.workspaceError = null;
-    scheduleSharedResubscribe(fid, "family");
-    render();
-    return;
-  }
   try {
     if (state.user) sessionStorage.setItem(
       "fgDirectOwnerFailed:" + state.user.uid, fid);
@@ -2820,18 +2048,16 @@ function failUnconfirmedWorkspace(fid) {
 async function persistUserPointer(user, options = {}) {
   const attempt = options.attempt ?? null;
   if (attempt !== null && attempt !== workspaceResolveAttempt) return;
-  if (!state.familyId) return; // v205: never write null pointer
   const payload = { familyId: state.familyId,
-    email: user.email || "", username: user.username || "",
+    email: user.email || "", username: user.username,
     updatedAt: Date.now() };
   // When the users doc itself timed out, update only the pointer
   // (merge) and preserve whatever memberships are stored server-
   // side instead of overwriting them with a partial local list.
   if (options.memberships !== false)
-    payload.memberships = (state.memberships || [])
-      .filter((m) => m && m.familyId);
+    payload.memberships = state.memberships;
   try {
-    await withTimeout(journaledSetDoc(
+    await withTimeout(fb.fsMod.setDoc(
       fb.fsMod.doc(fb.db, "users", user.uid), payload,
       { merge: true }), WORKSPACE_WRITE_TIMEOUT_MS, "users doc");
   } catch (e) { console.warn("users doc", e); }
@@ -2867,17 +2093,16 @@ async function adoptFamily(familyId, data, user, options = {}) {
     if (!data.ownerUid && state.role === "owner" &&
         !options.unconfirmed) {
       try {
-        await withTimeout(journaledSetDoc(
-          doc(fb.db, "families", familyId), {
+        await withTimeout(updateDoc(doc(fb.db, "families", familyId), {
           ownerUid: user.uid,
-          memberProfiles: { [user.uid]: {
+          ["memberProfiles." + user.uid]: {
             username: user.username, email: user.email || "",
-            joinedAt: Date.now() } } }, { merge: true }),
+            joinedAt: Date.now() } }),
           WORKSPACE_WRITE_TIMEOUT_MS, "owner claim");
         if (state.familyId === familyId &&
             (attempt === null || attempt === workspaceResolveAttempt))
           state.ownerUid = user.uid;
-      } catch (e) { noteSyncWriteError("family owner claim", e); }
+      } catch (e) { console.warn("owner claim", e); }
     }
     if (state.familyId !== familyId) return;
     if (attempt !== null && attempt !== workspaceResolveAttempt) return;
@@ -2956,7 +2181,7 @@ async function ensureOwnWorkspace(user, options = {}) {
     // Create directly — no read first (see note above). If it
     // already exists this becomes an update and rules reject the
     // extra fields; then it is readable and we adopt it.
-    await withTimeout(journaledSetDoc(
+    await withTimeout(fb.fsMod.setDoc(
       fb.fsMod.doc(fb.db, "families", ownId), fresh),
       Math.max(250, remaining() - 500), "create workspace");
     if (stale()) return false;
@@ -3076,7 +2301,6 @@ async function resolveFamily(user, options = {}) {
     WORKSPACE_USER_TIMEOUT_MS;
   const loadingTimeoutMs = options.loadingTimeoutMs ??
     WORKSPACE_LOADING_TIMEOUT_MS;
-  loadOutbox(); // v206: purge poisoned legacy journal first
   const attempt = ++workspaceResolveAttempt;
   const deadline = Date.now() + loadingTimeoutMs;
   const stale = () => attempt !== workspaceResolveAttempt;
@@ -3271,22 +2495,6 @@ async function resolveFamily(user, options = {}) {
   }
 
   if (stale()) return false;
-  // v206: known owner loads our-family regardless of probe /
-  // journal outcome (explicit shared switch still wins above).
-  if (isKnownOwnerIdentity(user) &&
-      (!explicit || explicit === user.uid ||
-       explicit === DEFAULT_FAMILY_ID)) {
-    const profile = { username: user.username,
-      email: user.email || "", joinedAt: Date.now() };
-    const adopted = await adoptFamily(DEFAULT_FAMILY_ID,
-      { ownerUid: user.uid, members: [user.uid],
-        memberProfiles: { [user.uid]: profile } },
-      user, { attempt, role: "owner", unconfirmed: true,
-        persistMemberships: false });
-    if (adopted && !stale())
-      armWorkspaceWatchdog(attempt, user, 20000);
-    return adopted;
-  }
   clearWorkspaceWatchdog();
   state.familyId = null; state.role = null;
   state.workspaceLoading = false;
@@ -3307,7 +2515,6 @@ async function enterApp(user) {
   else { state.familyId = "demo"; state.role = "owner"; }
   subscribeAll();
   render();
-  replayOutbox(true); // v105 force: un-acked phone writes reach PC/editor
 }
 function makeInviteCode() {
   const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -3323,7 +2530,7 @@ async function createInvite() {
   if (DEMO_MODE) { toast("Sharing works in the live app, not demo."); return; }
   if (!isOwner()) { toast("Only the owner can invite people."); return; }
   const code = makeInviteCode();
-  await journaledSetDoc(fb.fsMod.doc(fb.db, "invites", code), {
+  await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "invites", code), {
     familyId: activeFamilyId(), ownerUid: state.user.uid,
     createdBy: state.user.uid, createdAt: Date.now(),
     expiresAt: Date.now() + 30 * 24 * 3600 * 1000, active: true });
@@ -3386,9 +2593,8 @@ async function joinWithCode(rawCode) {
       state.members.includes(state.user.uid)) {
     toast("You are already in " + workspaceLabel() + "."); return;
   }
-  await journaledSpecial("arrayUnion",
-    doc(fb.db, "families", inv.familyId), {
-    arrayUnion: state.user.uid,
+  await updateDoc(doc(fb.db, "families", inv.familyId), {
+    members: arrayUnion(state.user.uid),
     ["memberProfiles." + state.user.uid]: {
       username: state.user.username, email: state.user.email || "",
       joinedAt: Date.now() },
@@ -3405,14 +2611,18 @@ async function joinWithCode(rawCode) {
         "! Groceries + Dine Out now update live 🎉");
 }
 async function removeMember(uidToRemove) {
-  await journaledSpecial("arrayRemove", familyDocRef(), {
-    arrayRemove: uidToRemove, deleteProfile: uidToRemove });
+  const { updateDoc, arrayRemove, deleteField } = fb.fsMod;
+  await updateDoc(familyDocRef(), {
+    members: arrayRemove(uidToRemove),
+    ["memberProfiles." + uidToRemove]: deleteField() });
   toast("Member removed");
 }
 async function leaveWorkspace() {
   const leaving = state.familyId;
-  await journaledSpecial("arrayRemove", familyDocRef(), {
-    arrayRemove: state.user.uid, deleteProfile: state.user.uid });
+  const { updateDoc, arrayRemove, deleteField } = fb.fsMod;
+  await updateDoc(familyDocRef(), {
+    members: arrayRemove(state.user.uid),
+    ["memberProfiles." + state.user.uid]: deleteField() });
   state.memberships = state.memberships
     .filter((m) => m.familyId !== leaving);
   setExplicitWorkspace(state.user.uid, null);
@@ -3877,94 +3087,23 @@ function groupTitleHtml(key, extra = "") {
       aria-label="Rename category ${esc(categoryLabel(key))}">✏️</button>${extra}</div>`;
 }
 
-// v103: pending family-doc writes (categories / monthly
-// budget) retry with backoff and surface their exact error.
-// Before, a failed write sat in fgCategoriesPending /
-// fgBudgetPending overriding the family doc on every load and
-// was NEVER retried, while saveCategories compared against the
-// pending local list and reported "unchanged" — family pending
-// forever with the cause hidden.
-let pendingFamilyRetryAt = 0;
-function retryPendingFamilyWrites() {
-  if (DEMO_MODE || !fb || !state.familyDocLoaded ||
-      !state.user || !state.members.includes(state.user.uid))
-    return;
-  const now = Date.now();
-  if (now < pendingFamilyRetryAt) return;
-  const pendingCats = localStorage.getItem("fgCategoriesPending");
-  const pendingBudget = localStorage.getItem("fgBudgetPending");
-  if (pendingCats === null && pendingBudget === null) return;
-  // Back off BEFORE writing so snapshot churn cannot requeue
-  // the identical failing write in a loop.
-  pendingFamilyRetryAt = now + 300000; // 5 min
-  (async () => {
-    if (pendingCats !== null) {
-      let list = null;
-      try { list = JSON.parse(pendingCats); } catch (e) {}
-      if (Array.isArray(list) &&
-          !sameData(list, state.serverCategories)) {
-        try {
-          await journaledUpdateDoc(familyDocRef(),
-            { categories: list });
-          localStorage.removeItem("fgCategoriesPending");
-          state.serverCategories = list;
-        } catch (err) {
-          noteSyncWriteError("family categories", err);
-          return;
-        }
-      } else {
-        localStorage.removeItem("fgCategoriesPending");
-      }
-    }
-    if (pendingBudget !== null &&
-        !isMonthFrozen(currentMonthKey())) {
-      const value = Number(pendingBudget) || 0;
-      if (value !== (state.serverBudget || 0)) {
-        try {
-          await journaledUpdateDoc(familyDocRef(),
-            { monthlyBudget: value });
-          localStorage.removeItem("fgBudgetPending");
-          state.serverBudget = value;
-        } catch (err) {
-          noteSyncWriteError("family monthlyBudget", err);
-        }
-      } else {
-        localStorage.removeItem("fgBudgetPending");
-      }
-    }
-  })();
-}
 async function saveCategories(list) {
-  // v102: unchanged category list = no family-doc write.
-  // v103: compare against the SERVER list, not the pending
-  // local copy — comparing locally hid a failed write forever.
-  const normalizeCats = (cats) => (Array.isArray(cats) && cats.length)
-    ? cats.map((c) => typeof c === "string"
-        ? { name: c, emoji: CATEGORY_EMOJI[catKey(c)] || "🛒" }
-        : { name: c.name, emoji: c.emoji || "🛒" })
-    : null;
-  const storedCats = normalizeCats(state.serverCategories) ||
-    (localStorage.getItem("fgCategoriesPending") === null
-      ? normalizeCats(state.categories) : null);
-  if (storedCats && sameData(storedCats, list)) {
-    localStorage.removeItem("fgCategoriesPending");
-    return true;
-  }
   state.categories = list;
   render();
   if (DEMO_MODE) { demoStore.save(); setSaveIndicator("✓ Saved", "saved", 1800); return true; }
   beginSave();
   try {
-    await journaledUpdateDoc(familyDocRef(), { categories: list });
+    await fb.fsMod.updateDoc(familyDocRef(), { categories: list });
     endSave(true);
-    state.serverCategories = list;
     localStorage.removeItem("fgCategoriesPending");
     return true;
   } catch (err) {
     endSave(false);
+    // Old published rules don't allow the categories field yet.
+    console.error(err);
     localStorage.setItem("fgCategoriesPending", JSON.stringify(list));
-    pendingFamilyRetryAt = Date.now() + 300000;
-    noteSyncWriteError("family categories", err);
+    toast("Category saved on this phone only — publish the updated " +
+          "Firestore rules to share it with the family.");
     return false;
   }
 }
@@ -4032,8 +3171,12 @@ async function renameCategory(oldKey, newName) {
       }
     }
     // Firestore batches cap at 500 writes; chunk to be safe.
-    await journaledBatch(updates.map(([col, id, patch]) =>
-      ["update", docRef(col, id), patch]));
+    for (let n = 0; n < updates.length; n += 400) {
+      const batch = fb.fsMod.writeBatch(fb.db);
+      for (const [col, id, patch] of updates.slice(n, n + 400))
+        batch.update(docRef(col, id), patch);
+      await batch.commit();
+    }
     await saveCategories(list);
     toast("Category renamed to “" + clean + "”");
   } catch (err) {
@@ -4319,13 +3462,6 @@ function segregatedCategoryList(keepProduce) {
 
 let segregating = false;
 let segregationQueued = false;
-// v103: segregation writes that already failed this session
-// (key -> retry-after). One bad doc (deleted / permission)
-// used to poison the whole batch, fail into console only, and
-// requeue the identical batch on every load — products pending
-// forever. Failures now land individually, surface their exact
-// error, and back off for an hour.
-const segregationFailedUntil = new Map();
 
 // Re-sort existing products/items/history that sit in the old
 // combined Produce or a generic category into their proper
@@ -4337,20 +3473,15 @@ async function segregateGroceries() {
   if (segregating) { segregationQueued = true; return; }
   segregating = true;
   try {
-    const updates = []; // [collection, id, patch, revert]
+    const updates = []; // [collection, id, patch]
     const plan = (doc, collection) => {
       if (!isAutoSegregatable(doc.category)) return;
       const guessed = guessCategory(doc.name);
       if (!guessed) return;
       const target = resolveCategoryKey(guessed);
       if (catKey(doc.category) === target) return;
-      const failKey = collection + "/" + doc.id + "->" + target;
-      if ((segregationFailedUntil.get(failKey) || 0) > Date.now())
-        return; // v103: identical failing write backs off
-      const original = doc.category;
       doc.category = target; // optimistic; snapshot confirms
-      updates.push([collection, doc.id, { category: target },
-        () => { doc.category = original; }]);
+      updates.push([collection, doc.id, { category: target }]);
     };
     for (const p of state.products) plan(p, "products");
     for (const i of state.items) plan(i, "items");
@@ -4366,16 +3497,7 @@ async function segregateGroceries() {
           changed = true;
         }
       }
-      if (changed) {
-        const failKey = "history/" + trip.id + "->segregate";
-        if ((segregationFailedUntil.get(failKey) || 0) > Date.now()) {
-          // v103: identical failing write backs off; the next
-          // server snapshot restores the true categories.
-        } else {
-          updates.push(["history", trip.id, { items: trip.items },
-            () => {}]);
-        }
-      }
+      if (changed) updates.push(["history", trip.id, { items: trip.items }]);
     }
 
     // Produce stays only if something unrecognized still sits in it.
@@ -4383,8 +3505,8 @@ async function segregateGroceries() {
       .some((x) => COMBINED_CATEGORIES.has(
         String(x.category || "").trim().toLowerCase()));
     const newList = segregatedCategoryList(keepProduce);
-    const listChanged = !sameData(newList,
-      (Array.isArray(state.categories) &&
+    const listChanged = JSON.stringify(newList) !==
+      JSON.stringify((Array.isArray(state.categories) &&
                       state.categories.length)
         ? state.categories.map((c) => typeof c === "string"
             ? { name: c, emoji: CATEGORY_EMOJI[catKey(c)] || "🛒" }
@@ -4400,29 +3522,16 @@ async function segregateGroceries() {
       render();
       return;
     }
-    // v103: individual writes, not one batch — a single
-    // deleted/denied doc must not fail (and requeue) them all.
-    for (let n = 0; n < updates.length; n += 50) {
-      const chunk = updates.slice(n, n + 50);
-      const results = await Promise.allSettled(chunk.map(
-        ([col, id, patch]) =>
-          journaledUpdateDoc(docRef(col, id), patch)));
-      results.forEach((r, i) => {
-        if (r.status !== "rejected") return;
-        const [col, id, patch, revert] = chunk[i];
-        if (revert) revert();
-        const failKey = col + "/" + id + "->" +
-          (patch.category || "segregate");
-        segregationFailedUntil.set(failKey,
-          Date.now() + 3600000);
-        noteSyncWriteError(
-          "segregate " + col + "/" + id, r.reason);
-      });
+    for (let n = 0; n < updates.length; n += 400) {
+      const batch = fb.fsMod.writeBatch(fb.db);
+      for (const [col, id, patch] of updates.slice(n, n + 400))
+        batch.update(docRef(col, id), patch);
+      await batch.commit();
     }
     if (listChanged) await saveCategories(newList);
     if (updates.length) render();
   } catch (err) {
-    noteSyncWriteError("segregateGroceries", err);
+    console.error("segregateGroceries", err);
   } finally {
     segregating = false;
     if (segregationQueued) {
@@ -4774,7 +3883,7 @@ async function setMonthFreeze(ym, action){
   // the Firestore ack made Confirm & Freeze look not working.
   render();
   const planSave = saveMonthPlan(ym).catch((e)=>{
-    console.error(e); toast("⚠️ Freeze not synced yet — will retry when online"); });
+    console.error(e); toast("Freeze saved on this phone — will sync when online"); });
   // Mirror the freeze on the family doc so shared editors see
   // the same frozen Groceries & Dine Out month.
   const pool = state.foodPool && typeof state.foodPool === "object"
@@ -4792,8 +3901,8 @@ async function setMonthFreeze(ym, action){
   state.foodPool = pool;
   if (DEMO_MODE) demoStore.save();
   else {
-    journaledUpdateDoc(familyDocRef(), { foodPool: pool })
-      .catch((e)=>noteSyncWriteError("family freeze mirror", e));
+    fb.fsMod.updateDoc(familyDocRef(), { foodPool: pool })
+      .catch((e)=>{ console.warn("freeze mirror", e); });
   }
   await planSave;
   toast(action === "unfreeze"
@@ -5695,10 +4804,9 @@ async function saveBudget(value) {
   if (DEMO_MODE) { demoStore.save(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
   beginSave();
   try {
-    await journaledUpdateDoc(familyDocRef(),
+    await fb.fsMod.updateDoc(familyDocRef(),
       { monthlyBudget: value === null ? 0 : value });
     endSave(true);
-    state.serverBudget = value === null ? 0 : value;
     localStorage.removeItem("fgBudgetPending");
     toast(value === null ? "Budget cleared" : "Monthly budget saved");
   } catch (err) {
@@ -5706,10 +4814,11 @@ async function saveBudget(value) {
     // Most likely the published Firestore rules predate budget support.
     // Keep it on this phone so it still works; it syncs once the
     // updated firestore.rules are published and the budget is re-saved.
+    console.error(err);
     localStorage.setItem("fgBudgetPending",
       value === null ? "" : String(value));
-    pendingFamilyRetryAt = Date.now() + 300000;
-    noteSyncWriteError("family monthlyBudget", err);
+    toast("Budget saved on this phone only — publish the updated " +
+          "Firestore rules to share it with the family.");
   }
   render();
 }
@@ -5784,8 +4893,6 @@ function foodSplitDisplay(ym, st = foodPoolStatus(ym)) {
            splitUnavailable: !splitKnown && knownG === 0 && knownD === 0 && combined !== 0 };
 }
 let foodMirrorWriting = false;
-let lastFoodMirrorAttemptSig = null;
-let lastFoodMirrorAttemptAt = 0;
 const foodBaselineAttempted = new Set();
 // Capture baselines for imported current/future plans that lack
 // one, then keep the family-doc pool mirror in sync (owner only).
@@ -5832,13 +4939,12 @@ function syncFoodPoolMirror() {
       Number(oldMir.foodUnfrozenUntil) || 0);
     if (fcAt) freezeFields.foodConfirmedAt = fcAt;
     if (fuUntil) freezeFields.foodUnfrozenUntil = fuUntil;
-    months[ym] = { ...freezeFields, budget: round2(d.budget),
-      sheetBase: round2(d.sheetBase),
+    months[ym] = { ...freezeFields, budget: d.budget, sheetBase: d.sheetBase,
       // Past imported months: sheet actual is authoritative, so
       // baseline = app totals (delta 0) and spent = sheet+manual.
-      groceriesBaseline: round2(past ? d.groceries : d.groceriesBaseline),
-      dineoutBaseline: round2(past ? d.dineout : d.dineoutBaseline),
-      manual: round2(d.manual) };
+      groceriesBaseline: past ? d.groceries : d.groceriesBaseline,
+      dineoutBaseline: past ? d.dineout : d.dineoutBaseline,
+      manual: d.manual };
   }
   const cur = months[currentMonthKey()];
   const mirror = { month: currentMonthKey(), budget: cur.budget,
@@ -5846,35 +4952,8 @@ function syncFoodPoolMirror() {
     groceriesBaseline: cur.groceriesBaseline,
     dineoutBaseline: cur.dineoutBaseline, manual: cur.manual,
     months };
-  // v102: canonical compare — key order/float noise in the
-  // stored mirror must not rewrite the family doc every load.
-  // Legacy fields are checked too, so a stale legacy budget
-  // still gets its one correcting write.
-  if (sameData(state.foodPool, mirror) &&
-      Math.abs((Number(state.groceryBudget) || 0) -
-               (mirror.budget || 0)) < 0.005 &&
-      !(Number(state.dineoutBudget) || 0)) return;
-  const mirrorSig = JSON.stringify(mirror);
-  if (mirrorSig === lastFoodMirrorAttemptSig &&
-      Date.now() - lastFoodMirrorAttemptAt < 60000) return;
-  // v103: a mirror write that already failed (e.g. rules reject
-  // the foodPool field while the legacy fallback lands) must
-  // not requeue on every load — that pinned "pending family"
-  // with the error swallowed. Same signature backs off 24h
-  // (a changed mirror retries immediately); error is surfaced.
-  try {
-    const failed = JSON.parse(
-      localStorage.getItem("fgFoodMirrorFailed") || "null");
-    if (failed && failed.sig === mirrorSig &&
-        Date.now() - (failed.at || 0) < 86400000) {
-      state.foodPool = mirror;
-      state.groceryBudget = mirror.budget || null;
-      state.dineoutBudget = null;
-      return;
-    }
-  } catch (e) {}
-  lastFoodMirrorAttemptSig = mirrorSig;
-  lastFoodMirrorAttemptAt = Date.now();
+  if (JSON.stringify(state.foodPool) === JSON.stringify(mirror))
+    return;
   state.foodPool = mirror;
   // Legacy fields double as a fallback mirror for older app
   // versions / un-published rules: groceryBudget = pool budget.
@@ -5882,25 +4961,12 @@ function syncFoodPoolMirror() {
   state.dineoutBudget = null;
   if (DEMO_MODE) { demoStore.save(); return; }
   foodMirrorWriting = true;
-  journaledUpdateDoc(familyDocRef(), {
+  fb.fsMod.updateDoc(familyDocRef(), {
       foodPool: mirror, groceryBudget: mirror.budget || 0,
       dineoutBudget: 0 })
-    .then(() => {
-      try { localStorage.removeItem("fgFoodMirrorFailed"); }
-      catch (e) {}
-    })
-    .catch((err) => {
-      try {
-        localStorage.setItem("fgFoodMirrorFailed", JSON.stringify({
-          sig: mirrorSig, at: Date.now(),
-          code: (err && err.code) || "error" }));
-      } catch (e) {}
-      noteSyncWriteError("family foodPool mirror", err);
-      return journaledUpdateDoc(familyDocRef(), {
-        groceryBudget: mirror.budget || 0, dineoutBudget: 0 });
-    })
-    .catch((e) =>
-      noteSyncWriteError("family groceryBudget mirror", e))
+    .catch(() => fb.fsMod.updateDoc(familyDocRef(), {
+      groceryBudget: mirror.budget || 0, dineoutBudget: 0 }))
+    .catch((e) => console.warn("food pool mirror", e))
     .finally(() => { foodMirrorWriting = false; });
 }
 async function editFoodPoolBudget() {
@@ -5939,11 +5005,11 @@ async function editFoodPoolBudget() {
       if (DEMO_MODE) demoStore.save();
       else {
         try {
-          await journaledUpdateDoc(familyDocRef(), {
+          await fb.fsMod.updateDoc(familyDocRef(), {
             foodPool: state.foodPool, groceryBudget: value,
             dineoutBudget: 0 });
         } catch (e) {
-          await journaledUpdateDoc(familyDocRef(), {
+          await fb.fsMod.updateDoc(familyDocRef(), {
             groceryBudget: value, dineoutBudget: 0 });
         }
       }
@@ -6097,7 +5163,6 @@ function bindBudget() {
 // ============================================================
 function render(opts) {
   syncVersionVisibility(); // owner sees the version, editors never
-  renderNet(); // v97: Live / Syncing… / Offline header status
   if (!state.user) return;
   // Don't yank an in-place editor out from under the user's fingers
   // when a sync snapshot arrives; re-render when editing finishes.
@@ -6147,8 +5212,6 @@ function render(opts) {
   }
   const tabBar = $(".tab-bar");
   if (tabBar) tabBar.hidden = state.section !== "groceries";
-  document.body.classList.toggle("food-section",
-    state.section === "groceries" || state.section === "dineout");
   document.body.classList.toggle("dineout-section",
     state.section === "dineout" || state.section === "money" ||
     state.section === "petrol" || state.section === "bank" ||
@@ -6358,7 +5421,7 @@ function groceryFreq() {
 }
 function productRowHtml(prod, freq) {
   const onList = onListItem(prod);
-  return `<div class="row grocery-item-box">
+  return `<div class="row">
     <button type="button" class="row-tap" data-add-preset="${esc(prod.id)}"
             aria-label="Add ${esc(prod.name)} to Shop">
       <span class="emoji">${esc(prod.emoji || "🛒")}</span>
@@ -6371,13 +5434,13 @@ function productRowHtml(prod, freq) {
           ${onList ? ` · <strong>in Shop × ${esc(onList.quantity)}</strong>` : ""}
         </span></span>
     </button>
-    ${onList ? `<div class="stepper grocery-stepper">
+    ${onList ? `<div class="stepper">
       <button type="button" data-preset-dec="${esc(prod.id)}" aria-label="Less">−</button>
       <span class="qty" data-inline="items:${esc(onList.id)}:quantity:number">${esc(onList.quantity)}</span>
-      <button type="button" class="grocery-plus-btn" data-preset-inc="${esc(prod.id)}" aria-label="Add one more ${esc(prod.name)}">＋</button>
-    </div>` : `<button type="button" class="icon-btn add-btn grocery-plus-btn"
+      <button type="button" data-preset-inc="${esc(prod.id)}" aria-label="More">+</button>
+    </div>` : `<button type="button" class="icon-btn add-btn"
       data-add-preset="${esc(prod.id)}"
-      aria-label="Add ${esc(prod.name)} to Shop">＋</button>`}
+      aria-label="Add ${esc(prod.name)} to Shop">➕</button>`}
   </div>`;
 }
 function addResultsHtml() {
@@ -6403,15 +5466,15 @@ function addResultsHtml() {
       html += `<div class="group-title">🔎 Suggestions</div>`;
       html += ranked.map((prod) => productRowHtml(prod,
         freq.get(prod.name.trim().toLowerCase()))).join("");
-      html += histOnly.map((s) => `<div class="row grocery-item-box">
+      html += histOnly.map((s) => `<div class="row">
         <button type="button" class="row-tap"
           data-add-history="${esc(s.name)}">
           <span class="emoji">${esc(s.emoji)}</span>
           <span class="main"><span class="name">${esc(s.name)}</span>
           <span class="meta">bought before ×${s.count}</span></span>
         </button>
-        <button type="button" class="icon-btn add-btn grocery-plus-btn"
-          data-add-history="${esc(s.name)}" aria-label="Add ${esc(s.name)}">＋</button>
+        <button type="button" class="icon-btn add-btn"
+          data-add-history="${esc(s.name)}" aria-label="Add ${esc(s.name)}">➕</button>
       </div>`).join("");
     } else {
       html += `<div class="card empty"><span class="big">🔍</span>
@@ -6558,20 +5621,26 @@ async function addPreset(product, delta = 1) {
     toast(product.name + " added to Shop");
     return;
   }
-  // v97: optimistic client-id doc (same id locally, in the
-  // pending snapshot, and on the server). The old tmp- row was
-  // wiped by the next snapshot before addDoc acked, so an item
-  // added on one phone could disappear / never reach the other.
-  const { doc: temp, promise } = createDocOptimistic("items", {
-    productId: product.id,
+  const temp = { id: "tmp-" + uid(), productId: product.id,
     name: product.name, emoji: product.emoji || "🛒",
     category: product.category || "other", quantity: 1,
     unit: product.unit || "pcs", shop: product.shop || "",
     price: product.price ?? "", note: "", checked: false,
     createdAt: Date.now(),
-    createdBy: state.user ? state.user.username : "" });
+    createdBy: state.user ? state.user.username : "" };
+  state.items.push(temp);
   toast(product.name + " added to Shop"); render();
-  void promise; void temp;
+  try {
+    const { id: _tempId, ...tempData } = temp;
+    const saved = await createDoc("items", tempData);
+    const row = state.items.find((i) => i.id === temp.id);
+    if (row) row.id = saved.id;
+  } catch (err) {
+    console.error(err);
+    state.items = state.items.filter((i) => i.id !== temp.id);
+    toast("Could not add — check connection, then tap again.");
+    render();
+  }
 }
 
 function bindAddResults() {
@@ -7076,14 +6145,17 @@ async function finishShopping() {
       for (const i of bought) bumpBoughtCount(i, false);
       demoStore.save();
     } else {
-      const ops = [["set", docRef("history", uid()), trip]];
-      for (const i of done) ops.push(["delete", docRef("items", i.id)]);
-      for (const i of bought) if (i.productId) {
-        const prod = state.products.find((x) => x.id === i.productId);
-        ops.push(["update", docRef("products", i.productId),
-          { boughtCount: (Number(prod?.boughtCount) || 0) + 1 }]);
+      const { writeBatch, increment } = fb.fsMod;
+      const batch = writeBatch(fb.db);
+      batch.set(docRef("history", uid()), trip);
+      for (const i of done) batch.delete(docRef("items", i.id));
+      for (const i of bought) {
+        if (i.productId) {
+          batch.update(docRef("products", i.productId),
+            { boughtCount: increment(1) });
+        }
       }
-      await journaledBatch(ops);
+      await batch.commit();
     }
     if (remainingAfter != null) {
       toast(remainingAfter >= 0
@@ -7368,33 +6440,22 @@ async function addMissingSeed(markVersion, minSeedVersion = 0) {
   // in older builds when combined). Chunked under batch limits;
   // the version marker is best-effort AFTER items land, so a
   // marker hiccup can never fail the whole import.
-  await journaledBatch(fresh.map((p) => {
-      const seedId = "seed_" + normalizeItemName(p.name)
-        .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-      return ["set", docRef("products", seedId || uid()),
+  for (let i = 0; i < fresh.length; i += 350) {
+    const batch = fb.fsMod.writeBatch(fb.db);
+    for (const p of fresh.slice(i, i + 350)) {
+      batch.set(docRef("products", uid()),
         { shop: "", price: "", boughtCount: 0, ...p,
           updatedAt: Date.now(),
-          updatedBy: state.user.username }];
-    }));
-  // v102: marker write only when the version actually
-  // advances — never an unchanged products write per load.
-  if (markVersion && state.seedVersion < SEED_VERSION) {
+          updatedBy: state.user.username });
+    }
+    await batch.commit();
+  }
+  if (markVersion) {
     try {
-      await journaledSetDoc(docRef("products", SEED_MARKER_ID),
+      await fb.fsMod.setDoc(docRef("products", SEED_MARKER_ID),
         { seedVersion: SEED_VERSION, hidden: true });
       state.seedVersion = SEED_VERSION;
-      try { localStorage.removeItem("fgSeedMergeFailed"); }
-      catch (e) {}
-    } catch (e) {
-      // v103: surface + back off — a failing marker write
-      // requeued on every load, pinning "pending products".
-      try {
-        localStorage.setItem("fgSeedMergeFailed", JSON.stringify({
-          at: Date.now(), seedVersion: SEED_VERSION,
-          code: (e && e.code) || "error" }));
-      } catch (e2) {}
-      noteSyncWriteError("products seed marker", e);
-    }
+    } catch (e) { console.warn("seed marker", e); }
   }
   return fresh.length;
 }
@@ -7407,20 +6468,11 @@ let seedMergeAttempted = false;
 // new items appear in Products/Add by themselves, once, for the
 // whole family. Deleted items do not come back.
 async function maybeMergeSeed() {
-  return; // v204: no auto seed writes on load (catalogue is on server)
   if (!state.user || !state.familyDocLoaded || !state.productsLoaded)
     return;
   if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
   if (seedMerging || seedMergeAttempted) return;
   if (state.seedVersion >= SEED_VERSION) return;
-  // v103: identical failing merge backs off 1h across loads
-  // (manual import still retries immediately).
-  try {
-    const failed = JSON.parse(
-      localStorage.getItem("fgSeedMergeFailed") || "null");
-    if (failed && failed.seedVersion === SEED_VERSION &&
-        Date.now() - (failed.at || 0) < 3600000) return;
-  } catch (e) {}
   seedMerging = true;
   seedMergeAttempted = true;
   try {
@@ -7441,14 +6493,9 @@ async function maybeMergeSeed() {
       render();
     }
   } catch (err) {
-    // Leave seedVersion unstamped; retry after backoff. The
+    // Leave seedVersion unstamped; next sign-in retries. The
     // manual import button in Products/Add still works.
-    try {
-      localStorage.setItem("fgSeedMergeFailed", JSON.stringify({
-        at: Date.now(), seedVersion: SEED_VERSION,
-        code: (err && err.code) || "error" }));
-    } catch (e) {}
-    noteSyncWriteError("products seed merge", err);
+    console.error("maybeMergeSeed", err);
   } finally {
     seedMerging = false;
   }
@@ -8139,7 +7186,7 @@ async function saveBudgets() {
   if (DEMO_MODE) { demoStore.save(); render(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
   beginSave();
   try {
-    await journaledSetDoc(docRef("money", BUDGETS_MARKER_ID),
+    await fb.fsMod.setDoc(docRef("money", BUDGETS_MARKER_ID),
       { budgets: state.budgets }, { merge: true });
     endSave(true);
   } catch (err) {
@@ -8159,20 +7206,9 @@ const isPlanMonthKey = (ym) =>
   /^(\d{4}-\d{2}|previous-[12])$/.test(String(ym || ""));
 async function saveMonthPlan(ym) {
   if (!isPlanMonthKey(ym)) throw new Error("Bad plan month: " + ym);
-  // v204 exact-plan guard: never overwrite a server plan from
-  // an unloaded/empty local state. Imported workbook plans are
-  // exact — a save needs the money snapshot loaded and a real
-  // lines array; anything else is refused, not written.
-  const _plan = state.monthPlans[ym];
-  if (!DEMO_MODE && (!state.moneyLoaded || !_plan ||
-      !Array.isArray(_plan.lines))) {
-    toast("⏳ Money still loading — plan not saved yet, try again");
-    throw new Error("plan-guard: money not loaded / no lines " + ym);
-  }
-  _plan.updatedAt = Date.now();
   await withSaveIndicator(async () => {
     if (DEMO_MODE) { demoStore.save(); render(); return; }
-    await journaledSetDoc(docRef("money", PLAN_DOC_PREFIX + ym),
+    await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + ym),
       { plan: state.monthPlans[ym] });
     render();
   });
@@ -8186,7 +7222,7 @@ async function deleteMonthPlan(ym) {
   delete state.monthPlans[ym];
   await withSaveIndicator(async () => {
     if (DEMO_MODE) { demoStore.save(); render(); return; }
-    await journaledDeleteDoc(docRef("money", PLAN_DOC_PREFIX + ym));
+    await fb.fsMod.deleteDoc(docRef("money", PLAN_DOC_PREFIX + ym));
     render();
   });
 }
@@ -8313,31 +7349,15 @@ async function importBudgetData(data) {
         .filter(isPlanMonthKey), accounts: true, templates: true },
       () => withSaveIndicator(() => importBudgetData(data)));
   let count = 0, skippedFrozen = 0;
-  // v204: exact import guard — refuse a file whose months are
-  // mostly empty/short before touching any server plan.
-  const _valid = data.months.filter((m) =>
-    isPlanMonthKey(m.month) && Array.isArray(m.lines) &&
-    m.lines.length >= 20);
-  if (_valid.length < Math.max(1, data.months.length - 2))
-    throw new Error("Budget import looks incomplete (" +
-      _valid.length + "/" + data.months.length +
-      " full months) — nothing imported");
   for (const m of data.months) {
     if (!isPlanMonthKey(m.month) || !Array.isArray(m.lines)) continue;
-    // Never shrink an existing exact imported plan with a
-    // shorter/empty month from a wrong/partial file.
-    const _existing = state.monthPlans[m.month];
-    if (_existing?.importedAt && Array.isArray(_existing.lines) &&
-        m.lines.length < _existing.lines.length - 5) {
-      skippedFrozen++; continue;
-    }
     // A frozen month is never overwritten by an import.
     if (state.monthPlans[m.month] && isMonthFrozen(m.month)) {
       skippedFrozen++; continue;
     }
     const plan = { ...m, overallBudget:
       Number(m.overallBudget ?? m.sheetBudgetExpenses) || 0,
-      importedAt: Date.now(), updatedAt: Date.now() };
+      importedAt: Date.now() };
     if (Array.isArray(plan.lines))
       plan.lines = plan.lines.map((l) => {
         const { budgetFormulaPattern, actualFormulaPattern, ...rest } = l;
@@ -8363,7 +7383,7 @@ async function importBudgetData(data) {
     state.monthPlans[m.month] = plan;
     count++;
     if (!DEMO_MODE)
-      await journaledSetDoc(docRef("money", PLAN_DOC_PREFIX + m.month),
+      await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + m.month),
         { plan });
   }
   if (Array.isArray(data.parameters?.accounts)) {
@@ -8382,7 +7402,7 @@ async function importBudgetData(data) {
         // rollover marker is never cleared by an import.
         const payload = sanitizeAccountsPayload(state.accounts,
           state.slBaseRate, state.splitwiseRolloverMonth);
-        await journaledSetDoc(docRef("money", "__accounts__"),
+        await fb.fsMod.setDoc(docRef("money", "__accounts__"),
           payload, { merge: true });
       }
     }
@@ -8406,7 +7426,7 @@ async function importBudgetData(data) {
         date: new Date(t.month + "-15T12:00:00").getTime(),
         note: "Excel rows 144-147", createdAt: Date.now() };
       state.money.push(entry);
-      if (!DEMO_MODE) await journaledSetDoc(docRef("money", id), entry);
+      if (!DEMO_MODE) await fb.fsMod.setDoc(docRef("money", id), entry);
     }
   }
   if (data.parameters?.templates) {
@@ -8416,7 +7436,7 @@ async function importBudgetData(data) {
         tpl.aliases = state.moneyTemplates.aliases;
       state.moneyTemplates = tpl;
       if (!DEMO_MODE) {
-        try { await journaledSetDoc(docRef("money", "__templates__"),
+        try { await fb.fsMod.setDoc(docRef("money", "__templates__"),
           { templates: tpl }, { merge: true }); } catch (e) {}
       }
     }
@@ -9916,7 +8936,7 @@ async function maybeHealAccounts() {
   try {
     const payload = sanitizeAccountsPayload(state.accounts,
       state.slBaseRate, state.splitwiseRolloverMonth);
-    await journaledSetDoc(docRef("money", "__accounts__"),
+    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
       payload, { merge: true });
     console.warn("accounts doc was empty — healed from backup");
   } catch (e) { console.warn("accounts heal", e); }
@@ -10252,13 +9272,13 @@ async function saveAccounts() {
   try {
     const payload = sanitizeAccountsPayload(state.accounts,
       state.slBaseRate, state.splitwiseRolloverMonth);
-    await journaledSetDoc(docRef("money", "__accounts__"),
+    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
       payload, { merge: true });
     endSave(true);
   } catch (err) {
     endSave(false);
     console.error(err);
-    toast("⚠️ Accounts not synced yet — check connection/rules.");
+    toast("Accounts kept on this phone — check Firestore rules.");
   }
   render();
 }
@@ -10269,7 +9289,7 @@ async function saveAccountsMeta() {
   if (DEMO_MODE) { demoStore.save(); return; }
   if (!state.splitwiseRolloverMonth) return;
   try {
-    await journaledSetDoc(docRef("money", "__accounts__"),
+    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
       { splitwiseRolloverMonth: state.splitwiseRolloverMonth },
       { merge: true });
   } catch (err) { console.warn("accounts marker", err); }
@@ -10340,7 +9360,7 @@ async function maybeSplitwiseRollover() {
         plan.edited = true;
         cleared.push(m);
         if (!DEMO_MODE)
-          await journaledSetDoc(
+          await fb.fsMod.setDoc(
             docRef("money", PLAN_DOC_PREFIX + m), { plan });
       }
       m = shiftMonth(m, 1);
@@ -10554,23 +9574,10 @@ function accountsDiagnosticHtml() {
     ? "error:" + state.accountsLoadError
     : !state.accountsLoaded ? "loading"
     : accountsReady() ? "loaded" : "missing";
-  // v100: name the pending collection(s) so a phone screenshot
-  // diagnoses a stuck Syncing… header directly.
-  const syncDetail = typeof pendingSyncDetail === "function"
-    ? pendingSyncDetail() : "";
-  const syncState = typeof sharedSyncStatus === "function"
-    ? sharedSyncStatus() : "";
   return `<p class="hint" style="margin:4px 0 8px"><small>` +
     `${esc(APP_VERSION)} · workspace ${esc(state.familyId || "—")} · ` +
     `${esc(state.role || "—")} · ${esc(state.user?.username || "—")} · ` +
-    `accounts ${esc(acctState)} · sync ${esc(syncState || "—")}` +
-    (syncDetail ? ` · metadata-pending ${esc(syncDetail)}` : "") +
-    (typeof outboxDetail === "function" && outboxDetail()
-      ? ` · journal ${esc(outboxDetail())}` : "") +
-    (typeof syncWriteErrorDetail === "function" &&
-        syncWriteErrorDetail()
-      ? ` · error ${esc(syncWriteErrorDetail())}` : "") +
-    `</small></p>`;
+    `accounts ${esc(acctState)}</small></p>`;
 }
 function restoreBalancesButtonHtml() {
   if (DEMO_MODE || !isKnownOwnerIdentity(state.user)) return "";
@@ -10651,7 +9658,7 @@ async function restoreKnownBalances() {
     Number(source.slBaseRate) > 0
       ? Number(source.slBaseRate) : 80, marker);
   try {
-    await withTimeout(journaledSetDoc(ref, payload,
+    await withTimeout(fb.fsMod.setDoc(ref, payload,
       { merge: true }), 9000, "restore balances write");
   } catch (e) {
     console.error("restore balances write", e);
@@ -10941,16 +9948,27 @@ async function saveTemplateCell(which, label, value, lkrValue) {
   if (DEMO_MODE) { demoStore.save(); render(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
   beginSave();
   const ref = docRef("money", "__templates__");
+  const _journalEntry = journalAdd("update",
+    ["families", state.familyId, "money", "__templates__"],
+    { templates: tpl }, true);
   try {
-    const cell = { templates: { [which]: { [label]: value } } };
-    if (lkrValue !== undefined)
-      cell.templates.lkr = { [which]: { [label]: lkrValue } };
-    await journaledSetDoc(ref, cell, { merge: true });
+    const { updateDoc, FieldPath } = fb.fsMod;
+    if (updateDoc && FieldPath) {
+      if (lkrValue !== undefined)
+        await updateDoc(ref,
+          new FieldPath("templates", which, label), value,
+          new FieldPath("templates", "lkr", which, label), lkrValue);
+      else
+        await updateDoc(ref, new FieldPath("templates", which, label),
+          value);
+    }
+    else throw new Error("FieldPath unavailable");
+    journalAck(_journalEntry?.id);
   } catch (err) {
     // Doc may not exist yet (first save): create it with the
     // current independent columns.
     try {
-      await journaledSetDoc(ref, { templates: tpl },
+      await fb.fsMod.setDoc(ref, { templates: tpl },
         { merge: true });
     } catch (e2) {
       console.error(e2); toast("Could not save template.");
@@ -10984,7 +10002,7 @@ async function importTemplatesOnly(data) {
     tpl.aliases = state.moneyTemplates.aliases;
   state.moneyTemplates = tpl;
   if (DEMO_MODE) demoStore.save();
-  else await journaledSetDoc(docRef("money", "__templates__"),
+  else await fb.fsMod.setDoc(docRef("money", "__templates__"),
     { templates: tpl }, { merge: true });
   render();
   renderTemplatePopup();
@@ -11045,7 +10063,7 @@ async function importAccountsOnly(data) {
     demoStore.save();
   } else if (knownOwner) {
     await ensureAuthReady(state.user);
-    await withTimeout(journaledSetDoc(
+    await withTimeout(fb.fsMod.setDoc(
       fb.fsMod.doc(fb.db, "families", DEFAULT_FAMILY_ID,
         "money", "__accounts__"), payload, { merge: true }),
       9000, "accounts restore write");
@@ -11068,7 +10086,7 @@ async function importAccountsOnly(data) {
     state.accountsLoaded = true;
     if (slRate > 0) state.slBaseRate = slRate;
     backupAccounts();
-    await journaledSetDoc(docRef("money", "__accounts__"),
+    await fb.fsMod.setDoc(docRef("money", "__accounts__"),
       payload, { merge: true });
   }
   render();
@@ -11156,7 +10174,7 @@ function ensureTemplateItemLine(plan, label, meta, which, ym) {
 }
 async function saveTemplatesWhole() {
   if (DEMO_MODE) { demoStore.save(); return; }
-  await journaledSetDoc(docRef("money", "__templates__"),
+  await fb.fsMod.setDoc(docRef("money", "__templates__"),
     { templates: state.moneyTemplates }, { merge: true });
 }
 // Add a NEW item in the Template: name + Money category +
@@ -11328,7 +10346,7 @@ async function applyTemplatesToForecast(chosen = null) {
     items += applyTemplateToPlan(plan, which, ym);
     months++;
     if (DEMO_MODE) continue;
-    await journaledSetDoc(docRef("money", PLAN_DOC_PREFIX + ym), { plan });
+    await fb.fsMod.setDoc(docRef("money", PLAN_DOC_PREFIX + ym), { plan });
   }
   if (DEMO_MODE) demoStore.save();
   toast(months
@@ -12760,7 +11778,7 @@ async function updateLoanDetail(id, vals) {
     await updateDocById("money", id, patch);
   } catch (err) {
     console.error(err);
-    toast("⚠️ Loan edit not synced yet — will retry when online");
+    toast("Loan edit saved on this phone — will sync when online");
   }
   pushUndoEntry(`Loan edit — ${person} ${kind} ${money(Math.abs(signedSar))}`,
     { plans: beforePlans, docs: { money: undoDocs } });
@@ -13345,7 +12363,7 @@ async function addLoanDetail(form, overrides = null) {
     }
   } catch (err) {
     console.error(err);
-    toast("⚠️ Loan detail not synced yet — will retry when online.");
+    toast("Loan detail saved on this phone — will sync when online.");
   }
   pushUndoEntry(`Loan detail — ${person} ${kind} ${money(Math.abs(signedSar))}`,
     { plans: { [ym]: beforePlan }, docs: { money: undoDocs } });
@@ -14114,7 +13132,7 @@ function bindMoney() {
       render();
       try { await updateDocById("money", e.id, patch); }
       catch (err) { console.error(err);
-        toast("⚠️ Not synced yet — will retry when online"); }
+        toast("Saved on this phone — will sync when online"); }
       toast("✓ Ledger entry saved — Money updated");
     });
   });
@@ -14180,7 +13198,7 @@ function bindMoney() {
       pushUndoEntry("Transfer edit — Money + Bank updated", before);
       render();
       try { await updateDocById("money", e.id, patch); }
-      catch (err) { console.error(err); toast("⚠️ Not synced yet — will retry when online"); }
+      catch (err) { console.error(err); toast("Saved on this phone — will sync when online"); }
       toast(patch.pendingAccountLink
         ? "Saved — select From account to adjust balances"
         : "✓ Transfer linked — accounts + Money updated");
@@ -14250,7 +13268,7 @@ function bindMoney() {
       render();
       try { await updateDocById("money", e.id, patch); }
       catch (err) { console.error(err);
-        toast("⚠️ Not synced yet — will retry when online"); }
+        toast("Saved on this phone — will sync when online"); }
     });
   });
   const btForm = $("#bank-transfer-form");
@@ -14472,7 +13490,7 @@ function bindMoney() {
   // the Firestore ack made Confirm & Freeze look not working.
   render();
   const planSave = saveMonthPlan(ym).catch((e)=>{
-    console.error(e); toast("⚠️ Freeze not synced yet — will retry when online"); });
+    console.error(e); toast("Freeze saved on this phone — will sync when online"); });
     }); toast("Forecast amount deleted — ↩ Undo recalls it"); render();
   });
   $$("[data-delete-forecast]").forEach((b) => b.onclick = async () => {
