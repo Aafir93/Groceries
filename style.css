@@ -2991,3 +2991,7 @@ html[data-theme="dark"] .month-now-btn{
 
 /* v229: tap-to-refresh sync dot */
 button.net-badge{background:none;border:0;padding:6px 2px;cursor:pointer;font:inherit}
+
+/* v230: Money tally at top — In hand + Tally in the frozen
+   Money header under End Balance, above search/tabs. */
+.money-sticky .money-tally-top{margin:6px 0 0}

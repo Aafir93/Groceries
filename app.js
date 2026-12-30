@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v229";
+const APP_VERSION = "v230";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -10473,12 +10473,13 @@ function budgetVsActualHtml(ym, s) {
   const allTab = moneyCatTab().key === "all" && !q;
   // Grand totals live under their last component section:
   // Total Income under Loan (Income + Loan), Total Expenses +
-  // End Balance + In hand/Tally under Bank Transfer.
+  // End Balance under Bank Transfer; In hand/Tally at top (v230).
   const grandIncomeHtml = () => allTab
     ? totalRow("TOTAL — Total Income", comp[3], "bva-grand-total") : "";
+  // v230: In hand + Tally moved to the TOP of Money (frozen
+  // header, moneyTallyTopHtml) — no longer under Bank Transfer.
   const grandExpensesHtml = () => {
     if (!allTab) return "";
-    const inHand = inHandTotal(), tally = tallyVariance();
     return budgetAdjustmentHtml(ym, s) +
       totalRow("TOTAL — Total Expenses", comp[4], "bva-grand-total") +
       `<button type="button" class="bva-row bva-subtotal bva-total-under bva-grand-total bva-total-click"
@@ -10488,18 +10489,7 @@ function budgetVsActualHtml(ym, s) {
         <span class="bva-cell">${mny(comp[5]?.budget || 0)}</span>
         <span class="bva-cell">${mny(comp[5]?.actual || 0)}</span>
         <span class="bva-cell">${mny((comp[5]?.budget || 0) -
-          (comp[5]?.actual || 0))}</span></button>` +
-      `<button type="button" class="money-tally-compact money-tally-under ${
-        tally == null ? "" : Math.abs(tally) > 0.005
-          ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}"
-        data-goto-bank title="Bank tab — accounts & balances">
-        <span>💵 In hand <strong>${inHand == null ? "—" :
-          mny(inHand, " SAR")}</strong></span>
-        <span>⚖️ Tally <strong class="${tally == null ? "" :
-          tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
-          tally == null ? "—" : mnySigned(tally, " SAR")}</strong>
-          ${tally != null && Math.abs(tally) <= 0.005
-            ? "<small>✓</small>" : ""} ›</span></button>`;
+          (comp[5]?.actual || 0))}</span></button>`;
   };
   const groupCard = (title, g, rows, totals = "") =>
     `<div class="card money-budget-card">
@@ -13085,6 +13075,25 @@ function bindExpenseWindowChrome() {
 // Frozen Money header: month + End Balance + search + tabs only,
 // narrow and readable. The full summary is the spacious card
 // below the frozen pane (previous layout), not a congested grid.
+// v230: Tally at the TOP of Money — In hand + Variance tally in
+// the frozen Money header (under End Balance, above search), so
+// it is always visible without scrolling to Bank Transfer.
+// Same tallyVariance()/inHandTotal() as Bank tab; tap -> Bank.
+function moneyTallyTopHtml() {
+  const inHand = inHandTotal(), tally = tallyVariance();
+  return `<button type="button" class="money-tally-compact money-tally-top ${
+      tally == null ? "" : Math.abs(tally) > 0.005
+        ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}"
+      data-goto-bank title="Bank tab — accounts & balances"
+      aria-label="In hand and tally — tap for Bank tab">
+      <span>💵 In hand <strong>${inHand == null ? "—" :
+        mny(inHand, " SAR")}</strong></span>
+      <span>⚖️ Tally <strong class="${tally == null ? "" :
+        tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
+        tally == null ? "—" : mnySigned(tally, " SAR")}</strong>
+        ${tally != null && Math.abs(tally) <= 0.005
+          ? "<small>✓</small>" : ""} ›</span></button>`;
+}
 function endBalanceHeroHtml(ym, s) {
   const future = isFutureMonth(ym);
   const main = future ? s.endBalance.budget : s.endBalance.actual;
@@ -13117,7 +13126,7 @@ function endBalanceHeroHtml(ym, s) {
 function moneySummaryCardHtml(ym, s) {
   // v212: no separate Summary/total box. Starting sits in the
   // Income section, Total Income under Loan, Total Expenses /
-  // End Balance / In hand+Tally under Bank Transfer, and every
+  // End Balance under Bank Transfer, In hand+Tally at top (v230), and every
   // section TOTAL under its own items (budgetVsActualHtml).
   return "";
   if (moneyCatTab().key !== "all") return "";
@@ -15027,6 +15036,7 @@ function moneyView() {
               : ""; })()}
       </div>
       ${endBalanceHeroHtml(ym, s)}
+      ${moneyTallyTopHtml()}
       <div class="money-freeze" aria-label="Money search and categories">
         <div class="money-searchbar">
           <span class="money-search-icon" aria-hidden="true">🔎</span>
