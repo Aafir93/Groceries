@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v98";
+const APP_VERSION = "v99";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -135,11 +135,12 @@ const state = {
   familyDocLoaded: false,  // categories/budget snapshot has arrived
   productsLoaded: false,   // products snapshot has arrived
   seedVersion: 0,          // catalogue seed version already merged
-  sync: {},                // collection -> {at, fromCache, pending}
-  sharedServerAt: {},      // v97 shared collection -> last SERVER snap
-  sharedSyncError: null,   // v97 last shared listener error code
-  moneyServerAt: 0,        // v98 owner money -> last SERVER snap
-  moneySyncError: null,    // v98 last money listener error code
+  sync: {},                // v99 collection -> {at, fromCache, pending,
+                           // pendingSince, serverAt} for EVERY collection
+  sharedServerAt: {},      // shared collection -> last SERVER snap
+  sharedSyncError: null,   // last shared listener error code
+  moneyServerAt: 0,        // owner money -> last SERVER snap
+  moneySyncError: null,    // last money listener error code
   memberships: [],         // [{familyId,label,role}] known workspaces
   workspaceError: null,    // set when workspace setup truly fails
   workspaceLoading: false, // bounded by the resolve watchdog
@@ -454,6 +455,7 @@ function amountDialog({ title, message, value = "", okLabel = "Save",
 //  undo survives a reload in the same tab session.
 // ============================================================
 let savePending = 0;
+let savePendingSince = 0; // v99: oldest in-flight save start
 let saveHideTimer = null;
 let saveStuckTimer = null;
 const SAVE_INDICATOR_TIMEOUT_MS = 8000;
@@ -471,7 +473,11 @@ function setSaveIndicator(text, cls = "", hideAfter = 0) {
   }, hideAfter);
 }
 function beginSave() {
+  if (!savePending) savePendingSince = Date.now();
   savePending++;
+  // v99: a new write invalidates any pending-writes settle check
+  // started before it; the pending snapshot stamp re-checks.
+  pendingWritesCheckGen++;
   setSaveIndicator("Saving…", "saving");
   // A Firestore write can stay pending a long time (offline /
   // slow ack). The indicator must never sit on "Saving…" for
@@ -491,6 +497,7 @@ function beginSave() {
 }
 function endSave(ok = true) {
   savePending = Math.max(0, savePending - 1);
+  if (!savePending) savePendingSince = 0;
   renderNet();
   if (savePending) return;
   clearTimeout(saveStuckTimer);
@@ -780,7 +787,21 @@ function bindAutoSaveForm(form, collect, save) {
 }
 const autoSaveHintHtml = "";
 
-// ---------- v98: all-tabs live-sync status + reconnect ----------
+// ---------- v99: all-tabs live-sync status + reconnect ----------
+// v99 root cause of "Syncing… stuck although data is there":
+// (1) the header counted the global savePending counter, so ONE
+// write promise that never settled (ack lost while the data
+// itself landed) pinned Syncing… forever; (2) every resubscribe
+// reset ALL server stamps, and the stale check treated "no
+// snapshot for 20s" (normal when nothing changed) as stale, so
+// focus/visibility kept resubscribing and wiping the stamps;
+// (3) money stamped pending/server separately from the shared
+// collections. Now: ONE stamp per collection (family, products,
+// items, history, dineout, money) with pendingSince + serverAt,
+// pending derived from those stamps only, Firestore's own
+// waitForPendingWrites() as the ack authority that clears a
+// stuck pending stamp, and server stamps survive a same-
+// workspace resubscribe (reset only on workspace switch).
 // Groceries & Dine Out (family doc, products, items, history,
 // dineout) must update BOTH ways live: owner -> editor and
 // editor -> owner. Firestore listeners do that, but a listener
@@ -794,19 +815,110 @@ const autoSaveHintHtml = "";
 // stays: no stale phone data can mask the server.
 const SHARED_SYNC_COLLECTIONS =
   ["family", "products", "items", "history", "dineout"];
+const ALL_SYNC_COLLECTIONS = [...SHARED_SYNC_COLLECTIONS, "money"];
 let sharedRetryTimer = null;
 let sharedRetryAttempt = 0;
 let lastSharedResubscribeAt = 0;
+let subscribedAt = 0; // when current listeners were (re)started
+let pendingWritesCheckGen = 0;
+let pendingWritesChecking = false;
+// v99: single stamp writer for every collection. A server
+// snapshot (fromCache=false) proves Live for that collection;
+// a pending stamp records when the oldest un-acked write was
+// first seen so a stuck one can be detected and cleared.
+function stampSync(name, snap) {
+  const now = Date.now();
+  const prev = state.sync[name] || {};
+  const pending = !!snap?.metadata?.hasPendingWrites;
+  const fromCache = !!snap?.metadata?.fromCache;
+  state.sync[name] = {
+    at: now, fromCache, pending,
+    pendingSince: pending ? (prev.pendingSince || now) : 0,
+    serverAt: fromCache ? (prev.serverAt || 0) : now
+  };
+  if (!fromCache) {
+    state.lastSyncAt = now;
+    if (SHARED_SYNC_COLLECTIONS.includes(name)) {
+      state.sharedServerAt[name] = now;
+      if (SHARED_SYNC_COLLECTIONS
+          .every((n) => state.sharedServerAt[n])) {
+        state.sharedSyncError = null;
+        sharedRetryAttempt = 0;
+      }
+    }
+    if (name === "money") {
+      state.moneyServerAt = now;
+      state.moneySyncError = null;
+      moneyRetryAttempt = 0;
+    }
+  }
+  if (pending) checkPendingWritesSettled();
+  renderNet();
+}
+function anySyncPending() {
+  return ALL_SYNC_COLLECTIONS.some((n) =>
+    state.sync[n]?.pending &&
+    (n !== "money" || state.role === "owner"));
+}
+// v99: Firestore itself knows when every pending write has been
+// acked. If that settles while a stamp still says pending (ack
+// metadata snapshot missed / write promise hung), clear stamps
+// that were pending when the check started — data is on the
+// server, so Syncing… must end. Newer pending writes re-check.
+function checkPendingWritesSettled() {
+  if (DEMO_MODE || !fb?.fsMod?.waitForPendingWrites ||
+      pendingWritesChecking || !navigator.onLine) return;
+  pendingWritesChecking = true;
+  const gen = pendingWritesCheckGen;
+  const startedAt = Date.now();
+  let settled;
+  try { settled = fb.fsMod.waitForPendingWrites(fb.db); }
+  catch (e) { pendingWritesChecking = false; return; }
+  Promise.resolve(settled).then(() => {
+    pendingWritesChecking = false;
+    if (gen !== pendingWritesCheckGen) {
+      // A save began during the check: re-check once its pending
+      // stamp lands (or now, if it already has).
+      if (anySyncPending()) checkPendingWritesSettled();
+      return;
+    }
+    let cleared = false;
+    for (const n of ALL_SYNC_COLLECTIONS) {
+      const st = state.sync[n];
+      if (st?.pending && st.pendingSince &&
+          st.pendingSince <= startedAt) {
+        st.pending = false; st.pendingSince = 0; cleared = true;
+      }
+    }
+    if (cleared && !anySyncPending() && savePending &&
+        savePendingSince && savePendingSince <= startedAt) {
+      // The write landed; only its promise hung. Unstick the
+      // save pill too instead of showing Syncing… forever.
+      savePending = 0; savePendingSince = 0;
+      clearTimeout(saveStuckTimer);
+      setSaveIndicator("✓ Saved", "saved", 1800);
+    }
+    if (anySyncPending()) checkPendingWritesSettled();
+    renderNet();
+  }).catch(() => { pendingWritesChecking = false; });
+}
 function sharedSyncStatus() {
   if (DEMO_MODE || !state.user || !state.familyId) return "";
   if (!navigator.onLine) return "Offline";
   if (state.sharedSyncError ||
       (state.role === "owner" && state.moneySyncError))
     return "Reconnecting…";
-  const pending = savePending > 0 || SHARED_SYNC_COLLECTIONS
-    .some((n) => state.sync[n]?.pending) ||
-    (state.role === "owner" && !!state.sync.money?.pending);
-  if (pending) return "Syncing…";
+  // v99: pending = collection stamps only. savePending is NOT
+  // counted: one hung write promise pinned Syncing… forever
+  // even after the data reached the server and the other phone.
+  if (anySyncPending()) {
+    // Watchdog: a pending stamp older than 15s online gets an
+    // authoritative waitForPendingWrites re-check.
+    const oldest = Math.min(...ALL_SYNC_COLLECTIONS
+      .map((n) => state.sync[n]?.pendingSince || Infinity));
+    if (Date.now() - oldest > 15000) checkPendingWritesSettled();
+    return "Syncing…";
+  }
   const live = SHARED_SYNC_COLLECTIONS
       .every((n) => state.sharedServerAt[n]) &&
     (state.role !== "owner" || !!state.moneyServerAt);
@@ -853,9 +965,24 @@ function refreshSharedSyncIfStale(force = false) {
   const stamps = SHARED_SYNC_COLLECTIONS
     .map((n) => state.sharedServerAt[n] || 0);
   if (state.role === "owner") stamps.push(state.moneyServerAt || 0);
-  const lastServer = Math.min(...stamps);
-  const stale = !lastServer || now - lastServer > 20000;
-  if (!force && !stale && !state.sharedSyncError &&
+  // v99: "no snapshot for 20s" is NORMAL when nothing changed —
+  // Firestore does not emit periodic snapshots. Treating it as
+  // stale resubscribed on every focus and wiped the server
+  // stamps, churning Syncing…/Connecting… despite live data.
+  // Stale now means: a collection NEVER reached the server
+  // 20s after subscribing, a listener error, or a pending
+  // stamp stuck >30s (then re-check acks, don't resubscribe).
+  const neverServer = stamps.some((t) => !t) &&
+    subscribedAt && now - subscribedAt > 20000;
+  const pendingStuck = ALL_SYNC_COLLECTIONS.some((n) =>
+    state.sync[n]?.pendingSince &&
+    now - state.sync[n].pendingSince > 30000);
+  if (pendingStuck && !state.sharedSyncError &&
+      !state.moneySyncError) {
+    checkPendingWritesSettled();
+    if (!force) return;
+  }
+  if (!force && !neverServer && !state.sharedSyncError &&
       !state.moneySyncError) return;
   if (now - lastSharedResubscribeAt < 8000) return;
   lastSharedResubscribeAt = now;
@@ -1154,39 +1281,25 @@ function subscribeAll() {
     return;
   }
   if (!state.familyId) return; // no workspace resolved yet
-  stopSubscriptions(); // never stack duplicate listeners
   const fid = state.familyId;
-  // v97: fresh workspace = fresh sync proof. Server stamps from
-  // another workspace must never make this one look "Live".
-  state.sharedServerAt = {};
-  state.sharedSyncError = null;
-  state.moneyServerAt = 0;
-  state.moneySyncError = null;
-  for (const n of SHARED_SYNC_COLLECTIONS) delete state.sync[n];
-  delete state.sync.money;
+  // v99: server/pending stamps reset ONLY on a workspace
+  // switch. A same-workspace resubscribe (error retry, return
+  // to app) keeps them, so Live does not collapse back to
+  // Connecting…/Syncing… while the data is already there.
+  const workspaceSwitch = state.subscribedFamilyId !== fid;
+  stopSubscriptions(); // never stack duplicate listeners
+  if (workspaceSwitch) {
+    state.sharedServerAt = {};
+    state.sharedSyncError = null;
+    state.moneyServerAt = 0;
+    state.moneySyncError = null;
+    for (const n of ALL_SYNC_COLLECTIONS) delete state.sync[n];
+  }
+  subscribedAt = Date.now();
   renderNet();
   state.subscribedFamilyId = fid;
   const stale = () => fid !== state.familyId;
   const { onSnapshot, query, orderBy } = fb.fsMod;
-  const stampSync = (name, snap) => {
-    state.sync[name] = { at: Date.now(),
-      fromCache: !!snap.metadata?.fromCache,
-      pending: !!snap.metadata?.hasPendingWrites };
-    if (!snap.metadata?.fromCache) {
-      state.lastSyncAt = Date.now();
-      if (SHARED_SYNC_COLLECTIONS.includes(name)) {
-        state.sharedServerAt[name] = Date.now();
-        // All shared collections confirmed by the server again:
-        // clear the error/backoff so status can return to Live.
-        if (SHARED_SYNC_COLLECTIONS
-            .every((n) => state.sharedServerAt[n])) {
-          state.sharedSyncError = null;
-          sharedRetryAttempt = 0;
-        }
-      }
-    }
-    renderNet();
-  };
   const watch = (name, key, sortFn) => {
     unsubscribers.push(onSnapshot(colRef(name, fid),
       { includeMetadataChanges: true }, (snap) => {
@@ -1457,17 +1570,9 @@ function ensureMoneySubscription() {
   moneyUnsub = onSnapshot(colRef("money", fid),
     { includeMetadataChanges: true }, (snap) => {
     if (fid !== state.familyId) return;
-    state.sync.money = { at: Date.now(),
-      fromCache: !!snap.metadata?.fromCache,
-      pending: !!snap.metadata?.hasPendingWrites };
-    if (!snap.metadata?.fromCache) {
-      state.lastSyncAt = Date.now();
+    stampSync("money", snap); // v99: same stamp as every collection
+    if (!snap.metadata?.fromCache)
       moneyServerSnapshotFor = fid; // normal snapshot reached server
-      state.moneyServerAt = Date.now();
-      state.moneySyncError = null;
-      moneyRetryAttempt = 0;
-    }
-    renderNet(); // pending writes visible in header, all tabs
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     // A server snapshot with no __accounts__ anchors and no
     // backup is a definitive "missing" (Set balance), even if
@@ -1570,6 +1675,12 @@ function ensureMoneySubscription() {
     // balances stay, and the subscription retries by itself.
     lastAccountsErrorCode = (err && err.code) || "money-snapshot";
     state.moneySyncError = lastAccountsErrorCode;
+    // v99: a dead listener must not leave a pending stamp stuck;
+    // Reconnecting… (error) outranks Syncing… until it recovers.
+    if (state.sync.money) {
+      state.sync.money.pending = false;
+      state.sync.money.pendingSince = 0;
+    }
     renderNet();
     if (!hasAccountAnchors(state.accounts)) {
       state.accountsLoadError = lastAccountsErrorCode;

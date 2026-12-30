@@ -1175,3 +1175,6 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 ## v98
 - All tabs (Groceries, Dine Out, Petrol, Money, Loan, Bank) share one Live/Syncing/Reconnecting/Offline header status. Owner Money listener errors resubscribe with backoff; returning to the app/coming online resubscribes shared + Money when stale. Pending writes stay visible as Syncing until the server confirms.
+
+## v99
+- Live status no longer sticks on Syncing… while data is present: one pending/server stamp per collection (family, products, items, history, dineout, money), pending derived from those stamps only (not the save counter), Firestore waitForPendingWrites clears a stuck pending stamp once writes are acked, server stamps survive same-workspace resubscribes, and "no snapshot for 20s" (normal when nothing changed) no longer triggers a resubscribe. Asset stamps bumped to v99 everywhere (index + service worker shell were still v97).
