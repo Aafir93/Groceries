@@ -6,7 +6,7 @@ A shared family grocery list that:
 
 - installs on iPhone/Android home screens like a real app (it's a PWA),
 - syncs live between family members' phones,
-- app shell opens offline; data syncs live when online (Firestore memory-only since v96),
+- app shell opens offline; data syncs live; durable persistence + outbox journal since v101,
 - has three top-level sections — **🛒 Groceries & Dine Out**
   (the only shareable tab; inner **🛒 Groceries**
   Add/Shop/History + **🍽️ Dine Out**, one shared
@@ -1178,3 +1178,9 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 
 ## v99
 - Live status no longer sticks on Syncing… while data is present: one pending/server stamp per collection (family, products, items, history, dineout, money), pending derived from those stamps only (not the save counter), Firestore waitForPendingWrites clears a stuck pending stamp once writes are acked, server stamps survive same-workspace resubscribes, and "no snapshot for 20s" (normal when nothing changed) no longer triggers a resubscribe. Asset stamps bumped to v99 everywhere (index + service worker shell were still v97).
+
+## v100
+- Header Syncing… no longer sticks: Syncing shows only for a recent write (<10s); once every collection (family, products, items, history, dineout, and money for the owner) has a server snapshot the header is Live even if one collection's pending stamp is stale. The pending collection name + age are shown in the header badge title and the owner Bank diagnostic line. Asset stamps bumped to v100.
+
+## v101
+- PC/phone same-email sync fixed at the root: durable Firestore persistence re-enabled (persistentLocalCache + multi-tab manager) and NEVER cleared — v95/v96 cache deletion could destroy un-acked phone writes. Durable outbox journal (localStorage) records every Grocery/Dine Out/shared doc write with workspace fid captured at edit time, removed only on server ack, replayed on load/online to the same workspace (newer server version wins). Honest pending: header shows Syncing… until ack however long (v100 10s mask reverted), close warning while pending, no false "saved on this phone" toasts. Owner workspace our-family direct; Groceries & Dine Out shared both ways, Money/Petrol/Loan/Bank owner-only. Asset stamps v101.

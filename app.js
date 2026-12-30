@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v99";
+const APP_VERSION = "v101";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -135,7 +135,7 @@ const state = {
   familyDocLoaded: false,  // categories/budget snapshot has arrived
   productsLoaded: false,   // products snapshot has arrived
   seedVersion: 0,          // catalogue seed version already merged
-  sync: {},                // v99 collection -> {at, fromCache, pending,
+  sync: {},                // v100 collection -> {at, fromCache, pending,
                            // pendingSince, serverAt} for EVERY collection
   sharedServerAt: {},      // shared collection -> last SERVER snap
   sharedSyncError: null,   // last shared listener error code
@@ -455,7 +455,8 @@ function amountDialog({ title, message, value = "", okLabel = "Save",
 //  undo survives a reload in the same tab session.
 // ============================================================
 let savePending = 0;
-let savePendingSince = 0; // v99: oldest in-flight save start
+let savePendingSince = 0; // oldest in-flight save start
+let lastLocalWriteAt = 0; // v100: most recent local write start
 let saveHideTimer = null;
 let saveStuckTimer = null;
 const SAVE_INDICATOR_TIMEOUT_MS = 8000;
@@ -474,6 +475,7 @@ function setSaveIndicator(text, cls = "", hideAfter = 0) {
 }
 function beginSave() {
   if (!savePending) savePendingSince = Date.now();
+  lastLocalWriteAt = Date.now();
   savePending++;
   // v99: a new write invalidates any pending-writes settle check
   // started before it; the pending snapshot stamp re-checks.
@@ -501,7 +503,9 @@ function endSave(ok = true) {
   renderNet();
   if (savePending) return;
   clearTimeout(saveStuckTimer);
-  if (ok) setSaveIndicator("✓ Saved", "saved", 1800);
+  if (ok && outboxPendingCount() > 0)
+    setSaveIndicator("Syncing…", "saving");
+  else if (ok) setSaveIndicator("✓ Saved", "saved", 1800);
   else setSaveIndicator("⚠️ Could not save", "save-error", 3200);
 }
 async function withSaveIndicator(fn) {
@@ -787,7 +791,20 @@ function bindAutoSaveForm(form, collect, save) {
 }
 const autoSaveHintHtml = "";
 
-// ---------- v99: all-tabs live-sync status + reconnect ----------
+// ---------- v100: all-tabs live-sync status + reconnect ----------
+// v100: header still said Syncing… on v99. Diagnosis: ONE
+// collection's hasPendingWrites stamp can stay pending long
+// after every collection has delivered a server snapshot
+// (e.g. a family-doc mirror write whose ack metadata snapshot
+// is missed, or a write promise that never settles). That one
+// stale stamp must not pin the header. Now Syncing… shows
+// ONLY for a recent write (<10s: pending stamp younger than
+// 10s, or a local write started <10s ago while a collection
+// is pending); once every relevant collection has a server
+// snapshot the header is Live even if an old pending stamp
+// remains. The pending collection(s) + age are named in the
+// header badge title and the owner Bank diagnostic line, so a
+// screenshot shows exactly which collection is pending.
 // v99 root cause of "Syncing… stuck although data is there":
 // (1) the header counted the global savePending counter, so ONE
 // write promise that never settled (ack lost while the data
@@ -822,6 +839,8 @@ let lastSharedResubscribeAt = 0;
 let subscribedAt = 0; // when current listeners were (re)started
 let pendingWritesCheckGen = 0;
 let pendingWritesChecking = false;
+const PENDING_SYNC_WINDOW_MS = 10000; // v100: recent-write window
+let pendingSyncExpiryTimer = null;
 // v99: single stamp writer for every collection. A server
 // snapshot (fromCache=false) proves Live for that collection;
 // a pending stamp records when the oldest un-acked write was
@@ -852,13 +871,60 @@ function stampSync(name, snap) {
       moneyRetryAttempt = 0;
     }
   }
-  if (pending) checkPendingWritesSettled();
+  if (pending) {
+    checkPendingWritesSettled();
+    schedulePendingSyncExpiry();
+  }
   renderNet();
 }
-function anySyncPending() {
-  return ALL_SYNC_COLLECTIONS.some((n) =>
+// v100: when the 10s recent-write window closes, re-render the
+// header even if no new snapshot arrives — otherwise Syncing…
+// would sit there until the next snapshot/render.
+function schedulePendingSyncExpiry() {
+  clearTimeout(pendingSyncExpiryTimer);
+  const now = Date.now();
+  const deadlines = ALL_SYNC_COLLECTIONS
+    .filter((n) => state.sync[n]?.pending &&
+      (n !== "money" || state.role === "owner"))
+    .map((n) => (state.sync[n].pendingSince || now) +
+      PENDING_SYNC_WINDOW_MS);
+  if (lastLocalWriteAt)
+    deadlines.push(lastLocalWriteAt + PENDING_SYNC_WINDOW_MS);
+  const next = Math.min(...deadlines.filter((t) => t > now));
+  if (!Number.isFinite(next)) return;
+  pendingSyncExpiryTimer = setTimeout(() => {
+    pendingSyncExpiryTimer = null;
+    renderNet();
+  }, next - now + 50);
+}
+// v100: which collections are pending right now (diagnosis),
+// regardless of age. Money counts for the owner only.
+function pendingSyncCollections() {
+  return ALL_SYNC_COLLECTIONS.filter((n) =>
     state.sync[n]?.pending &&
     (n !== "money" || state.role === "owner"));
+}
+function pendingSyncDetail(now = Date.now()) {
+  return pendingSyncCollections().map((n) => {
+    const since = state.sync[n]?.pendingSince || 0;
+    const age = since ? Math.max(0, Math.round((now - since) / 1000)) : 0;
+    return n + " " + age + "s";
+  }).join(", ");
+}
+// v100: Syncing… only for a RECENT write (<10s). An older
+// pending stamp is stale: it no longer blocks Live once every
+// collection has a server snapshot (see sharedSyncStatus).
+function anySyncPending(now = Date.now()) {
+  // v101 honest pending: an un-acked write is Syncing… however
+  // long it takes. The v100 10s window masked phone writes that
+  // had not reached the server (PC never saw them).
+  return pendingSyncCollections().length > 0 ||
+    outboxPendingCount() > 0 || savePending > 0;
+}
+function allServerSnapshots() {
+  return SHARED_SYNC_COLLECTIONS
+      .every((n) => state.sharedServerAt[n]) &&
+    (state.role !== "owner" || !!state.moneyServerAt);
 }
 // v99: Firestore itself knows when every pending write has been
 // acked. If that settles while a stamp still says pending (ack
@@ -890,7 +956,7 @@ function checkPendingWritesSettled() {
         st.pending = false; st.pendingSince = 0; cleared = true;
       }
     }
-    if (cleared && !anySyncPending() && savePending &&
+    if (cleared && !outboxPendingCount() && savePending &&
         savePendingSince && savePendingSince <= startedAt) {
       // The write landed; only its promise hung. Unstick the
       // save pill too instead of showing Syncing… forever.
@@ -898,7 +964,6 @@ function checkPendingWritesSettled() {
       clearTimeout(saveStuckTimer);
       setSaveIndicator("✓ Saved", "saved", 1800);
     }
-    if (anySyncPending()) checkPendingWritesSettled();
     renderNet();
   }).catch(() => { pendingWritesChecking = false; });
 }
@@ -908,22 +973,104 @@ function sharedSyncStatus() {
   if (state.sharedSyncError ||
       (state.role === "owner" && state.moneySyncError))
     return "Reconnecting…";
-  // v99: pending = collection stamps only. savePending is NOT
-  // counted: one hung write promise pinned Syncing… forever
-  // even after the data reached the server and the other phone.
+  // v100: Syncing… only while a write is recent (<10s). A
+  // pending stamp older than that is stale and must not pin
+  // the header: if every collection has a server snapshot the
+  // status is Live; otherwise it is still Connecting….
   if (anySyncPending()) {
-    // Watchdog: a pending stamp older than 15s online gets an
-    // authoritative waitForPendingWrites re-check.
-    const oldest = Math.min(...ALL_SYNC_COLLECTIONS
-      .map((n) => state.sync[n]?.pendingSince || Infinity));
-    if (Date.now() - oldest > 15000) checkPendingWritesSettled();
+    checkPendingWritesSettled();
     return "Syncing…";
   }
-  const live = SHARED_SYNC_COLLECTIONS
-      .every((n) => state.sharedServerAt[n]) &&
-    (state.role !== "owner" || !!state.moneyServerAt);
-  return live ? "Live" : "Connecting…";
+  return allServerSnapshots() ? "Live" : "Connecting…";
 }
+
+// ---------- v101: durable outbox journal ----------
+// Every generic doc write (Groceries/Dine Out items, products,
+// history, dineout, money entries) is journaled in localStorage
+// BEFORE the Firestore write, with the workspace fid captured at
+// edit time. The entry is removed only when Firestore acks.
+// On load / back online, un-acked entries replay to the SAME
+// workspace, so a phone edit made offline or before a slow ack
+// still reaches PC / the shared editor. Nothing ever clears
+// this journal except an ack (or a newer server version).
+const OUTBOX_KEY = "fgOutbox:v101";
+function loadOutbox() {
+  try {
+    const raw = localStorage.getItem(OUTBOX_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter((e) =>
+      e && e.id && e.fid && e.collection && e.docId && e.kind) : [];
+  } catch (e) { return []; }
+}
+function saveOutbox(list) {
+  try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(list)); }
+  catch (e) { console.warn("outbox save", e); }
+}
+function outboxPendingCount() {
+  if (DEMO_MODE || !state.user) return 0;
+  return loadOutbox().filter((e) =>
+    !e.uid || e.uid === state.user.uid).length;
+}
+function journalWrite(kind, collection, docId, data, fid) {
+  if (DEMO_MODE || !state.user || !fid) return null;
+  let clean = null;
+  try { clean = data == null ? null
+    : JSON.parse(JSON.stringify(data)); } catch (e) { return null; }
+  const entry = { id: uid(), uid: state.user.uid, fid,
+    collection, docId, kind, data: clean, at: Date.now() };
+  const list = loadOutbox(); list.push(entry); saveOutbox(list);
+  renderNet();
+  return entry.id;
+}
+function ackOutbox(id) {
+  if (!id) return;
+  saveOutbox(loadOutbox().filter((e) => e.id !== id));
+  renderNet();
+}
+let outboxReplaying = false;
+async function replayOutbox() {
+  if (DEMO_MODE || !fb || !state.user || !state.familyId ||
+      outboxReplaying || !navigator.onLine) return;
+  const mine = loadOutbox().filter((e) =>
+    (!e.uid || e.uid === state.user.uid) &&
+    e.fid === state.familyId);
+  if (!mine.length) return;
+  outboxReplaying = true;
+  try {
+    for (const e of mine) {
+      const ref = fb.fsMod.doc(fb.db, "families", e.fid,
+        e.collection, e.docId);
+      try {
+        // Skip if the server already has a NEWER version (the
+        // original write landed; only the journal ack was lost).
+        if (fb.fsMod.getDocFromServer) {
+          const snap = await fb.fsMod.getDocFromServer(ref);
+          const serverAt = snap.exists()
+            ? Number(snap.data()?.updatedAt || 0) : 0;
+          const mineAt = Number(e.data?.updatedAt || e.at || 0);
+          if (serverAt > mineAt) { ackOutbox(e.id); continue; }
+          if (e.kind !== "delete" && snap.exists() &&
+              serverAt === mineAt && mineAt) {
+            ackOutbox(e.id); continue;
+          }
+        }
+        if (e.kind === "delete") await fb.fsMod.deleteDoc(ref);
+        else if (e.kind === "update")
+          await fb.fsMod.setDoc(ref, e.data || {}, { merge: true });
+        else await fb.fsMod.setDoc(ref, e.data || {});
+        ackOutbox(e.id);
+      } catch (err) {
+        console.warn("outbox replay", e.collection, e.docId, err);
+        break; // keep the rest journaled; retry on next resume
+      }
+    }
+  } finally { outboxReplaying = false; renderNet(); }
+}
+window.addEventListener("beforeunload", (ev) => {
+  if (outboxPendingCount() > 0 || savePending > 0) {
+    ev.preventDefault(); ev.returnValue = "";
+  }
+});
 function renderNet() {
   const online = navigator.onLine;
   const ld = $("#login-net-dot"), lt = $("#login-net-text");
@@ -939,8 +1086,22 @@ function renderNet() {
   }
   if (t) t.textContent = status;
   const badge = d?.closest?.(".net-badge");
-  if (badge) badge.title = status
-    ? "All tabs sync: " + status : "Connection";
+  if (badge) {
+    // v100 diagnosis: name the pending collection(s) + age and
+    // which collections still lack a server snapshot.
+    const pendingDetail = pendingSyncDetail();
+    const waiting = ALL_SYNC_COLLECTIONS.filter((n) =>
+      (n !== "money" || state.role === "owner") &&
+      !(n === "money" ? state.moneyServerAt
+                      : state.sharedServerAt[n]));
+    badge.title = status
+      ? "All tabs sync: " + status +
+        (pendingDetail ? " · pending: " + pendingDetail : "") +
+        (waiting.length ? " · waiting server: " + waiting.join(", ") : "")
+      : "Connection";
+    badge.dataset.pendingCollections =
+      pendingSyncCollections().join(",");
+  }
 }
 function scheduleSharedResubscribe(fid, reason) {
   if (DEMO_MODE || !fid || fid !== state.familyId || !state.user)
@@ -992,7 +1153,7 @@ function refreshSharedSyncIfStale(force = false) {
   render();
 }
 window.addEventListener("online", () => {
-  renderNet(); refreshSharedSyncIfStale(true);
+  renderNet(); refreshSharedSyncIfStale(true); replayOutbox();
 });
 window.addEventListener("offline", renderNet);
 document.addEventListener("visibilitychange", () => {
@@ -1037,48 +1198,13 @@ let fb = null; // { auth, db, fns } when Firebase mode is active
 let unsubscribers = [];
 
 
-// v96: Firestore IndexedDB persistence is DISABLED entirely.
-// The owner's phone kept showing Bank balances "missing" from a
-// stuck persistent cache / pending-write overlay even though
-// the server doc is loaded. Memory-only cache means every
-// cold start reads balances from the server snapshot; nothing
-// stale on the phone can mask __accounts__. Trade-off: data
-// no longer loads offline from Firestore (app shell still
-// opens offline; Firebase Auth login is preserved).
-// Old persistence databases are deleted once, before Firestore
-// initializes. Auth storage (firebaseLocalStorageDb) is never
-// touched. Marker is set first so this runs strictly once;
-// even if a delete is blocked by another old tab, memory-only
-// mode never reads the old database again.
-async function clearOldFirestorePersistenceOnce() {
-  const marker = "fgFirestorePersistenceCleared:v96";
-  try {
-    if (localStorage.getItem(marker)) return;
-    localStorage.setItem(marker, String(Date.now()));
-  } catch (e) { return; }
-  if (!window.indexedDB) return;
-  const names = new Set();
-  if (FB.projectId)
-    names.add(`firestore/[DEFAULT]/${FB.projectId}/main`);
-  try {
-    if (indexedDB.databases) {
-      const dbs = await withTimeout(indexedDB.databases(), 3000,
-        "indexeddb list");
-      for (const d of dbs || [])
-        if (d && typeof d.name === "string" &&
-            /firestore/i.test(d.name)) names.add(d.name);
-    }
-  } catch (e) { console.warn("indexeddb list", e); }
-  await Promise.all([...names].map((name) =>
-    withTimeout(new Promise((resolve) => {
-      try {
-        const req = indexedDB.deleteDatabase(name);
-        req.onsuccess = req.onerror = req.onblocked =
-          () => resolve();
-      } catch (e) { resolve(); }
-    }), 3000, "indexeddb delete").catch(() => {})));
-}
-
+// v101: durable Firestore persistence is ON (persistentLocalCache
+// + multi-tab manager) and is NEVER cleared. v95/v96 deleted the
+// IndexedDB databases to fix a Bank display bug; that destroyed
+// un-acked phone writes (yesterday's Grocery/Dine Out update
+// never reached PC). Pending writes now survive app close and
+// replay to the server; the outbox journal above is the second
+// safety net. Auth storage is likewise never touched.
 async function initFirebase() {
   const V = "10.12.2";
   const base = `https://www.gstatic.com/firebasejs/${V}`;
@@ -1088,23 +1214,24 @@ async function initFirebase() {
     import(`${base}/firebase-firestore.js`)
   ]);
   const app = appMod.initializeApp(FB);
-  await clearOldFirestorePersistenceOnce();
   let db;
   try {
-    // v96: MEMORY-ONLY local cache — no IndexedDB persistence.
-    // Balances/data come from the server snapshot on each cold
-    // start, so a stuck phone cache can never mask them.
     db = fsMod.initializeFirestore(app, {
-      // v94: never let an undefined field (e.g. in an account
-      // entry spread from defaults/backup) fail a whole write
-      // with invalid-argument. Writes are also sanitized below.
       ignoreUndefinedProperties: true,
-      localCache: fsMod.memoryLocalCache()
+      localCache: fsMod.persistentLocalCache({
+        tabManager: fsMod.persistentMultipleTabManager()
+      })
     });
   } catch (e) {
-    // Default Firestore cache is also memory-only; never fall
-    // back to persistentLocalCache.
-    db = fsMod.getFirestore(app);
+    // Persistence unavailable (private mode / old browser):
+    // memory cache + outbox journal still protect writes.
+    console.warn("persistent cache unavailable", e);
+    try {
+      db = fsMod.initializeFirestore(app, {
+        ignoreUndefinedProperties: true,
+        localCache: fsMod.memoryLocalCache()
+      });
+    } catch (e2) { db = fsMod.getFirestore(app); }
   }
   fb = { auth: authMod.getAuth(app), db, authMod, fsMod };
   return fb;
@@ -1780,7 +1907,13 @@ async function createDoc(collection, data) {
     // server acks — the shared editor sees it as soon as it
     // lands, and it can never vanish behind a temp id.
     const id = uid();
-    await fb.fsMod.setDoc(docRef(collection, id), data);
+    const fid = activeFamilyId();
+    const jid = journalWrite("set", collection, id, data, fid);
+    try {
+      await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "families",
+        fid, collection, id), data);
+      ackOutbox(jid);
+    } catch (err) { renderNet(); throw err; }
     return { id, ...data };
   });
 }
@@ -1807,17 +1940,23 @@ function createDocOptimistic(collection, data) {
   const rec = { cancelled: false };
   pendingDocWrites.set(key, rec);
   const { id: _id, ...rest } = doc;
+  const fid = activeFamilyId();
+  const jid = journalWrite("set", collection, doc.id, rest, fid);
   const promise = withSaveIndicator(async () => {
-    await fb.fsMod.setDoc(docRef(collection, doc.id), rest);
+    await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "families",
+      fid, collection, doc.id), rest);
+    ackOutbox(jid);
     if (rec.cancelled) {
-      try { await fb.fsMod.deleteDoc(docRef(collection, doc.id)); }
+      try { await fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db,
+        "families", fid, collection, doc.id)); }
       catch (e) { /* already gone */ }
     }
     return doc;
   }).catch((err) => {
     console.error(err);
     if (!rec.cancelled)
-      toast("Saved on this phone — will sync when online.");
+      toast("⚠️ Not synced yet — kept safe, will retry.");
+    renderNet();
     return doc;
   }).finally(() => pendingDocWrites.delete(key));
   render();
@@ -1844,7 +1983,13 @@ async function updateDocById(collection, id, patch) {
       demoStore.save(); render();
       return;
     }
-    await fb.fsMod.updateDoc(docRef(collection, id), patch);
+    const fid = activeFamilyId();
+    const jid = journalWrite("update", collection, id, patch, fid);
+    try {
+      await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db, "families",
+        fid, collection, id), patch);
+      ackOutbox(jid);
+    } catch (err) { renderNet(); throw err; }
   });
 }
 async function deleteDocById(collection, id) {
@@ -1856,7 +2001,13 @@ async function deleteDocById(collection, id) {
       demoStore.save(); render();
       return;
     }
-    await fb.fsMod.deleteDoc(docRef(collection, id));
+    const fid = activeFamilyId();
+    const jid = journalWrite("delete", collection, id, null, fid);
+    try {
+      await fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db, "families",
+        fid, collection, id));
+      ackOutbox(jid);
+    } catch (err) { renderNet(); throw err; }
   });
 }
 
@@ -2514,6 +2665,7 @@ async function enterApp(user) {
   else { state.familyId = "demo"; state.role = "owner"; }
   subscribeAll();
   render();
+  replayOutbox(); // v101: un-acked phone writes reach PC/editor
 }
 function makeInviteCode() {
   const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -3882,7 +4034,7 @@ async function setMonthFreeze(ym, action){
   // the Firestore ack made Confirm & Freeze look not working.
   render();
   const planSave = saveMonthPlan(ym).catch((e)=>{
-    console.error(e); toast("Freeze saved on this phone — will sync when online"); });
+    console.error(e); toast("⚠️ Freeze not synced yet — will retry when online"); });
   // Mirror the freeze on the family doc so shared editors see
   // the same frozen Groceries & Dine Out month.
   const pool = state.foodPool && typeof state.foodPool === "object"
@@ -9272,7 +9424,7 @@ async function saveAccounts() {
   } catch (err) {
     endSave(false);
     console.error(err);
-    toast("Accounts kept on this phone — check Firestore rules.");
+    toast("⚠️ Accounts not synced yet — check connection/rules.");
   }
   render();
 }
@@ -9568,10 +9720,18 @@ function accountsDiagnosticHtml() {
     ? "error:" + state.accountsLoadError
     : !state.accountsLoaded ? "loading"
     : accountsReady() ? "loaded" : "missing";
+  // v100: name the pending collection(s) so a phone screenshot
+  // diagnoses a stuck Syncing… header directly.
+  const syncDetail = typeof pendingSyncDetail === "function"
+    ? pendingSyncDetail() : "";
+  const syncState = typeof sharedSyncStatus === "function"
+    ? sharedSyncStatus() : "";
   return `<p class="hint" style="margin:4px 0 8px"><small>` +
     `${esc(APP_VERSION)} · workspace ${esc(state.familyId || "—")} · ` +
     `${esc(state.role || "—")} · ${esc(state.user?.username || "—")} · ` +
-    `accounts ${esc(acctState)}</small></p>`;
+    `accounts ${esc(acctState)} · sync ${esc(syncState || "—")}` +
+    (syncDetail ? ` · pending ${esc(syncDetail)}` : "") +
+    `</small></p>`;
 }
 function restoreBalancesButtonHtml() {
   if (DEMO_MODE || !isKnownOwnerIdentity(state.user)) return "";
@@ -11768,7 +11928,7 @@ async function updateLoanDetail(id, vals) {
     await updateDocById("money", id, patch);
   } catch (err) {
     console.error(err);
-    toast("Loan edit saved on this phone — will sync when online");
+    toast("⚠️ Loan edit not synced yet — will retry when online");
   }
   pushUndoEntry(`Loan edit — ${person} ${kind} ${money(Math.abs(signedSar))}`,
     { plans: beforePlans, docs: { money: undoDocs } });
@@ -12353,7 +12513,7 @@ async function addLoanDetail(form, overrides = null) {
     }
   } catch (err) {
     console.error(err);
-    toast("Loan detail saved on this phone — will sync when online.");
+    toast("⚠️ Loan detail not synced yet — will retry when online.");
   }
   pushUndoEntry(`Loan detail — ${person} ${kind} ${money(Math.abs(signedSar))}`,
     { plans: { [ym]: beforePlan }, docs: { money: undoDocs } });
@@ -13122,7 +13282,7 @@ function bindMoney() {
       render();
       try { await updateDocById("money", e.id, patch); }
       catch (err) { console.error(err);
-        toast("Saved on this phone — will sync when online"); }
+        toast("⚠️ Not synced yet — will retry when online"); }
       toast("✓ Ledger entry saved — Money updated");
     });
   });
@@ -13188,7 +13348,7 @@ function bindMoney() {
       pushUndoEntry("Transfer edit — Money + Bank updated", before);
       render();
       try { await updateDocById("money", e.id, patch); }
-      catch (err) { console.error(err); toast("Saved on this phone — will sync when online"); }
+      catch (err) { console.error(err); toast("⚠️ Not synced yet — will retry when online"); }
       toast(patch.pendingAccountLink
         ? "Saved — select From account to adjust balances"
         : "✓ Transfer linked — accounts + Money updated");
@@ -13258,7 +13418,7 @@ function bindMoney() {
       render();
       try { await updateDocById("money", e.id, patch); }
       catch (err) { console.error(err);
-        toast("Saved on this phone — will sync when online"); }
+        toast("⚠️ Not synced yet — will retry when online"); }
     });
   });
   const btForm = $("#bank-transfer-form");
@@ -13480,7 +13640,7 @@ function bindMoney() {
   // the Firestore ack made Confirm & Freeze look not working.
   render();
   const planSave = saveMonthPlan(ym).catch((e)=>{
-    console.error(e); toast("Freeze saved on this phone — will sync when online"); });
+    console.error(e); toast("⚠️ Freeze not synced yet — will retry when online"); });
     }); toast("Forecast amount deleted — ↩ Undo recalls it"); render();
   });
   $$("[data-delete-forecast]").forEach((b) => b.onclick = async () => {
