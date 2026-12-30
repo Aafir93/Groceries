@@ -2988,3 +2988,6 @@ html[data-theme="dark"] .month-now-btn{
 
 /* v227 Settings Backup */
 .settings-dialog .theme-switch button:disabled{opacity:.45;cursor:not-allowed}
+
+/* v229: tap-to-refresh sync dot */
+button.net-badge{background:none;border:0;padding:6px 2px;cursor:pointer;font:inherit}

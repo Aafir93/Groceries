@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v228";
+const APP_VERSION = "v229";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -814,6 +814,9 @@ function bindAutoSaveForm(form, collect, save) {
 }
 const autoSaveHintHtml = "";
 
+// v229: true while a force sync refresh (resume/tab/manual)
+// is revalidating the session + restarting every listener.
+let syncRefreshing = false;
 // ---------- online / offline indicator ----------
 function renderNet() {
   const online = navigator.onLine;
@@ -822,7 +825,7 @@ function renderNet() {
     const d = $(dot), t = $(text);
     if (d) d.classList.toggle("offline", !online);
     if (t) t.textContent = !online ? "Offline"
-      : journalPendingCount() ? "Syncing…" : "";
+      : (journalPendingCount() || syncRefreshing) ? "Syncing…" : "";
   }
 }
 window.addEventListener("online", renderNet);
@@ -1430,9 +1433,29 @@ async function ensureAuthReady(user, forceRefresh = false) {
 let listenerRetryTimer = null;
 let listenerRetryAttempts = 0;
 let lastSessionCheckAt = 0;
-function noteServerSnapshot() {
+function noteServerSnapshot(name) {
   state.lastSyncAt = Date.now();
+  if (name) {
+    state.sync[name] = { ...(state.sync[name] || {}),
+      serverAt: Date.now(), fromCache: false };
+  }
   listenerRetryAttempts = 0;
+}
+// v229: every tab's data must prove a SERVER snapshot landed.
+// state.lastSyncAt alone was updated by ANY collection, so one
+// live listener masked dead Grocery/Dine Out/Money listeners
+// and PC updates never appeared on the phone.
+function expectedSyncNames() {
+  const names = ["family", "products", "items", "history", "dineout"];
+  if (isOwner()) names.push("money");
+  return names;
+}
+function syncStaleNames(maxAgeMs = 45000) {
+  const now = Date.now();
+  return expectedSyncNames().filter((name) => {
+    const at = Number(state.sync[name]?.serverAt || 0);
+    return !at || now - at > maxAgeMs;
+  });
 }
 function scheduleListenerRetry(name, err) {
   if (DEMO_MODE || !state.user || authSessionRevoked) return;
@@ -1452,25 +1475,120 @@ function scheduleListenerRetry(name, err) {
     render();
   }, delay);
 }
-// Returning to the app (iOS PWA resume / tab focus / back
-// online): revalidate the session and, if no server snapshot
-// has landed recently, restart listeners instead of showing
-// stale/empty Bank and recorded items.
-async function resumeSyncCheck(force = false) {
-  if (DEMO_MODE || !fb || !state.user || document.hidden) return;
+// v229 FORCE SYNC REFRESH — PC updates not appearing on the
+// phone in ANY tab (Grocery / Dine Out / Money). Root causes:
+// (1) resume check was throttled 60s and only restarted when
+//     the ANY-collection stamp was >45s old, so a phone that
+//     had received one snapshot then had its socket killed by
+//     iOS suspend looked "fresh" forever — a zombie Firestore
+//     stream errors never, it just stops delivering;
+// (2) restarting listeners on the same dead connection does
+//     not revive it. Fix: EVERY resume (visible/pageshow/
+//     focus), coming online, and tab switch force-refreshes
+//     (deduped, min gap 12s): force token refresh, cycle
+//     Firestore network off/on to kill the zombie socket,
+//     restart ALL listeners (family/products/items/history/
+//     dineout + owner money), replay the write journal, and
+//     watchdog-check that server snapshots actually land —
+//     one automatic retry, then an exact toast. A 30s server
+//     probe while visible catches a socket dying mid-session.
+let syncRefreshPromise = null;
+let lastSyncRefreshAt = 0;
+let syncProbeTimer = null;
+async function forceSyncRefresh(reason = "resume", opts = {}) {
+  if (DEMO_MODE || !fb || !state.user || document.hidden ||
+      authSessionRevoked) return false;
+  if (!state.familyId || !state.role || state.workspaceError)
+    return false;
+  if (!navigator.onLine) { renderNet(); return false; }
+  if (syncRefreshPromise) return syncRefreshPromise;
   const now = Date.now();
-  if (!force && now - lastSessionCheckAt < 60000) return;
-  lastSessionCheckAt = now;
-  const stale = !state.lastSyncAt ||
-    now - state.lastSyncAt > 45000;
-  await ensureAuthReady(state.user, true);
-  if (!state.user || authSessionRevoked) return;
-  if ((stale || listenerRetryAttempts > 0) &&
-      state.familyId && state.role && !state.workspaceError) {
-    subscribeAll();
-    render();
-  }
-  if (typeof journalReplay === "function") journalReplay();
+  if (!opts.force && now - lastSyncRefreshAt < 12000)
+    return false;
+  lastSyncRefreshAt = now;
+  const fid = state.familyId, uid = state.user.uid;
+  syncRefreshPromise = (async () => {
+    syncRefreshing = true; renderNet();
+    try {
+      await ensureAuthReady(state.user, true);
+      if (!state.user || state.user.uid !== uid ||
+          state.familyId !== fid || authSessionRevoked)
+        return false;
+      // Kill the zombie socket: disable+enable forces a fresh
+      // Firestore connection; queued journal writes resume on
+      // enable, nothing is discarded.
+      try {
+        if (fb.fsMod.disableNetwork && fb.fsMod.enableNetwork) {
+          await withTimeout(fb.fsMod.disableNetwork(fb.db),
+            2500, "sync network off").catch(() => {});
+          await withTimeout(fb.fsMod.enableNetwork(fb.db),
+            5000, "sync network on").catch(() => {});
+        }
+      } catch (e) { console.warn("sync network cycle", e); }
+      if (!state.user || state.familyId !== fid) return false;
+      subscribeAll();
+      render();
+      if (typeof journalReplay === "function")
+        void journalReplay(true);
+      // Watchdog: server snapshots must land for every tab.
+      const startedAt = Date.now();
+      setTimeout(() => {
+        if (!state.user || state.familyId !== fid ||
+            document.hidden || !navigator.onLine) return;
+        const missing = expectedSyncNames().filter((name) =>
+          Number(state.sync[name]?.serverAt || 0) < startedAt);
+        if (!missing.length) return;
+        console.warn("sync watchdog", reason, missing.join(","));
+        if (!opts.retried) {
+          void forceSyncRefresh(reason + "-watchdog",
+            { force: true, retried: true });
+        } else {
+          toast("⚠️ Sync still reconnecting (" +
+            missing.join(", ") + ") — tap the green dot to retry.");
+        }
+      }, 12000);
+      return true;
+    } finally {
+      syncRefreshing = false; renderNet();
+      syncRefreshPromise = null;
+    }
+  })();
+  return syncRefreshPromise;
+}
+// Returning to the app always refreshes (gap-deduped inside);
+// no stale gate, no 60s throttle hiding PC updates.
+async function resumeSyncCheck(force = false, reason = "resume") {
+  if (DEMO_MODE || !fb || !state.user || document.hidden) return;
+  lastSessionCheckAt = Date.now();
+  // Tab switch: only when some tab's server snapshot is stale
+  // (avoid a network cycle on every tap while sync is healthy).
+  // Resume/online/manual: always — the socket may have died
+  // while suspended even though stamps look fresh.
+  if (reason === "tab" && !syncStaleNames(30000).length) return;
+  await forceSyncRefresh(force ? "online" : reason,
+    { force: !!force });
+}
+// While the app stays open, probe the server every 30s (one
+// family-doc read). A failed/timed-out probe means the socket
+// died mid-session: force-refresh instead of silently showing
+// old Grocery/Dine Out/Money until a manual reload.
+function startSyncProbe() {
+  if (syncProbeTimer || DEMO_MODE) return;
+  syncProbeTimer = setInterval(async () => {
+    if (!fb || !state.user || document.hidden ||
+        !navigator.onLine || !state.familyId || !state.role ||
+        state.workspaceError || syncRefreshPromise) return;
+    if (Date.now() - lastSyncRefreshAt < 25000) return;
+    try {
+      if (!fb.fsMod.getDocFromServer) return;
+      await withTimeout(fb.fsMod.getDocFromServer(
+        fb.fsMod.doc(fb.db, "families", state.familyId)),
+        8000, "sync probe");
+    } catch (e) {
+      console.warn("sync probe failed", e?.code || e);
+      void forceSyncRefresh("probe", { force: true });
+    }
+  }, 30000);
 }
 // v91: owner workspace fid, remembered per user once confirmed.
 // On load the owner goes DIRECTLY to that fid (normal family +
@@ -1618,10 +1736,13 @@ function subscribeAll() {
   const stale = () => fid !== state.familyId;
   const { onSnapshot, query, orderBy } = fb.fsMod;
   const stampSync = (name, snap) => {
+    const prev = state.sync[name] || {};
     state.sync[name] = { at: Date.now(),
       fromCache: !!snap.metadata?.fromCache,
-      pending: !!snap.metadata?.hasPendingWrites };
-    if (!snap.metadata?.fromCache) noteServerSnapshot();
+      pending: !!snap.metadata?.hasPendingWrites,
+      serverAt: !snap.metadata?.fromCache
+        ? Date.now() : (prev.serverAt || 0) };
+    if (!snap.metadata?.fromCache) noteServerSnapshot(name);
   };
   const watch = (name, key, sortFn) => {
     unsubscribers.push(onSnapshot(colRef(name, fid),
@@ -1983,9 +2104,11 @@ function ensureMoneySubscription() {
     if (fid !== state.familyId) return;
     state.sync.money = { at: Date.now(),
       fromCache: !!snap.metadata?.fromCache,
-      pending: !!snap.metadata?.hasPendingWrites };
+      pending: !!snap.metadata?.hasPendingWrites,
+      serverAt: !snap.metadata?.fromCache
+        ? Date.now() : (state.sync.money?.serverAt || 0) };
     if (!snap.metadata?.fromCache) {
-      noteServerSnapshot();
+      noteServerSnapshot("money");
       moneyServerSnapshotFor = fid; // normal snapshot reached server
     }
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -6814,6 +6937,7 @@ function bindBudget() {
     state.section = b.dataset.foodInner;
     state.foodInner = state.section;
     render();
+    void resumeSyncCheck(false, "tab"); // v229
   });
   $$("[data-edit-budget]").forEach((b) => b.onclick = editBudget);
   $$("[data-edit-food-pool]").forEach((b) => b.onclick =
@@ -16560,6 +16684,7 @@ async function boot() {
       state.expandedLoanDetailId = null;
     }
     render();
+    void resumeSyncCheck(false, "tab"); // v229
   }));
   // v210: Add/Shop/History tabs live under the budget and are
   // re-rendered with the slot — document delegation survives it.
@@ -16645,7 +16770,7 @@ async function boot() {
       let lastUpdateCheck = 0;
       const checkForUpdate = () => {
         const now = Date.now();
-        if (now - lastUpdateCheck < 60000) return;
+        if (now - lastUpdateCheck < 15000) return; // v229
         lastUpdateCheck = now;
         reg.update().then(() => {
           if (reg.waiting &&
@@ -16704,12 +16829,20 @@ async function boot() {
     if (!fb && !state.user) void startFirebase();
     else void resumeSyncCheck(true);
   });
-  // v211: phone PWA resume / focus — self-heal stale listeners.
+  // v229: phone PWA resume / focus — force-refresh ALL tabs.
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) void resumeSyncCheck();
   });
   window.addEventListener("focus", () => void resumeSyncCheck());
   window.addEventListener("pageshow", () => void resumeSyncCheck());
+  startSyncProbe();
+  // Tap the connection dot = manual force sync refresh.
+  const netBadge = $("#net-badge");
+  if (netBadge) netBadge.addEventListener("click", async () => {
+    const ok = await forceSyncRefresh("manual", { force: true });
+    toast(ok ? "↻ Sync refreshed — latest from server"
+             : "Sync refresh unavailable — check connection/sign-in.");
+  });
   await startFirebase();
 }
 
