@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v204";
+const APP_VERSION = "v205";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -891,7 +891,7 @@ function recoverFirestoreInternalAssertion(err) {
   if (!isFirestoreInternalAssertion(err)) return false;
   try {
     const raw = localStorage.getItem(OUTBOX_KEY);
-    if (raw) localStorage.setItem(OUTBOX_KEY + ":backup:v204", raw);
+    if (raw) localStorage.setItem(OUTBOX_KEY + ":backup:v205", raw);
   } catch (e) {}
   scheduleOutboxRetry(1000); // journal replay resends kept writes
   return true;
@@ -1063,6 +1063,78 @@ const isSeedJournalEntry = (e) => !!e &&
   e.collection === "products" &&
   (String(e.docId || "").startsWith("seed_") ||
    e.docId === "__seed_version__");
+// v205: journal entries for the top-level families/{fid} and
+// users/{uid} docs blocked workspace load forever: a replayed
+// workspace-create set (no merge) hit already-exists / rules
+// denial on the EXISTING doc, and users entries could carry
+// null fields (familyId/username/memberships) or null path
+// segments. Replay now MERGES those docs, null/invalid fields
+// and entries are dropped, and one bad entry never blocks the
+// rest of the journal or the workspace.
+const JOURNAL_KINDS = new Set(["set","update","delete",
+  "arrayUnion","arrayRemove"]);
+const badSeg = (v) => typeof v !== "string" || !v.trim() ||
+  v === "null" || v === "undefined";
+function journalPathOf(e) {
+  if (Array.isArray(e.path) && e.path.length)
+    return e.path;
+  if (!badSeg(e.fid) && !badSeg(e.collection) && !badSeg(e.docId))
+    return ["families", e.fid, e.collection, e.docId];
+  return null;
+}
+const isTopDocPath = (path) => Array.isArray(path) &&
+  path.length === 2 &&
+  (path[0] === "families" || path[0] === "users");
+// Strip null/undefined values (deep, plain objects/arrays) so a
+// merge replay can never null-out familyId/username/members/
+// foodPool on the server doc. Empty objects are dropped too.
+function stripNulls(v) {
+  if (Array.isArray(v)) {
+    const a = v.map(stripNulls).filter((x) => x !== undefined);
+    return a;
+  }
+  if (v && typeof v === "object") {
+    const o = {};
+    for (const [k, val] of Object.entries(v)) {
+      if (val === null || val === undefined) continue;
+      const c = stripNulls(val);
+      if (c === undefined) continue;
+      if (c && typeof c === "object" && !Array.isArray(c) &&
+          !Object.keys(c).length) continue;
+      o[k] = c;
+    }
+    return o;
+  }
+  return v;
+}
+// Validate + normalise one journal entry; null = drop it.
+function cleanJournalEntry(e) {
+  if (!e || typeof e !== "object") return null;
+  if (badSeg(e.id) || !JOURNAL_KINDS.has(e.kind)) return null;
+  const path = journalPathOf(e);
+  if (!path || path.length % 2 !== 0 || path.some(badSeg))
+    return null;
+  if (e.uid != null && badSeg(e.uid)) return null;
+  if (isSeedJournalEntry(e)) return null;
+  e.path = path;
+  e.collection = path[path.length - 2];
+  e.docId = path[path.length - 1];
+  if (path[0] === "families") e.fid = path[1];
+  else if (badSeg(e.fid)) e.fid = state.familyId || "our-family";
+  if (e.kind === "delete") { e.data = null; return e; }
+  if (!e.data || typeof e.data !== "object" ||
+      Array.isArray(e.data)) return null;
+  if (isTopDocPath(path)) {
+    // Top-level families/users: merge-only, no null fields.
+    if (e.kind === "set") e.kind = "update";
+    e.data = stripNulls(e.data);
+    if (path[0] === "users" && Array.isArray(e.data.memberships))
+      e.data.memberships = e.data.memberships.filter(
+        (m) => m && !badSeg(m.familyId));
+    if (!Object.keys(e.data).length) return null;
+  }
+  return e;
+}
 function loadOutbox() {
   try {
     // Migrate stuck writes journaled by the fresh v200-v202 build.
@@ -1085,17 +1157,27 @@ function loadOutbox() {
     const list = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(list)) return [];
     let changed = false;
-    const kept = list.filter((e) => {
-      if (!(e && e.id && e.fid && e.collection && e.docId && e.kind))
-        return false;
-      if (isSeedJournalEntry(e)) { changed = true; return false; }
+    const kept = [];
+    for (const rawEntry of list) {
+      // v205: drop invalid/null entries (bad path segments,
+      // null data, unknown kind, seed) instead of letting
+      // them pin Syncing… and block workspace load.
+      const e = cleanJournalEntry(rawEntry);
+      if (!e) { changed = true; continue; }
       // Old-persistence assertion: clear the stale error/backoff
       // so the kept write replays immediately on memory cache.
       if (isFirestoreInternalAssertion(e.lastError)) {
         e.lastError = null; e.nextRetryAt = 0; changed = true;
       }
-      return true;
-    });
+      // v205: an entry already failed already-exists on a
+      // top-level doc is done — the doc exists; replay merge
+      // below is only for entries not yet proven landed.
+      if (isTopDocPath(e.path) &&
+          String(e.lastError || "").includes("already-exists")) {
+        changed = true; continue;
+      }
+      kept.push(e);
+    }
     if (changed) {
       try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(kept)); }
       catch (e) {}
@@ -1175,15 +1257,16 @@ function coalesceOutboxEntry(list, entry) {
   return [...rest, entry];
 }
 function journalWrite(kind, collection, docId, data, fid, path) {
-  if (DEMO_MODE || !state.user || !fid) return null;
+  if (DEMO_MODE || !state.user || badSeg(fid)) return null;
   if (isSeedJournalEntry({ collection, docId })) return null;
   let clean = null;
   try { clean = data == null ? null
     : JSON.parse(JSON.stringify(data)); } catch (e) { return null; }
-  const entry = { id: uid(), uid: state.user.uid, fid,
-    collection, docId, kind, data: clean, at: Date.now(),
-    path: path || null,
-    attempts: 0, lastError: null, nextRetryAt: 0 };
+  const entry = cleanJournalEntry({ id: uid(),
+    uid: state.user.uid, fid, collection, docId, kind,
+    data: clean, at: Date.now(), path: path || null,
+    attempts: 0, lastError: null, nextRetryAt: 0 });
+  if (!entry) return null; // invalid/null: never journal it
   saveOutbox(coalesceOutboxEntry(loadOutbox(), entry));
   scheduleOutboxRetry();
   renderNet();
@@ -1230,6 +1313,13 @@ async function journaledWrite(kind, ref, data, opts) {
     return out;
   } catch (err) {
     unmarkOutboxInFlight(jid);
+    // v205: workspace/user doc already exists — goal achieved,
+    // drop the journal entry instead of blocking on it.
+    if (isTopDocPath(path) &&
+        String(err?.code || err?.message || "")
+          .includes("already-exists")) {
+      ackOutbox(jid); return null;
+    }
     throw err;
   }
 }
@@ -1342,11 +1432,13 @@ async function replayOutbox(force = false) {
         ? fb.fsMod.doc(fb.db, ...e.path)
         : fb.fsMod.doc(fb.db, "families", e.fid,
             e.collection, e.docId);
+      let serverSnap = null;
       try {
         if (fb.fsMod.getDocFromServer) {
           try {
             const snap = await withSyncTimeout(
               fb.fsMod.getDocFromServer(ref), 8000, "server check");
+            serverSnap = snap;
             const _sd = snap.exists() ? snap.data() : null;
             const serverAt = Number(_sd?.updatedAt ||
               _sd?.plan?.updatedAt || _sd?.plan?.importedAt || 0);
@@ -1370,7 +1462,41 @@ async function replayOutbox(force = false) {
           }
         }
         let write;
-        if (e.kind === "arrayUnion") {
+        if (isTopDocPath(e.path) &&
+            (e.kind === "set" || e.kind === "update")) {
+          // v205: families/users replay is ALWAYS a merge of
+          // null-stripped fields — never a create/overwrite.
+          let data = stripNulls(e.data || {});
+          if (e.path[0] === "families" && serverSnap?.exists()) {
+            // Existing workspace: only rules-allowed update
+            // keys, and never shrink members / change owner
+            // from a stale create payload.
+            const allowed = ["monthlyBudget","groceryBudget",
+              "dineoutBudget","foodPool","categories",
+              "memberProfiles","lastJoinCode"];
+            data = Object.fromEntries(Object.entries(data)
+              .filter(([k]) => allowed.includes(k)));
+            const srv = serverSnap.data() || {};
+            if (data.memberProfiles && srv.memberProfiles) {
+              for (const [uid2, prof] of
+                   Object.entries(data.memberProfiles)) {
+                const cur = srv.memberProfiles[uid2];
+                if (cur) data.memberProfiles[uid2] =
+                  { ...prof, ...stripNulls(cur),
+                    username: cur.username || prof.username,
+                    email: cur.email || prof.email };
+              }
+            }
+          }
+          if (e.path[0] === "users" &&
+              Array.isArray(data.memberships))
+            data.memberships = data.memberships.filter(
+              (m) => m && !badSeg(m.familyId));
+          if (!Object.keys(data).length) {
+            ackOutbox(e.id); continue;
+          }
+          write = fb.fsMod.setDoc(ref, data, { merge: true });
+        } else if (e.kind === "arrayUnion") {
           const { arrayUnion: _au, ...extra } = e.data || {};
           write = fb.fsMod.updateDoc(ref,
             { members: fb.fsMod.arrayUnion(_au), ...extra });
@@ -1402,9 +1528,19 @@ async function replayOutbox(force = false) {
             5000 * Math.pow(2, Math.min(cur.attempts, 4)));
           saveOutbox(list);
         }
+        const code = String(err?.code || err?.message || "");
+        // v205: permanent failures drop the entry and replay
+        // CONTINUES — one bad families/users entry must not
+        // block the journal or workspace load. already-exists
+        // on a top doc means it landed; invalid-argument is a
+        // malformed/null payload that can never succeed.
+        if (code.includes("already-exists") ||
+            code.includes("invalid-argument")) {
+          ackOutbox(e.id); continue;
+        }
         noteSyncWriteError("outbox " + e.collection + "/" +
           e.docId + " @" + e.fid, err);
-        break;
+        continue;
       }
     }
   } finally {
@@ -2634,14 +2770,16 @@ function failUnconfirmedWorkspace(fid) {
 async function persistUserPointer(user, options = {}) {
   const attempt = options.attempt ?? null;
   if (attempt !== null && attempt !== workspaceResolveAttempt) return;
+  if (!state.familyId) return; // v205: never write null pointer
   const payload = { familyId: state.familyId,
-    email: user.email || "", username: user.username,
+    email: user.email || "", username: user.username || "",
     updatedAt: Date.now() };
   // When the users doc itself timed out, update only the pointer
   // (merge) and preserve whatever memberships are stored server-
   // side instead of overwriting them with a partial local list.
   if (options.memberships !== false)
-    payload.memberships = state.memberships;
+    payload.memberships = (state.memberships || [])
+      .filter((m) => m && m.familyId);
   try {
     await withTimeout(journaledSetDoc(
       fb.fsMod.doc(fb.db, "users", user.uid), payload,

@@ -1,4 +1,6 @@
-# Our Family Basket — v204 (full v106 restored, fresh sync core)
+# Our Family Basket — v205 (full v106 restored, fresh sync core)
+
+v205: journal families already-exists / users null entries no longer block workspace — top-level families/users replay as null-stripped merge, invalid/null journal entries dropped, replay continues past permanent errors.
 
 v204: seed journal entries dropped, auto seed writes stopped, exact Money plan guard/import restored, old-persistence assertion ignored with journal replay on memory cache.
 
