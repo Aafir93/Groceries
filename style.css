@@ -2376,3 +2376,51 @@ html[data-theme="dark"] .grocery-tabs button.active{background:#147a4d;
 /* No bottom tab bar any more — reclaim its space. */
 .view{padding-bottom:calc(28px + env(safe-area-inset-bottom))}
 .toast{bottom:calc(24px + env(safe-area-inset-bottom))}
+
+/* v211: narrow grocery boxes + small Add/Shop/History tabs.
+   Boxes ~3 across on a phone, short height, still tappable. */
+.grocery-tabs{gap:5px;padding:1px}
+.grocery-tabs button{flex:0 0 31%;min-width:92px;gap:4px;
+  padding:6px 7px;border-radius:10px;font-size:.82rem}
+.grocery-tabs button .tab-icon{font-size:.88rem}
+.grocery-tab-badge{font-size:.64rem;min-width:16px;height:16px;padding:0 4px}
+.grocery-grid{gap:6px;
+  grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}
+@media(max-width:480px){
+  .grocery-grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}}
+.grocery-box{padding:7px;gap:4px;min-height:78px;border-radius:11px}
+.grocery-box .row-tap{gap:2px}
+.grocery-box .emoji{font-size:1.05rem}
+.grocery-box .name{font-size:.82rem;line-height:1.15}
+.grocery-box .meta{font-size:.68rem;line-height:1.25}
+.grocery-box .add-btn{width:30px;height:30px;border-radius:9px}
+.grocery-box .stepper button{width:26px;height:26px;border-radius:8px}
+.grocery-box .stepper .qty{min-width:24px;font-size:.8rem}
+.grocery-box.shop-row .check{width:22px;height:22px;font-size:.82rem}
+.grocery-box .shop-delete{width:30px;height:30px;border-radius:9px;
+  font-size:.9rem}
+
+/* v211: Freeze button ALWAYS inside the phone display.
+   Root cause: .money-month-nav was overflow-x:auto with
+   flex:none children and a 196px month picker, so
+   ✓ Confirm & Freeze sat off the right edge — the user had
+   to sideways-scroll the month row to find it. The row now
+   fits the viewport: picker flexes/shrinks, arrows and
+   undo/redo compact, Freeze pinned at the right end of the
+   sticky Money header (visible while scrolling Money). */
+.money-month-nav{overflow:visible;flex-wrap:nowrap;gap:4px}
+.money-month-nav>*{flex:none}
+.money-month-nav .month-picker-wrap{flex:1 1 auto;min-width:0;width:auto}
+.money-month-nav .month-arrow{width:30px;height:32px;flex:none}
+.money-month-nav .money-icon-btn{padding:4px 6px!important;
+  min-height:32px!important}
+.money-month-nav .freeze-month-btn{margin-left:auto;flex:none;
+  white-space:nowrap;padding:6px 9px;font-size:.78rem;
+  min-height:32px}
+@media(max-width:380px){
+  .money-month-nav .freeze-month-btn{padding:6px 7px;font-size:.74rem}
+  .money-month-nav .month-arrow{width:27px}}
+.money-month-nav .month-pill{padding:7px 10px;font-size:.86rem;gap:5px}
+.money-month-nav .month-pill-tag{padding:1px 6px}
+@media(max-width:380px){
+  .money-month-nav .month-pill-tag{display:none}}

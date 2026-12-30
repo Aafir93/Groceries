@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v210";
+const APP_VERSION = "v211";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -1316,7 +1316,23 @@ const isOwner = () => state.role === "owner";
 // workspace, and Bank showed "Couldn't load balances" even
 // though the balances exist in the owner workspace.
 let authCurrentUser = null;
-async function ensureAuthReady(user) {
+let authSessionRevoked = false;
+// v211 phone/PC audit: Firebase Auth DOES allow the same
+// account signed in on phone + PC at the same time — there is
+// no one-session limit. What breaks the phone is a REVOKED
+// session: resetting/changing the password (done 30 Dec) can
+// revoke refresh tokens on other devices, while this phone
+// still shows the cached user. getIdToken() without force
+// returns the cached (dead) token, so every Firestore listener
+// then fails permission-denied and Bank + recorded items never
+// appear — while the freshly signed-in PC is fine. Force a
+// token refresh on boot/resume; only a definitive revoked/
+// expired answer signs out to the login screen (offline or
+// timeout keeps the cached session and listeners retry).
+const AUTH_REVOKED_CODES = new Set([
+  "auth/user-token-expired", "auth/invalid-user-token",
+  "auth/user-disabled", "auth/user-not-found"]);
+async function ensureAuthReady(user, forceRefresh = false) {
   if (DEMO_MODE || !fb || !user) return true;
   try {
     if (fb.auth.authStateReady)
@@ -1324,14 +1340,85 @@ async function ensureAuthReady(user) {
         "auth ready");
     const cu = fb.auth.currentUser || authCurrentUser;
     if (cu && cu.uid === user.uid && cu.getIdToken)
-      await withTimeout(cu.getIdToken(), 4000, "auth token");
+      await withTimeout(cu.getIdToken(!!forceRefresh),
+        forceRefresh ? 8000 : 4000, "auth token");
     state.authErrorCode = null;
+    authSessionRevoked = false;
     return true;
   } catch (e) {
     state.authErrorCode = (e && e.code) || "auth-timeout";
     console.warn("auth ready", e);
+    if (forceRefresh && AUTH_REVOKED_CODES.has(state.authErrorCode)) {
+      authSessionRevoked = true;
+      stopSubscriptions();
+      state.user = null; state.familyId = null; state.role = null;
+      try { await fb.authMod.signOut(fb.auth); } catch (err) {}
+      showLogin();
+      const errorEl = $("#login-error");
+      if (errorEl) {
+        errorEl.textContent =
+          "Session expired on this device (password was reset). " +
+          "Sign in again with the new password — same account " +
+          "can stay signed in on phone and PC together.";
+        errorEl.hidden = false;
+      }
+      return false;
+    }
     return false; // proceed: normal snapshots retry internally
   }
+}
+// v211: listener self-heal. Previously items/history/dineout/
+// products/family listeners that errored once (token race at
+// boot, iOS suspending the PWA, a dropped socket) stayed dead
+// until a manual reload — recorded items simply never appeared
+// on that phone. Any listener error now revalidates the token
+// and restarts all subscriptions with capped backoff; a server
+// snapshot resets the backoff. Simultaneous phone + PC use is
+// normal Firestore behaviour and needs no lock.
+let listenerRetryTimer = null;
+let listenerRetryAttempts = 0;
+let lastSessionCheckAt = 0;
+function noteServerSnapshot() {
+  state.lastSyncAt = Date.now();
+  listenerRetryAttempts = 0;
+}
+function scheduleListenerRetry(name, err) {
+  if (DEMO_MODE || !state.user || authSessionRevoked) return;
+  if (listenerRetryTimer) return;
+  const fid = state.familyId, uid = state.user.uid;
+  const delay = Math.min(30000,
+    2000 * Math.pow(2, listenerRetryAttempts++));
+  console.warn("listener retry", name,
+    (err && err.code) || err, "in", delay, "ms");
+  listenerRetryTimer = setTimeout(async () => {
+    listenerRetryTimer = null;
+    if (!state.user || state.user.uid !== uid ||
+        state.familyId !== fid || authSessionRevoked) return;
+    await ensureAuthReady(state.user, true);
+    if (!state.user || state.familyId !== fid) return;
+    subscribeAll();
+    render();
+  }, delay);
+}
+// Returning to the app (iOS PWA resume / tab focus / back
+// online): revalidate the session and, if no server snapshot
+// has landed recently, restart listeners instead of showing
+// stale/empty Bank and recorded items.
+async function resumeSyncCheck(force = false) {
+  if (DEMO_MODE || !fb || !state.user || document.hidden) return;
+  const now = Date.now();
+  if (!force && now - lastSessionCheckAt < 60000) return;
+  lastSessionCheckAt = now;
+  const stale = !state.lastSyncAt ||
+    now - state.lastSyncAt > 45000;
+  await ensureAuthReady(state.user, true);
+  if (!state.user || authSessionRevoked) return;
+  if ((stale || listenerRetryAttempts > 0) &&
+      state.familyId && state.role && !state.workspaceError) {
+    subscribeAll();
+    render();
+  }
+  if (typeof journalReplay === "function") journalReplay();
 }
 // v91: owner workspace fid, remembered per user once confirmed.
 // On load the owner goes DIRECTLY to that fid (normal family +
@@ -1482,7 +1569,7 @@ function subscribeAll() {
     state.sync[name] = { at: Date.now(),
       fromCache: !!snap.metadata?.fromCache,
       pending: !!snap.metadata?.hasPendingWrites };
-    if (!snap.metadata?.fromCache) state.lastSyncAt = Date.now();
+    if (!snap.metadata?.fromCache) noteServerSnapshot();
   };
   const watch = (name, key, sortFn) => {
     unsubscribers.push(onSnapshot(colRef(name, fid),
@@ -1500,7 +1587,9 @@ function subscribeAll() {
       scheduleRender();
     }, (err) => {
       console.error(name, err);
-      toast("Could not load " + name + " — check family membership & rules.");
+      if (!listenerRetryAttempts)
+        toast("Reconnecting " + name + "…");
+      scheduleListenerRetry(name, err);
     }));
   };
   // Monthly budget lives on the family document (shared by everyone).
@@ -1591,8 +1680,10 @@ function subscribeAll() {
     if (familyChanged) scheduleRender();
   }, (err) => {
     console.error("family doc", err);
-    if (!stale() && state.workspaceUnconfirmed)
+    if (stale()) return;
+    if (state.workspaceUnconfirmed)
       failUnconfirmedWorkspace(fid);
+    else scheduleListenerRetry("family", err);
   }));
   // Products carry a hidden seed-version marker doc (not a real
   // product) so catalogue auto-merge runs once per seed version
@@ -1613,7 +1704,9 @@ function subscribeAll() {
     scheduleRender();
   }, (err) => {
     console.error("products", err);
-    toast("Could not load products — check family membership & rules.");
+    if (!listenerRetryAttempts)
+      toast("Reconnecting products…");
+    scheduleListenerRetry("products", err);
   }));
   watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
@@ -1767,7 +1860,7 @@ function ensureMoneySubscription() {
       fromCache: !!snap.metadata?.fromCache,
       pending: !!snap.metadata?.hasPendingWrites };
     if (!snap.metadata?.fromCache) {
-      state.lastSyncAt = Date.now();
+      noteServerSnapshot();
       moneyServerSnapshotFor = fid; // normal snapshot reached server
     }
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -1877,7 +1970,9 @@ function ensureMoneySubscription() {
       state.accountsLoaded = true;
     }
     scheduleRender();
-    setTimeout(() => ensureMoneySubscription(), 5000);
+    // v211: token revalidate + full listener restart (backoff),
+    // not a blind 5s money-only loop against a dead session.
+    scheduleListenerRetry("money", err);
   });
   // v91: backup paint + normal getDoc; snapshot is authority.
   void loadAccounts(fid);
@@ -2685,7 +2780,11 @@ async function enterApp(user) {
   state.user = user;
   showApp();
   if (!DEMO_MODE) {
-    await ensureAuthReady(user); // v91: token before probes
+    // v91 token before probes; v211 force-refresh so a session
+    // revoked by the password reset goes to login, not empty Bank.
+    await ensureAuthReady(user, true);
+    if (authSessionRevoked || !state.user) return;
+    lastSessionCheckAt = Date.now();
     await resolveFamily(user);
   }
   else { state.familyId = "demo"; state.role = "owner"; }
@@ -3081,6 +3180,15 @@ function bindSettings() {
     setChangePasswordOpen($("#change-password-form")?.hidden));
   $("#settings-button")?.addEventListener("click", () => {
     applySettingsChoices();
+    // v211: which account/workspace THIS device is in — phone
+    // and PC must match (same email + our-family + owner) or
+    // Bank/recorded items will differ between them.
+    const acct = $("#settings-account");
+    if (acct) acct.textContent = state.user
+      ? (state.user.email || state.user.username || "") +
+        " · " + (state.familyId || "—") +
+        " · " + (state.role || "—") + " · " + APP_VERSION
+      : "Not signed in · " + APP_VERSION;
     setChangePasswordOpen(false);
     const d = $("#settings-dialog");
     if (d && !d.open) d.showModal();
@@ -13095,7 +13203,7 @@ function moneyView() {
           return fi.frozen
             ? `<button type="button" class="btn btn-small freeze-month-btn" data-month-freeze="unfreeze" title="Unfreeze ${esc(planLabel(ym))}">🔓 Unfreeze</button>`
             : ym<=currentMonthKey()
-              ? `<button type="button" class="btn btn-small btn-primary freeze-month-btn" data-month-freeze="confirm" title="Confirm &amp; freeze ${esc(planLabel(ym))}">✓ Confirm &amp; Freeze</button>`
+              ? `<button type="button" class="btn btn-small btn-primary freeze-month-btn" data-month-freeze="confirm" title="Confirm &amp; freeze ${esc(planLabel(ym))}">✓ Freeze</button>`
               : ""; })()}
       </div>
       ${endBalanceHeroHtml(ym, s)}
@@ -14907,7 +15015,14 @@ async function boot() {
   // tapping Sign in retries too (see handleLogin).
   window.addEventListener("online", () => {
     if (!fb && !state.user) void startFirebase();
+    else void resumeSyncCheck(true);
   });
+  // v211: phone PWA resume / focus — self-heal stale listeners.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void resumeSyncCheck();
+  });
+  window.addEventListener("focus", () => void resumeSyncCheck());
+  window.addEventListener("pageshow", () => void resumeSyncCheck());
   await startFirebase();
 }
 
