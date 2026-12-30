@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v233";
+const APP_VERSION = "v234";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -827,7 +827,8 @@ function renderNet() {
     if (d) d.classList.toggle("offline", !online);
     if (t) t.textContent = !online ? "Offline"
       : journalPendingCount()
-        ? "Syncing… (" + journalPendingCount() + ")"
+        ? "Syncing… (" + journalPendingCount() + ")" +
+          (lastSyncErrorText ? " ⚠️" : "")
         : syncRefreshing ? "Syncing…" : "";
   }
 }
@@ -1058,6 +1059,174 @@ async function journalAckVerified(entry) {
   } catch (e) { /* unverified: stays journaled, replay retries */ }
   return false;
 }
+
+// v234 ROOT FIX (Syncing never clears, writes never reach
+// server, NO error): a Firestore SDK write promise only
+// settles on server ack/reject. If the SDK mutation queue is
+// wedged (INTERNAL ASSERTION / dead socket / quota retry),
+// every write hangs forever with no error, reads keep
+// working, and replaying into the same queue only stacks
+// more mutations behind the stuck one. Diagnosis + cure is
+// a DIRECT write path that bypasses the SDK queue entirely:
+// Firestore REST (PATCH/DELETE with the user's ID token).
+// It either lands the doc (verified from the response) or
+// returns the EXACT server error immediately — HTTP status +
+// Firestore status/message (403 PERMISSION_DENIED = rules/
+// auth, 429 RESOURCE_EXHAUSTED = daily quota, 400 = bad doc)
+// — instead of silent hanging. Replay now goes direct-first;
+// a fresh SDK write that times out / fails verification
+// falls back to direct before giving up.
+let lastSyncErrorText = "";
+function restValue(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === "boolean") return { booleanValue: v };
+  if (typeof v === "number") {
+    if (Number.isNaN(v)) return { doubleValue: "NaN" };
+    if (!Number.isFinite(v))
+      return { doubleValue: v > 0 ? "Infinity" : "-Infinity" };
+    return Number.isSafeInteger(v)
+      ? { integerValue: String(v) } : { doubleValue: v };
+  }
+  if (typeof v === "string") return { stringValue: v };
+  if (Array.isArray(v)) return { arrayValue: v.length
+    ? { values: v.map(restValue) } : {} };
+  const fields = {};
+  for (const [k, val] of Object.entries(v))
+    if (val !== undefined) fields[k] = restValue(val);
+  return { mapValue: { fields } };
+}
+const restFieldPath = (k) =>
+  /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) ? k
+    : "`" + String(k).replace(/\\/g, "\\\\")
+        .replace(/`/g, "\\`") + "`";
+async function restFetch(url, opts = {}) {
+  const user = fb?.auth?.currentUser || authCurrentUser;
+  if (!user?.getIdToken) {
+    const e = new Error("no signed-in user for direct write");
+    e.code = "auth/no-current-user"; throw e;
+  }
+  const token = await journalTimeout(user.getIdToken(), 8000,
+    "auth token (direct write)");
+  const ctl = typeof AbortController === "function"
+    ? new AbortController() : null;
+  const timer = ctl
+    ? setTimeout(() => ctl.abort(), 15000) : null;
+  let resp;
+  try {
+    resp = await fetch(url, { ...opts,
+      signal: ctl?.signal,
+      headers: { Authorization: "Bearer " + token,
+        "Content-Type": "application/json" } });
+  } catch (e) {
+    const err = new Error("direct write network failed: " +
+      String(e?.message || e));
+    err.code = e?.name === "AbortError"
+      ? "deadline-exceeded" : "unavailable";
+    throw err;
+  } finally { if (timer) clearTimeout(timer); }
+  const text = await resp.text().catch(() => "");
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch (e) {}
+  if (!resp.ok) {
+    const fe = body?.error || {};
+    const err = new Error(
+      "Firestore direct write HTTP " + resp.status +
+      (fe.status ? " " + fe.status : "") + ": " +
+      String(fe.message || text || resp.statusText)
+        .slice(0, 300));
+    err.code = "firestore-rest-" + resp.status +
+      (fe.status ? "-" + String(fe.status).toLowerCase() : "");
+    err.httpStatus = resp.status;
+    err.firestoreStatus = fe.status || "";
+    throw err;
+  }
+  return body;
+}
+const restDocUrl = (path) =>
+  "https://firestore.googleapis.com/v1/projects/" +
+  encodeURIComponent(FB.projectId) +
+  "/databases/(default)/documents/" +
+  path.map(encodeURIComponent).join("/");
+function restSyncAtOf(doc) {
+  const v = doc?.fields?._syncAt;
+  return Number(v?.integerValue ?? v?.doubleValue ?? 0) || 0;
+}
+// True when a NEWER journal entry for the same doc supersedes
+// this one — never land stale data over it.
+function journalSuperseded(entry) {
+  return journalLoad().some((e) => e.id !== entry.id &&
+    e.at > entry.at &&
+    JSON.stringify(e.path) === JSON.stringify(entry.path) &&
+    (!e.uid || e.uid === entry.uid));
+}
+function journalMarkRetry(entry, err) {
+  lastSyncErrorText = exactErr(err);
+  const list = journalLoad();
+  const cur = list.find((x) => x.id === entry.id);
+  if (cur) {
+    cur.attempts = (Number(cur.attempts) || 0) + 1;
+    cur.nextRetryAt = Date.now() + Math.min(60000,
+      5000 * Math.pow(2, Math.min(cur.attempts, 4)));
+    cur.lastError = lastSyncErrorText.slice(0, 300);
+    journalSave(list);
+  }
+  renderNet();
+}
+async function journalDirectWrite(entry) {
+  if (!entry) return true;
+  if (journalSuperseded(entry)) return true; // newer intent wins
+  const url = restDocUrl(entry.path);
+  if (entry.kind === "delete") {
+    try { await restFetch(url, { method: "DELETE" }); }
+    catch (e) { if (e.httpStatus !== 404) throw e; }
+    journalAck(entry.id);
+    if (!journalPendingCount()) lastSyncErrorText = "";
+    return true;
+  }
+  const data = entry.data || {};
+  const fields = {};
+  for (const [k, v] of Object.entries(data))
+    if (v !== undefined) fields[k] = restValue(v);
+  let patchUrl = url;
+  if (entry.merge || entry.kind === "update") {
+    const mask = Object.keys(fields)
+      .map((k) => "updateMask.fieldPaths=" +
+        encodeURIComponent(restFieldPath(k))).join("&");
+    if (mask) patchUrl += "?" + mask;
+  }
+  const doc = await restFetch(patchUrl, { method: "PATCH",
+    body: JSON.stringify({ fields }) });
+  let serverAt = restSyncAtOf(doc);
+  if (serverAt < entry.at) {
+    // Response may omit fields under a mask; read back once.
+    const got = await restFetch(url, { method: "GET" })
+      .catch(() => null);
+    serverAt = restSyncAtOf(got);
+  }
+  if (serverAt < entry.at) {
+    const err = new Error("direct write not confirmed: " +
+      entry.path.join("/") + " server _syncAt=" + serverAt +
+      " entry=" + entry.at);
+    err.code = "sync-verify-failed";
+    throw err;
+  }
+  journalAck(entry.id);
+  if (!journalPendingCount()) lastSyncErrorText = "";
+  return true;
+}
+function syncErrorHint(err) {
+  if (err?.httpStatus === 429 ||
+      /resource-exhausted|quota/i.test(
+        String(err?.code || "") + " " +
+        String(err?.message || "")))
+    return " Firestore daily quota reached — writes resume" +
+      " after the daily reset.";
+  if (err?.httpStatus === 403)
+    return " Rules/auth rejected the write (see exact error).";
+  if (err?.httpStatus === 401)
+    return " Sign-in token rejected — sign in again.";
+  return "";
+}
 const journalTimeout = (p, ms, label) => Promise.race([
   Promise.resolve(p),
   new Promise((_, rej) => setTimeout(() => {
@@ -1080,17 +1249,30 @@ async function journalWrite(kind, ref, data, opts) {
     // then ONLY after server read-back proves it landed.
     Promise.resolve(write).then(
       () => { void journalAckVerified(entry); }, () => {});
-    const out = await journalTimeout(write, 20000, path.join("/"));
+    const out = await journalTimeout(write, 10000, path.join("/"));
     if (entry && !await journalAckVerified(entry)) {
       const err = new Error("write not confirmed on server: " +
         path.join("/"));
       err.code = "sync-verify-failed";
-      throw err; // entry stays journaled; overlay + replay keep it
+      throw err; // direct-write fallback below
     }
     return out;
   } catch (err) {
-    if (entry) journalInFlight.delete(entry.id);
-    throw err; // entry stays journaled; replay resends it
+    if (entry) {
+      // v234: SDK write hung / failed / unverified — land it
+      // DIRECTLY via REST (bypasses the wedged SDK queue) or
+      // surface the exact server error. Never silent-hang.
+      try {
+        await journalDirectWrite(entry);
+        return undefined;
+      } catch (restErr) {
+        journalInFlight.delete(entry.id);
+        journalMarkRetry(entry, restErr);
+        toastExactError("⚠️ Sync failed:", restErr);
+        throw restErr; // entry stays journaled; replay retries
+      }
+    }
+    throw err;
   }
 }
 async function journalReplay(force = false) {
@@ -1101,10 +1283,11 @@ async function journalReplay(force = false) {
     (!e.uid || e.uid === state.user.uid) &&
     (force || !(e.nextRetryAt > now)) &&
     !(journalInFlight.get(e.id) &&
-      now - journalInFlight.get(e.id) < 10000));
+      now - journalInFlight.get(e.id) < 45000));
   if (!mine.length) return;
   journalReplaying = true; renderNet();
   const replayOne = async (e) => {
+    journalInFlight.set(e.id, Date.now());
     try {
       const ref = fb.fsMod.doc(fb.db, ...e.path);
       const isSystemDoc = e.path[e.path.length-2] === "money" &&
@@ -1129,42 +1312,29 @@ async function journalReplay(force = false) {
           journalAck(e.id); return; // already landed
         }
       }
-      const write = e.kind === "delete"
-        ? journalRaw.deleteDoc(ref)
-        : e.merge ? journalRaw.setDoc(ref, e.data || {},
-            { merge: true })
-          : journalRaw.setDoc(ref, e.data || {});
-      Promise.resolve(write).then(
-        () => { void journalAckVerified(e); }, () => {});
-      await journalTimeout(write, 20000, e.path.join("/"));
-      if (!await journalAckVerified(e)) {
-        const err = new Error("write not confirmed on server: " +
-          e.path.join("/"));
-        err.code = "sync-verify-failed";
-        throw err;
-      }
+      void ref;
+      // v234: replay goes DIRECT (REST) first — these entries
+      // are already stuck, and re-sending into a wedged SDK
+      // mutation queue only stacks duplicates behind the hang.
+      // REST lands it verified, or throws the exact error.
+      await journalDirectWrite(e);
     } catch (err) {
       const code = String(err?.code || err?.message || "");
       if (/already-exists/.test(code) ||
           (e.kind === "delete" && /not-found/.test(code))) {
         journalAck(e.id); return;
       }
-      const list = journalLoad();
-      const cur = list.find((x) => x.id === e.id);
-      if (cur) {
-        cur.attempts = (Number(cur.attempts) || 0) + 1;
-        cur.nextRetryAt = Date.now() + Math.min(15000,
-          3000 * Math.pow(2, Math.min(cur.attempts, 3)));
-        journalSave(list);
-      }
+      journalMarkRetry(e, err);
       console.warn("journal replay", e.path.join("/"), err);
       // Exact error, throttled — never silent "not recording".
       if (Date.now() - journalErrorToastAt > 60000) {
         journalErrorToastAt = Date.now();
-        toast("⚠️ Sync failed [" + (err?.code || "error") + "] " +
-          e.path.slice(2).join("/") + " — kept safe, retrying. " +
-          "Do not re-enter.", 8000);
+        toast("⚠️ Sync failed " + exactErr(err) + " " +
+          e.path.slice(2).join("/") + " — kept safe, retrying." +
+          syncErrorHint(err) + " Do not re-enter.", 10000);
       }
+    } finally {
+      journalInFlight.delete(e.id);
     }
   };
   try {
@@ -1230,7 +1400,7 @@ function installJournalWrappers() {
           entries.forEach((o) => { void journalAckVerified(o.entry); }),
           () => {});
         try {
-          const out = await journalTimeout(commitPromise, 30000,
+          const out = await journalTimeout(commitPromise, 15000,
             "batch");
           const verified = await Promise.all(entries.map(
             (o) => journalAckVerified(o.entry)));
@@ -1242,6 +1412,24 @@ function installJournalWrappers() {
           }
           return out;
         } catch (err) {
+          // v234: batch hung/failed — land every journaled op
+          // DIRECTLY via REST, or throw the exact server error.
+          const journaled = entries.filter((o) => o.entry);
+          if (journaled.length === entries.length &&
+              journaled.length) {
+            try {
+              for (const o of journaled)
+                await journalDirectWrite(o.entry);
+              return undefined;
+            } catch (restErr) {
+              journaled.forEach((o) => {
+                journalInFlight.delete(o.entry.id);
+                journalMarkRetry(o.entry, restErr);
+              });
+              toastExactError("⚠️ Sync failed:", restErr);
+              throw restErr;
+            }
+          }
           entries.forEach((o) =>
             o.entry && journalInFlight.delete(o.entry.id));
           throw err;
@@ -1255,7 +1443,10 @@ function installJournalWrappers() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) journalReplay();
   });
-  setInterval(() => { if (journalPendingCount()) journalReplay(true); },
+  // v234: respect per-entry backoff — force-replaying every
+  // 5s stacked duplicate mutations into a wedged SDK queue
+  // (and burned write quota). Manual/online/subscribe force.
+  setInterval(() => { if (journalPendingCount()) journalReplay(); },
     5000);
 }
 
@@ -4697,7 +4888,12 @@ function bindSettings() {
     if (acct) acct.textContent = state.user
       ? (state.user.email || state.user.username || "") +
         " · " + (state.familyId || "—") +
-        " · " + (state.role || "—") + " · " + APP_VERSION
+        " · " + (state.role || "—") + " · " + APP_VERSION +
+        (journalPendingCount()
+          ? " · Syncing (" + journalPendingCount() + ")" +
+            (lastSyncErrorText
+              ? " · " + lastSyncErrorText : "")
+          : "")
       : "Not signed in · " + APP_VERSION;
     setChangePasswordOpen(false);
     updateBackupSettingsUi();
@@ -17037,10 +17233,12 @@ async function boot() {
   const netBadge = $("#net-badge");
   if (netBadge) netBadge.addEventListener("click", async () => {
     const ok = await forceSyncRefresh("manual", { force: true });
+    if (journalPendingCount()) await journalReplay(true);
     const pending = journalPendingCount();
     toast(!ok ? "Sync refresh unavailable — check connection/sign-in."
       : pending ? "↻ Syncing… (" + pending +
-          " not confirmed on server yet — kept safe, retrying)"
+          " not confirmed on server yet — kept safe, retrying)" +
+          (lastSyncErrorText ? " " + lastSyncErrorText : "")
       : "↻ Sync refreshed — latest from server");
   });
   await startFirebase();
