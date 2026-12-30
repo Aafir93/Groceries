@@ -1,5 +1,7 @@
-# Our Family Basket — v208 (exact v95 restored + live sync)
+# Our Family Basket — v209 (Firebase sign-in retry + exact errors)
 
+> **v209:** Fixed “Could not reach Firebase” at sign-in. Firebase SDK import/init is now a recoverable singleton: bounded 12-second imports, three attempts (SDK 10.12.2 twice, then fallback 10.14.1), existing-app reuse, explicit Auth persistence, and Firestore memory-cache initialization. If boot fails, tapping **Sign in** or coming back online retries instead of dereferencing a null Firebase object. Login/boot errors now show the exact stage, Firebase code and message; only genuine credential errors are reported as a username/password problem. Exact v208 UI/entries and the `fgOutbox:v208` journal are preserved.
+>
 > **v208:** Exact pre-30-Dec v95 app restored from git commit b029e59 — same UI, same entries/features (Template, End Balance window, Loan, Bank, freeze). ONLY sync changed: Firestore memory cache (no persistent IndexedDB to corrupt or clear) + durable localStorage write journal replayed until server ack, so phone/PC/shared-editor updates sync live and cannot be lost by closing the app. No UI/entry changes. Data overwritten during 30 Dec still needs the explicit restore listed in the handoff; this build does not silently rewrite data.
 
 **Groceries & Dine Out • Petrol • Money • Loan • Bank** — Groceries & Dine Out is the only shareable tab; Petrol, Money, Loan and Bank are owner-only.

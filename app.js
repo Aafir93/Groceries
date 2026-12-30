@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v208";
+const APP_VERSION = "v209";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -1096,33 +1096,209 @@ const demoStore = {
   }
 };
 
-let fb = null; // { auth, db, fns } when Firebase mode is active
+let fb = null; // { auth, db, authMod, fsMod } when Firebase is ready
 let unsubscribers = [];
+let firebaseInitPromise = null;
+let firebaseInitError = null;
+let authListenerInstalled = false;
 
-async function initFirebase() {
-  const V = "10.12.2";
-  const base = `https://www.gstatic.com/firebasejs/${V}`;
-  const [appMod, authMod, fsMod] = await Promise.all([
-    import(`${base}/firebase-app.js`),
-    import(`${base}/firebase-auth.js`),
-    import(`${base}/firebase-firestore.js`)
+// v209: Firebase startup must be recoverable. Previously one
+// failed/timed-out SDK import left fb=null forever, the login
+// form then crashed on fb.authMod, and every failure was
+// misreported as a wrong password / generic Firebase error.
+// Init is now a singleton with bounded retries (including a
+// fallback SDK build), login re-runs it if boot failed, and
+// the exact stage + Firebase code/message is shown.
+function firebaseErrorText(err, stage = "Firebase") {
+  if (err?.stage && err?.message) return String(err.message);
+  const code = String(err?.code || "").trim();
+  const message = String(err?.message || err || "Unknown error")
+    .replace(/\s+/g, " ").trim().slice(0, 500);
+  return stage + " failed" + (code ? " [" + code + "]" : "") +
+    ": " + message;
+}
+function firebaseStageError(stage, err) {
+  const out = new Error(firebaseErrorText(err, stage));
+  out.code = err?.code || "firebase-init-failed";
+  out.stage = stage;
+  out.cause = err;
+  return out;
+}
+const firebaseDelay = (ms) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+async function firebaseImport(url, label) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      import(url),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(
+            label + " SDK import timed out after 12 seconds (" +
+            url + ")");
+          err.code = "sdk-import-timeout";
+          reject(err);
+        }, 12000);
+      })
+    ]);
+  } catch (err) {
+    throw firebaseStageError(label + " SDK import", err);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function initFirebaseOnce(version) {
+  const required = ["apiKey", "authDomain", "projectId", "appId"];
+  const missing = required.filter((key) =>
+    !String(FB[key] || "").trim() ||
+    String(FB[key]).includes("YOUR_"));
+  if (missing.length) {
+    const err = new Error(
+      "Missing Firebase config field(s): " + missing.join(", "));
+    err.code = "missing-firebase-config";
+    throw firebaseStageError("Firebase config", err);
+  }
+
+  const base = `https://www.gstatic.com/firebasejs/${version}`;
+  // Import app first: auth/firestore import that exact module
+  // URL internally, so all three share one Firebase registry.
+  // (No cache-busting query here — that would split the
+  // registry and make initializeApp invisible to auth.)
+  const appMod = await firebaseImport(
+    `${base}/firebase-app.js`, "Firebase app");
+  const [authMod, fsMod] = await Promise.all([
+    firebaseImport(`${base}/firebase-auth.js`, "Firebase Auth"),
+    firebaseImport(
+      `${base}/firebase-firestore.js`, "Cloud Firestore")
   ]);
-  const app = appMod.initializeApp(FB);
+
+  let app;
+  try {
+    const existing = typeof appMod.getApps === "function"
+      ? appMod.getApps() : [];
+    app = existing.find((candidate) =>
+      candidate?.options?.projectId === FB.projectId &&
+      candidate?.options?.appId === FB.appId);
+    if (!app && existing.length) {
+      const err = new Error(
+        "A different Firebase app is already initialized " +
+        "for project " +
+        String(existing[0]?.options?.projectId || "unknown"));
+      err.code = "firebase-app-conflict";
+      throw err;
+    }
+    if (!app) app = appMod.initializeApp(FB);
+  } catch (err) {
+    throw firebaseStageError("Firebase app initialization", err);
+  }
+
+  let auth;
+  try {
+    auth = authMod.getAuth(app);
+    if (authMod.setPersistence && authMod.browserLocalPersistence) {
+      await Promise.race([
+        authMod.setPersistence(
+          auth, authMod.browserLocalPersistence),
+        firebaseDelay(5000).then(() => {
+          const err = new Error(
+            "Auth persistence setup timed out after 5 seconds");
+          err.code = "auth-persistence-timeout";
+          throw err;
+        })
+      ]);
+    }
+  } catch (err) {
+    throw firebaseStageError("Firebase Auth initialization", err);
+  }
+
   let db;
   try {
-    // v208: memory cache ONLY. The persistent IndexedDB layer
-    // corrupted itself (INTERNAL ASSERTION FAILED) and clearing
-    // it destroyed un-acked phone writes. Durability now comes
-    // from the journal above, replayed until server ack.
+    // Memory cache ONLY (see v208 note): durability comes from
+    // the localStorage journal, never a corruptible/cleared
+    // IndexedDB queue.
     db = fsMod.initializeFirestore(app, {
       ignoreUndefinedProperties: true,
       localCache: fsMod.memoryLocalCache()
     });
-  } catch (e) {
-    db = fsMod.getFirestore(app);
+  } catch (err) {
+    const detail = String(err?.code || "") + " " +
+      String(err?.message || err || "");
+    if (!/already.*initiali[sz]ed|failed-precondition/i.test(detail))
+      throw firebaseStageError(
+        "Cloud Firestore initialization", err);
+    try {
+      db = fsMod.getFirestore(app);
+    } catch (fallbackErr) {
+      throw firebaseStageError(
+        "Cloud Firestore initialization", fallbackErr);
+    }
   }
-  fb = { auth: authMod.getAuth(app), db, authMod, fsMod };
+
+  fb = { auth, db, authMod, fsMod, sdkVersion: version };
   installJournalWrappers();
+  return fb;
+}
+async function initFirebase() {
+  if (fb) return fb;
+  if (firebaseInitPromise) return firebaseInitPromise;
+  firebaseInitPromise = (async () => {
+    const attempts = ["10.12.2", "10.12.2", "10.14.1"];
+    let lastError = null;
+    for (let i = 0; i < attempts.length; i++) {
+      try {
+        const ready = await initFirebaseOnce(attempts[i]);
+        firebaseInitError = null;
+        return ready;
+      } catch (err) {
+        lastError = err;
+        firebaseInitError = err;
+        console.error(
+          `Firebase init attempt ${i + 1}/${attempts.length} ` +
+          `(SDK ${attempts[i]})`, err);
+        if (err?.code === "missing-firebase-config" ||
+            err?.code === "firebase-app-conflict") break;
+        if (i + 1 < attempts.length)
+          await firebaseDelay(700 * (i + 1));
+      }
+    }
+    throw lastError || firebaseStageError(
+      "Firebase initialization", new Error("Unknown error"));
+  })();
+  try {
+    return await firebaseInitPromise;
+  } finally {
+    // A failed boot must not poison later Sign-in/online retries.
+    firebaseInitPromise = null;
+  }
+}
+function installAuthListener() {
+  if (!fb || authListenerInstalled) return;
+  authListenerInstalled = true;
+  fb.authMod.onAuthStateChanged(fb.auth, (user) => {
+    authCurrentUser = user || null;
+    if (user) {
+      const username = (user.email || "").split("@")[0] || "family";
+      if (!state.user || state.user.uid !== user.uid) {
+        enterApp({ uid: user.uid, username, email: user.email || "" });
+      }
+    } else {
+      stopSubscriptions();
+      state.user = null;
+      showLogin();
+    }
+  }, (err) => {
+    console.error("Firebase Auth state listener", err);
+    const errorEl = $("#login-error");
+    if (errorEl && !state.user) {
+      errorEl.textContent =
+        firebaseErrorText(err, "Firebase Auth state");
+      errorEl.hidden = false;
+    }
+  });
+}
+async function ensureFirebaseReady() {
+  await initFirebase();
+  installAuthListener();
   return fb;
 }
 
@@ -2937,6 +3113,10 @@ async function handleLogin(event) {
   button.textContent = state.authMode === "signup"
     ? "Signing up…" : "Signing in…";
   try {
+    // If boot-time SDK import/init failed, Sign-in itself is
+    // the retry — never dereference a null fb or blame the
+    // password for a connection/startup failure.
+    await ensureFirebaseReady();
     // Accept either a full email address (used as-is) or a friendly
     // username, which maps to a synthetic username@family.local email.
     const cleaned = username.replace(/\s+/g, "");
@@ -2966,11 +3146,27 @@ async function handleLogin(event) {
     // onAuthStateChanged takes it from here.
   } catch (err) {
     console.error(err);
-    errorEl.textContent = state.authMode === "signup"
-      ? "Could not sign up — that email/username may " +
-        "already exist. Try signing in instead."
-      : "Sign-in failed. Check the username and password. " +
-        "New here? Tap “Sign up” below.";
+    const code = String(err?.code || "");
+    const credentialError = [
+      "auth/invalid-credential", "auth/wrong-password",
+      "auth/user-not-found", "auth/invalid-email"
+    ].includes(code);
+    if (state.authMode !== "signup" && credentialError) {
+      errorEl.textContent =
+        "Sign-in failed. Check the username and password. " +
+        "New here? Tap “Sign up” below. [" + code + "]";
+    } else if (state.authMode === "signup" &&
+        code === "auth/email-already-in-use") {
+      errorEl.textContent =
+        "Could not sign up — that email/username already " +
+        "exists. Try signing in instead. [" + code + "]";
+    } else {
+      // Network, SDK import, config, rate-limit and every
+      // other failure: show the exact stage/code/message.
+      errorEl.textContent = firebaseErrorText(
+        err, state.authMode === "signup"
+          ? "Sign-up" : "Sign-in");
+    }
     errorEl.hidden = false;
   } finally {
     button.disabled = false;
@@ -14663,29 +14859,34 @@ async function boot() {
   }
 
   showLogin();
-  try {
-    await initFirebase();
-    // Persistent session: returning users go straight to the list.
-    fb.authMod.onAuthStateChanged(fb.auth, (user) => {
-      authCurrentUser = user || null;
-      if (user) {
-        const username = (user.email || "").split("@")[0] || "family";
-        if (!state.user || state.user.uid !== user.uid) {
-          enterApp({ uid: user.uid, username, email: user.email || "" });
-        }
-      } else {
-        stopSubscriptions();
-        state.user = null;
-        showLogin();
+  const startFirebase = async () => {
+    try {
+      await ensureFirebaseReady();
+      const errorEl = $("#login-error");
+      if (errorEl && !state.user &&
+          /Firebase|SDK import|Sign-in failed \[/.test(
+            errorEl.textContent || "") &&
+          firebaseInitError == null) {
+        errorEl.hidden = true;
+        errorEl.textContent = "";
       }
-    });
-  } catch (err) {
-    console.error(err);
-    const errorEl = $("#login-error");
-    errorEl.textContent =
-      "Could not reach Firebase. Check config.js and your connection.";
-    errorEl.hidden = false;
-  }
+    } catch (err) {
+      console.error(err);
+      const errorEl = $("#login-error");
+      if (errorEl && !state.user) {
+        errorEl.textContent = firebaseErrorText(
+          err, "Firebase connection") +
+          " Tap Sign in to retry.";
+        errorEl.hidden = false;
+      }
+    }
+  };
+  // Coming back online retries a failed boot automatically;
+  // tapping Sign in retries too (see handleLogin).
+  window.addEventListener("online", () => {
+    if (!fb && !state.user) void startFirebase();
+  });
+  await startFirebase();
 }
 
 boot();
