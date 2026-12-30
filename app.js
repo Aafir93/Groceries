@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v206";
+const APP_VERSION = "v207";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -1116,6 +1116,16 @@ function cleanJournalEntry(e) {
     return null;
   if (e.uid != null && badSeg(e.uid)) return null;
   if (isSeedJournalEntry(e)) return null;
+  // v207: NO system journal. Top-level families/{fid} and
+  // users/{uid} docs (food-pool mirror, categories, budget,
+  // freeze flag, user pointer) are derived/system state that
+  // already exists on the server — journaling them pinned
+  // Syncing… (families/our-family x2) and blocked workspace.
+  // Drop existing entries on load and never journal new ones;
+  // the direct write still runs. Membership arrayUnion/
+  // arrayRemove (join/leave) is a real user action: kept.
+  if (isTopDocPath(path) && e.kind !== "arrayUnion" &&
+      e.kind !== "arrayRemove") return null;
   e.path = path;
   e.collection = path[path.length - 2];
   e.docId = path[path.length - 1];
@@ -1280,7 +1290,7 @@ function journalWrite(kind, collection, docId, data, fid, path) {
   let clean = null;
   try { clean = data == null ? null
     : JSON.parse(JSON.stringify(data)); } catch (e) { return null; }
-  const entry = cleanJournalEntry({ id: uid(), v: 206,
+  const entry = cleanJournalEntry({ id: uid(), v: 207,
     uid: state.user.uid, fid, collection, docId, kind,
     data: clean, at: Date.now(), path: path || null,
     attempts: 0, lastError: null, nextRetryAt: 0 });
@@ -6137,6 +6147,8 @@ function render(opts) {
   }
   const tabBar = $(".tab-bar");
   if (tabBar) tabBar.hidden = state.section !== "groceries";
+  document.body.classList.toggle("food-section",
+    state.section === "groceries" || state.section === "dineout");
   document.body.classList.toggle("dineout-section",
     state.section === "dineout" || state.section === "money" ||
     state.section === "petrol" || state.section === "bank" ||
@@ -6346,7 +6358,7 @@ function groceryFreq() {
 }
 function productRowHtml(prod, freq) {
   const onList = onListItem(prod);
-  return `<div class="row">
+  return `<div class="row grocery-item-box">
     <button type="button" class="row-tap" data-add-preset="${esc(prod.id)}"
             aria-label="Add ${esc(prod.name)} to Shop">
       <span class="emoji">${esc(prod.emoji || "🛒")}</span>
@@ -6359,13 +6371,13 @@ function productRowHtml(prod, freq) {
           ${onList ? ` · <strong>in Shop × ${esc(onList.quantity)}</strong>` : ""}
         </span></span>
     </button>
-    ${onList ? `<div class="stepper">
+    ${onList ? `<div class="stepper grocery-stepper">
       <button type="button" data-preset-dec="${esc(prod.id)}" aria-label="Less">−</button>
       <span class="qty" data-inline="items:${esc(onList.id)}:quantity:number">${esc(onList.quantity)}</span>
-      <button type="button" data-preset-inc="${esc(prod.id)}" aria-label="More">+</button>
-    </div>` : `<button type="button" class="icon-btn add-btn"
+      <button type="button" class="grocery-plus-btn" data-preset-inc="${esc(prod.id)}" aria-label="Add one more ${esc(prod.name)}">＋</button>
+    </div>` : `<button type="button" class="icon-btn add-btn grocery-plus-btn"
       data-add-preset="${esc(prod.id)}"
-      aria-label="Add ${esc(prod.name)} to Shop">➕</button>`}
+      aria-label="Add ${esc(prod.name)} to Shop">＋</button>`}
   </div>`;
 }
 function addResultsHtml() {
@@ -6391,15 +6403,15 @@ function addResultsHtml() {
       html += `<div class="group-title">🔎 Suggestions</div>`;
       html += ranked.map((prod) => productRowHtml(prod,
         freq.get(prod.name.trim().toLowerCase()))).join("");
-      html += histOnly.map((s) => `<div class="row">
+      html += histOnly.map((s) => `<div class="row grocery-item-box">
         <button type="button" class="row-tap"
           data-add-history="${esc(s.name)}">
           <span class="emoji">${esc(s.emoji)}</span>
           <span class="main"><span class="name">${esc(s.name)}</span>
           <span class="meta">bought before ×${s.count}</span></span>
         </button>
-        <button type="button" class="icon-btn add-btn"
-          data-add-history="${esc(s.name)}" aria-label="Add ${esc(s.name)}">➕</button>
+        <button type="button" class="icon-btn add-btn grocery-plus-btn"
+          data-add-history="${esc(s.name)}" aria-label="Add ${esc(s.name)}">＋</button>
       </div>`).join("");
     } else {
       html += `<div class="card empty"><span class="big">🔍</span>

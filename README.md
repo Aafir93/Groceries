@@ -1,4 +1,6 @@
-# Our Family Basket — v206 (full v106 restored, fresh sync core)
+# Our Family Basket — v207 (full v106 restored, fresh sync core)
+
+v207: grocery All items boxed list, every item with a clear ＋ button; Add/Shop/History tabs frozen on top; Groceries/Dine Out tabs frozen at bottom; pending families/our-family journal cleared, system docs (families/users) never journaled.
 
 v206: poisoned legacy journal entries (money plan / families / users stuck x37 "(not null)") dropped on load; known-owner workspace loads regardless of journal/listener errors — never torn down to retry screen.
 
