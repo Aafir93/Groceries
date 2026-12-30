@@ -138,9 +138,14 @@ service cloud.firestore {
       );
       allow delete: if false;
 
-      // Shared with editors:
+      // Shared with editors. Catalogue deletes are BLOCKED for
+      // everyone (v218): an old cached client kept deleting
+      // products (551 -> 301, Electronics 0). Create/update
+      // (restore, price/shop edits) still work for members;
+      // no client, old or new, can delete a catalogue doc.
       match /products/{productId} {
-        allow read, write: if isMember(familyId);
+        allow read, create, update: if isMember(familyId);
+        allow delete: if false;
       }
       match /items/{itemId} {
         allow read, write: if isMember(familyId);

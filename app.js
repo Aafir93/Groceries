@@ -54,8 +54,8 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v217";
-const SEED_VERSION = 7;
+const APP_VERSION = "v218";
+const SEED_VERSION = 8;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
@@ -391,6 +391,21 @@ function toast(message) {
   toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
 }
 
+// v218: surface the EXACT failure (code + message), never a
+// generic "try again" — silent restore failure hid the
+// 551 -> 301 catalogue shrink for a day.
+const exactErr = (err) =>
+  "[" + (err?.code || "error") + "] " +
+  String(err?.message || err || "unknown error").slice(0, 220);
+let lastExactErrAt = 0, lastExactErrText = "";
+function toastExactError(prefix, err) {
+  const text = prefix + " " + exactErr(err);
+  const now = Date.now();
+  if (text === lastExactErrText && now - lastExactErrAt < 30000)
+    return;
+  lastExactErrText = text; lastExactErrAt = now;
+  toast(text);
+}
 function confirmDialog(message, okLabel = "Yes, do it") {
   return new Promise((resolve) => {
     const dlg = $("#confirm-dialog");
@@ -2134,6 +2149,12 @@ async function updateDocById(collection, id, patch) {
   });
 }
 async function deleteDocById(collection, id) {
+  // v218: catalogue deletes blocked (rules deny them too) so
+  // no old/new client can shrink Products again.
+  if (collection === "products")
+    throw Object.assign(new Error(
+      "Catalogue items cannot be deleted (protected)."),
+      { code: "permission-denied" });
   if (isReservedDocId(collection, id))
     throw new Error("Reserved document: " + id);
   await withSaveIndicator(async () => {
@@ -6843,8 +6864,10 @@ function bindProducts() {
     const p = state.products.find((x) => x.id === b.dataset.delProd);
     if (p && await confirmDialog(
       `Delete product “${p.name}”? Items already on the list stay.`, "Delete")) {
-      await deleteDocById("products", p.id);
-      toast(p.name + " deleted");
+      try {
+        await deleteDocById("products", p.id);
+        toast(p.name + " deleted");
+      } catch (err) { toastExactError("Delete failed:", err); }
     }
   });
 }
@@ -6914,7 +6937,14 @@ async function addMissingSeed(markVersion, minSeedVersion = 0) {
       const results = await Promise.allSettled(chunk.map((d) =>
         fb.fsMod.setDoc(docRef("products", d.id), d.data)));
       const failed = results.filter((r) => r.status === "rejected");
-      if (failed.length) throw failed[0].reason;
+      if (failed.length) {
+        const first = failed[0].reason;
+        throw Object.assign(new Error(
+          failed.length + "/" + chunk.length +
+          " catalogue writes failed; first: " +
+          (first?.message || first)),
+          { code: first?.code || "catalogue-restore-failed" });
+      }
     }
     for (const d of chunk)
       if (!state.products.some((x) => x.id === d.id ||
@@ -6928,7 +6958,10 @@ async function addMissingSeed(markVersion, minSeedVersion = 0) {
       await fb.fsMod.setDoc(docRef("products", SEED_MARKER_ID),
         { seedVersion: SEED_VERSION, hidden: true });
       state.seedVersion = SEED_VERSION;
-    } catch (e) { console.warn("seed marker", e); }
+    } catch (e) {
+      console.warn("seed marker", e);
+      toastExactError("Catalogue marker failed:", e);
+    }
   }
   return fresh.length;
 }
@@ -6961,7 +6994,10 @@ async function maybeMergeSeed() {
     if (state.seedVersion < SEED_VERSION && !DEMO_MODE) {
       seedMerging = true;
       try { await addMissingSeed(true, 0); }
-      catch (e) { console.warn("seed marker", e); }
+      catch (e) {
+        console.warn("seed marker", e);
+        toastExactError("Catalogue restore failed:", e);
+      }
       finally { seedMerging = false; }
     }
     return;
@@ -6985,6 +7021,7 @@ async function maybeMergeSeed() {
     }
   } catch (err) {
     console.error("maybeMergeSeed", err);
+    toastExactError("Catalogue restore failed:", err);
     seedRetryAt = Date.now() + 5000;
     setTimeout(() => maybeMergeSeed(), 5100);
   } finally {
@@ -7012,7 +7049,7 @@ async function importSeed() {
       : err.code === "permission-denied"
         ? "Import failed: permission denied — tap 👥 to check " +
           "you joined the shared workspace, then ↻ Refresh."
-        : "Import failed (" + (err.code || "error") + ") — try again.");
+        : "Import failed: " + exactErr(err));
   }
 }
 
