@@ -1,4 +1,6 @@
-# Our Family Basket — v215 (deterministic Electronics restore)
+# Our Family Basket — v216 (modern Grocery look)
+
+> **v216:** Grocery section modernised (presentation only; entries/sync unchanged): clean segmented Groceries/Dine Out switch, compact budget card, small Add | Shop | History segmented tabs directly under the budget, one-input Add card with pill categories, and narrow rounded item boxes (3 across on a phone) with emoji tiles, circular ＋/stepper/check controls, in-Shop highlighting, and clear light/dark contrast.
 
 > **v215:** Electronics restore failed live (All 551, Electronics 0, Cable missing) — root cause: `maybeMergeSeed` returned on the stamped seed-version marker BEFORE checking for a broken catalogue, and one failed attempt disabled retry for the whole session. Now the broken-catalogue check runs before the version gate, seed version is 6, IDs are sanitized deterministic `seed_<name>`, writes use small batches with no undefined fields plus per-doc fallback, failed restores retry after 5s, and restored rows show immediately. Expected: All 767, Electronics 48 incl. Cable.
 

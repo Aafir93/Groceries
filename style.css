@@ -2438,3 +2438,321 @@ button.bva-total-click{width:100%;text-align:left;font:inherit;color:inherit;cur
 .money-tally-under{margin:8px 0 2px}
 html[data-theme="dark"] .bva-total-under{background:#242e35}
 html[data-theme="dark"] .bva-starting-row{background:transparent}
+
+/* v216: modern Grocery look. Presentation only — entries, sync,
+   budget maths and every control/handler are unchanged. Narrow
+   item boxes, small Add/Shop/History tabs directly under the
+   budget, and clear dark-on-light / light-on-dark contrast. */
+body:has(.grocery-tabs){
+  background:
+    radial-gradient(560px 260px at 100% -80px,rgba(34,160,107,.14),transparent 68%),
+    linear-gradient(180deg,#f7faf7 0,#eef3ef 340px,#f4f6f4 100%);
+  color:#14201a;
+}
+.budget-slot.food-sticky-slot{
+  gap:7px;padding-top:9px;padding-bottom:9px;
+  background:rgba(247,250,247,.94);
+  border-bottom:1px solid #d9e2dc;
+  box-shadow:0 8px 24px rgba(20,55,40,.08);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+}
+/* Groceries | Dine Out: one clean segmented control. */
+.food-sticky-slot .food-inner-switch{
+  gap:4px;padding:4px;border:1px solid #d5ded8;border-radius:999px;
+  background:#e9efeb;box-shadow:inset 0 1px 3px rgba(20,55,40,.08);
+}
+.food-sticky-slot .food-inner-switch button{
+  min-height:34px;padding:6px 10px;border:0;border-radius:999px;
+  background:transparent;color:#24352c;box-shadow:none;
+  font-size:.88rem;font-weight:800;letter-spacing:.01em;
+}
+.food-sticky-slot .food-inner-switch button.active{
+  background:linear-gradient(135deg,#178a58,#0f6b43);color:#fff;
+  box-shadow:0 4px 12px rgba(15,107,67,.28);
+}
+/* Budget: compact modern card, numbers first. */
+.food-sticky-slot .food-top-budget{
+  padding:10px 12px 9px;border:1px solid #d5ded8;border-radius:18px;
+  background:#fff;color:#14201a;
+  box-shadow:0 8px 22px rgba(20,55,40,.09);
+}
+.food-sticky-slot .food-top-budget-title{
+  color:#52615a;font-size:.76rem;font-weight:850;
+  letter-spacing:.09em;text-transform:uppercase;
+}
+.food-sticky-slot .food-top-budget-row strong{
+  color:#0f6b43;font-size:1.02rem;font-weight:900;
+}
+.food-sticky-slot .food-top-budget-row strong.neg{color:#b3261e}
+.food-sticky-slot .food-top-budget-row .btn-small{
+  min-height:28px;padding:4px 10px;border:1px solid #c7d5cc;
+  border-radius:999px;background:#f2f6f3;color:#173b2a;font-weight:800;
+}
+.food-sticky-slot .food-top-progress{
+  height:7px;margin:7px 0 6px;border-radius:999px;background:#e3eae5;
+}
+.food-sticky-slot .food-top-progress .progress-bar{
+  border-radius:999px;background:linear-gradient(90deg,#22a06b,#0f6b43);
+}
+.food-sticky-slot .food-top-progress .progress-bar.over{
+  background:linear-gradient(90deg,#e0524d,#b3261e);
+}
+.food-sticky-slot .food-top-budget-nums{
+  color:#52615a;font-size:.76rem;font-weight:650;
+}
+.food-sticky-slot .food-top-budget-nums strong{color:#14201a}
+/* Add | Shop | History: small segmented tabs under the budget. */
+.grocery-tabs{
+  gap:4px;padding:4px;border:1px solid #d5ded8;border-radius:999px;
+  background:#e9efeb;box-shadow:inset 0 1px 3px rgba(20,55,40,.08);
+}
+.grocery-tabs button{
+  flex:1 1 0;min-width:88px;min-height:32px;gap:4px;
+  padding:5px 8px;border:0;border-radius:999px;
+  background:transparent;color:#24352c;box-shadow:none;
+  font-size:.8rem;font-weight:850;
+}
+.grocery-tabs button .tab-icon{font-size:.84rem}
+.grocery-tabs button.active{
+  background:#14201a;color:#fff;
+  box-shadow:0 4px 12px rgba(20,32,26,.24);
+}
+.grocery-tab-badge{
+  min-width:17px;height:17px;padding:0 4px;
+  background:#178a58;color:#fff;font-size:.64rem;
+}
+.grocery-tabs button.active .grocery-tab-badge{background:#22a06b;color:#fff}
+.food-sticky-slot .freeze-pane{
+  padding:6px 10px;border:1px solid #d5ded8;border-radius:999px;
+  background:#fff;color:#33463b;font-size:.76rem;
+}
+/* One-input Add card + category pills. */
+.add-compact{
+  padding:11px;border:1px solid #d5ded8;border-radius:18px;
+  background:#fff;color:#14201a;
+  box-shadow:0 6px 18px rgba(20,55,40,.07);
+}
+.add-input-label{
+  color:#52615a;font-size:.72rem;font-weight:850;
+  letter-spacing:.09em;text-transform:uppercase;
+}
+.add-input-row{gap:8px}
+.add-input-row input{
+  min-height:42px;padding:9px 13px;border:1.5px solid #bfcec5;
+  border-radius:999px;background:#f7faf7;color:#14201a;
+}
+.add-input-row input::placeholder{color:#66766d}
+.add-input-row input:focus{
+  border-color:#178a58;background:#fff;
+  outline:3px solid rgba(34,160,107,.2);
+}
+.add-input-btn{
+  min-height:42px;padding:0 15px;border:0;border-radius:999px;
+  background:linear-gradient(135deg,#178a58,#0f6b43);color:#fff;
+  box-shadow:0 5px 14px rgba(15,107,67,.26);
+}
+.add-compact .cat-tabs{
+  gap:6px;padding:3px 1px 2px;border:0;background:transparent;
+}
+.add-compact .cat-tab{
+  padding:6px 10px;border:1px solid #cbd8cf;border-radius:999px;
+  background:#f2f6f3;color:#24352c;box-shadow:none;
+  font-size:.78rem;font-weight:800;
+}
+.add-compact .cat-tab.selected{
+  border-color:#0f6b43;background:#0f6b43;color:#fff;
+  box-shadow:0 4px 11px rgba(15,107,67,.24);
+}
+.add-compact .cat-count{background:#dfe9e2;color:#33463b}
+.add-compact .cat-tab.selected .cat-count{
+  background:rgba(255,255,255,.24);color:#fff;
+}
+/* Category headings: short, clear, no heavy rules. */
+body:has(.grocery-tabs) .group-title{
+  margin:4px 2px 0;padding:8px 2px 0;border:0;
+  color:#173b2a;font-size:.86rem;font-weight:900;letter-spacing:.02em;
+}
+body:has(.grocery-tabs) .group-count{color:#66766d;font-size:.74rem}
+/* Narrow modern item boxes: 3 across on a phone. */
+.grocery-grid{
+  gap:7px;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));
+}
+@media(max-width:560px){
+  .grocery-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+.grocery-box{
+  min-height:92px;padding:8px;gap:6px;
+  border:1px solid #d9e2dc;border-radius:16px;
+  background:#fff;color:#14201a;
+  box-shadow:0 3px 10px rgba(20,55,40,.06);
+  transition:transform .14s ease,border-color .14s ease,
+    box-shadow .14s ease,background .14s ease;
+}
+.grocery-box:has(.stepper){
+  border-color:#8fc7aa;background:#f0faf4;
+  box-shadow:0 5px 14px rgba(15,107,67,.13);
+}
+@media(hover:hover){
+  .grocery-box:hover{
+    transform:translateY(-2px);border-color:#a9c8b6;
+    box-shadow:0 8px 18px rgba(20,55,40,.11);
+  }
+}
+.grocery-box:active{transform:scale(.985)}
+.grocery-box .row-tap{gap:5px;color:#14201a}
+.grocery-box .emoji{
+  display:grid;place-items:center;width:34px;height:34px;
+  border-radius:11px;background:#eaf5ee;font-size:1.12rem;line-height:1;
+}
+.grocery-box .name{
+  display:-webkit-box;overflow:hidden;color:#14201a;
+  font-size:.82rem;font-weight:850;line-height:1.18;
+  -webkit-box-orient:vertical;-webkit-line-clamp:2;
+}
+.grocery-box .meta{
+  color:#52615a;font-size:.68rem;font-weight:650;line-height:1.3;
+}
+.grocery-box .meta strong{color:#0f6b43}
+.grocery-box .add-btn{
+  width:31px;height:31px;border:0;border-radius:50%;
+  background:linear-gradient(135deg,#22a06b,#0f6b43);color:#fff;
+  box-shadow:0 4px 11px rgba(15,107,67,.28);font-size:.86rem;
+}
+.grocery-box .stepper{
+  gap:2px;padding:2px;border:1px solid #b9d8c5;border-radius:999px;
+  background:#fff;
+}
+.grocery-box .stepper button{
+  width:25px;height:25px;border:0;border-radius:50%;
+  background:#eaf5ee;color:#0f6b43;font-weight:900;
+}
+.grocery-box .stepper .qty{
+  min-width:23px;color:#14201a;font-size:.8rem;font-weight:900;
+}
+.grocery-box.shop-row{align-content:flex-start}
+.grocery-box.shop-row .check{
+  width:24px;height:24px;border:2px solid #9fb4a7;border-radius:50%;
+  background:#fff;color:#fff;font-size:.82rem;font-weight:900;
+}
+.grocery-box.shop-row.done{
+  border-color:#8fc7aa;background:#eef8f1;opacity:1;
+}
+.grocery-box.shop-row.done .check{
+  border-color:#178a58;background:#178a58;
+}
+.grocery-box.shop-row.done .name{color:#52615a}
+.grocery-box .shop-delete{
+  width:29px;height:29px;border:1px solid #d9e2dc;border-radius:50%;
+  background:#f7faf7;color:#33463b;font-size:.84rem;
+}
+.grocery-box :focus-visible,.grocery-tabs button:focus-visible,
+.food-sticky-slot button:focus-visible{
+  outline:3px solid rgba(34,160,107,.45);outline-offset:2px;
+}
+/* Dark theme: charcoal surfaces, bright readable text. */
+html[data-theme="dark"] body:has(.grocery-tabs){
+  background:
+    radial-gradient(560px 260px at 100% -80px,rgba(47,191,113,.16),transparent 68%),
+    linear-gradient(180deg,#12181d 0,#101418 340px,#101418 100%);
+  color:#f2f5f3;
+}
+html[data-theme="dark"] .budget-slot.food-sticky-slot{
+  background:rgba(18,24,29,.94);border-bottom-color:#35414a;
+  box-shadow:0 8px 24px rgba(0,0,0,.34);
+}
+html[data-theme="dark"] .food-sticky-slot .food-inner-switch,
+html[data-theme="dark"] .grocery-tabs{
+  border-color:#35414a;background:#1a2229;
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.35);
+}
+html[data-theme="dark"] .food-sticky-slot .food-inner-switch button,
+html[data-theme="dark"] .grocery-tabs button{
+  background:transparent;color:#dbe4de;
+}
+html[data-theme="dark"] .food-sticky-slot .food-inner-switch button.active{
+  background:linear-gradient(135deg,#1d9d63,#147a4d);color:#fff;
+  box-shadow:0 4px 12px rgba(0,0,0,.35);
+}
+html[data-theme="dark"] .grocery-tabs button.active{
+  background:#f2f5f3;color:#14201a;
+  box-shadow:0 4px 12px rgba(0,0,0,.35);
+}
+html[data-theme="dark"] .food-sticky-slot .food-top-budget,
+html[data-theme="dark"] .add-compact{
+  border-color:#35414a;background:#1c2329;color:#f2f5f3;
+  box-shadow:0 8px 22px rgba(0,0,0,.3);
+}
+html[data-theme="dark"] .food-sticky-slot .food-top-budget-title,
+html[data-theme="dark"] .food-sticky-slot .food-top-budget-nums,
+html[data-theme="dark"] .add-input-label{color:#b8c2bc}
+html[data-theme="dark"] .food-sticky-slot .food-top-budget-row strong{
+  color:#7ee2a8;
+}
+html[data-theme="dark"] .food-sticky-slot .food-top-budget-row strong.neg{
+  color:#ffb4ab;
+}
+html[data-theme="dark"] .food-sticky-slot .food-top-budget-nums strong{
+  color:#f2f5f3;
+}
+html[data-theme="dark"] .food-sticky-slot .food-top-budget-row .btn-small{
+  border-color:#46545f;background:#242e35;color:#f2f5f3;
+}
+html[data-theme="dark"] .food-sticky-slot .food-top-progress{
+  background:#35414a;
+}
+html[data-theme="dark"] .food-sticky-slot .freeze-pane{
+  border-color:#35414a;background:#1c2329;color:#dbe4de;
+}
+html[data-theme="dark"] .add-input-row input{
+  border-color:#46545f;background:#12181d;color:#f2f5f3;
+}
+html[data-theme="dark"] .add-input-row input::placeholder{color:#aebbb3}
+html[data-theme="dark"] .add-input-row input:focus{
+  border-color:#2fbf71;background:#12181d;
+  outline-color:rgba(47,191,113,.28);
+}
+html[data-theme="dark"] .add-compact .cat-tab{
+  border-color:#46545f;background:#242e35;color:#f2f5f3;
+}
+html[data-theme="dark"] .add-compact .cat-tab.selected{
+  border-color:#2fbf71;background:#147a4d;color:#fff;
+}
+html[data-theme="dark"] .add-compact .cat-count{
+  background:#35414a;color:#f2f5f3;
+}
+html[data-theme="dark"] body:has(.grocery-tabs) .group-title{color:#f2f5f3}
+html[data-theme="dark"] body:has(.grocery-tabs) .group-count{color:#b8c2bc}
+html[data-theme="dark"] .grocery-box{
+  border-color:#35414a;background:#1c2329;color:#f2f5f3;
+  box-shadow:0 3px 10px rgba(0,0,0,.28);
+}
+html[data-theme="dark"] .grocery-box:has(.stepper),
+html[data-theme="dark"] .grocery-box.shop-row.done{
+  border-color:#2fbf71;background:#173b2a;
+}
+html[data-theme="dark"] .grocery-box .row-tap,
+html[data-theme="dark"] .grocery-box .name,
+html[data-theme="dark"] .grocery-box .stepper .qty{color:#f2f5f3}
+html[data-theme="dark"] .grocery-box .emoji{background:#26343b}
+html[data-theme="dark"] .grocery-box .meta{color:#c2cdc6}
+html[data-theme="dark"] .grocery-box .meta strong{color:#7ee2a8}
+html[data-theme="dark"] .grocery-box .stepper{
+  border-color:#2fbf71;background:#12181d;
+}
+html[data-theme="dark"] .grocery-box .stepper button{
+  background:#26343b;color:#7ee2a8;
+}
+html[data-theme="dark"] .grocery-box.shop-row .check{
+  border-color:#718078;background:#12181d;
+}
+html[data-theme="dark"] .grocery-box.shop-row.done .check{
+  border-color:#2fbf71;background:#147a4d;
+}
+html[data-theme="dark"] .grocery-box.shop-row.done .name{color:#c2cdc6}
+html[data-theme="dark"] .grocery-box .shop-delete{
+  border-color:#46545f;background:#242e35;color:#f2f5f3;
+}
+@media(prefers-reduced-motion:reduce){
+  .grocery-box{transition:none}
+  .grocery-box:hover,.grocery-box:active{transform:none}
+}
