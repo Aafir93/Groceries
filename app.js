@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v231";
+const APP_VERSION = "v232";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -825,7 +825,9 @@ function renderNet() {
     const d = $(dot), t = $(text);
     if (d) d.classList.toggle("offline", !online);
     if (t) t.textContent = !online ? "Offline"
-      : (journalPendingCount() || syncRefreshing) ? "Syncing…" : "";
+      : journalPendingCount()
+        ? "Syncing… (" + journalPendingCount() + ")"
+        : syncRefreshing ? "Syncing…" : "";
   }
 }
 window.addEventListener("online", renderNet);
@@ -847,8 +849,12 @@ window.addEventListener("offline", renderNet);
 const JOURNAL_KEY = "fgOutbox:v208";
 let journalRaw = null; // unwrapped Firestore write functions
 let journalReplaying = false;
+let journalMem = null; // quota fallback: never lose entries silently
+let journalQuotaToastAt = 0;
+let journalErrorToastAt = 0;
 const journalInFlight = new Map(); // entry id -> startedAt
 function journalLoad() {
+  if (journalMem) return journalMem;
   try {
     const list = JSON.parse(localStorage.getItem(JOURNAL_KEY) || "[]");
     return Array.isArray(list) ? list.filter((e) => e &&
@@ -865,8 +871,62 @@ function journalLoad() {
   } catch (e) { return []; }
 }
 function journalSave(list) {
-  try { localStorage.setItem(JOURNAL_KEY, JSON.stringify(list)); }
-  catch (e) { console.warn("journal save", e); }
+  try {
+    localStorage.setItem(JOURNAL_KEY, JSON.stringify(list));
+    journalMem = null;
+    return true;
+  } catch (e) {
+    // v232: quota/full storage must never silently drop a user
+    // entry (refresh then reverts it, tally back to -94.07).
+    // Prune derived system/plan/product entries first, retry,
+    // and keep the full list in memory + say so exactly.
+    const isUserDoc = (x) => ["items","history","dineout"]
+      .includes(x.path?.[2]) ||
+      (x.path?.[2] === "money" &&
+       !String(x.path?.[3] || "").startsWith("sys-") &&
+       !String(x.path?.[3] || "").startsWith(PLAN_DOC_PREFIX));
+    const pruned = list.filter(isUserDoc);
+    try {
+      localStorage.setItem(JOURNAL_KEY, JSON.stringify(pruned));
+      journalMem = list.length > pruned.length ? list : null;
+      return true;
+    } catch (e2) {
+      journalMem = list;
+      console.warn("journal save", e2);
+      if (Date.now() - journalQuotaToastAt > 60000) {
+        journalQuotaToastAt = Date.now();
+        toast("⚠️ Device storage full — entries kept on screen, " +
+          "do not refresh until Syncing clears.", 8000);
+      }
+      return false;
+    }
+  }
+}
+// v232 ROOT FIX (entries revert on refresh, tally -94.07):
+// a server snapshot used to REPLACE state wholesale, wiping
+// optimistic/journaled docs whose write had not landed yet —
+// and after a refresh the journal was never re-applied to the
+// UI, so cable/chicken/bread + bank 0.57 + friend 60 looked
+// unrecorded until (slow, sequential) replay finished. Now
+// every snapshot is overlaid with pending journal intent for
+// that collection: set/update docs appear, deletes stay gone,
+// immediately on load and on every snapshot, until acked.
+function journalOverlayDocs(collection, fid, docs) {
+  if (DEMO_MODE || !state.user) return docs;
+  const mine = journalLoad().filter((e) =>
+    (!e.uid || e.uid === state.user.uid) &&
+    e.path.length === 4 && e.path[0] === "families" &&
+    e.path[1] === fid && e.path[2] === collection);
+  if (!mine.length) return docs;
+  const byId = new Map(docs.map((d) => [d.id, d]));
+  for (const e of mine) {
+    const id = e.path[3];
+    if (e.kind === "delete") byId.delete(id);
+    else if (e.merge && byId.has(id))
+      byId.set(id, { ...byId.get(id), ...(e.data || {}), id });
+    else byId.set(id, { ...(e.data || {}), id });
+  }
+  return [...byId.values()];
 }
 // One-time salvage from today's (30 Dec) journals: keep only
 // real user docs (items/history/dineout/money entries,
@@ -1007,67 +1067,69 @@ async function journalReplay(force = false) {
       now - journalInFlight.get(e.id) < 10000));
   if (!mine.length) return;
   journalReplaying = true; renderNet();
-  try {
-    for (const e of mine) {
-      try {
-        const ref = fb.fsMod.doc(fb.db, ...e.path);
-        // Stale guard: a newer server write (PC/editor) wins;
-        // never replay an older phone edit over it.
-        if (fb.fsMod.getDocFromServer) {
-          const snap = await journalTimeout(
-            fb.fsMod.getDocFromServer(ref), 8000, "server check")
-            .catch((err) => {
-              if (err?.code === "deadline-exceeded") return null;
-              throw err;
-            });
-          const sd = snap?.exists() ? snap.data() : null;
-          const serverAt = Number(sd?._syncAt || sd?.updatedAt || 0);
-          // v231 ROOT FIX: user docs (items/history/dineout/
-          // money entries) are NEVER dropped as "stale". Device
-          // clocks differ and derived auto-writes from a stale
-          // phone stamped newer _syncAt, silently discarding
-          // PC entries (cable/chicken/bread never reached the
-          // server, tally stayed -94.07). Replay is idempotent
-          // (client-id set / merge update / delete). Only
-          // whole-doc system docs keep the stale guard.
-          const isSystemDoc = e.path[e.path.length-2] === "money" &&
-            (String(e.path[e.path.length-1]).startsWith("sys-") ||
-             String(e.path[e.path.length-1]).startsWith(PLAN_DOC_PREFIX));
-          if (isSystemDoc && serverAt > e.at) {
-            journalAck(e.id); continue; }
-          if (e.kind !== "delete" && sd && serverAt === e.at) {
-            journalAck(e.id); continue; // already landed
-          }
+  const replayOne = async (e) => {
+    try {
+      const ref = fb.fsMod.doc(fb.db, ...e.path);
+      const isSystemDoc = e.path[e.path.length-2] === "money" &&
+        (String(e.path[e.path.length-1]).startsWith("sys-") ||
+         String(e.path[e.path.length-1]).startsWith(PLAN_DOC_PREFIX));
+      // v232: server stale-check ONLY for whole-doc system docs.
+      // User entries replay directly (idempotent client-id set /
+      // merge / delete) — the old per-entry getDocFromServer
+      // (8s) + write (20s), sequential, meant a refresh showed
+      // entries reverted for minutes and they looked lost.
+      if (isSystemDoc && fb.fsMod.getDocFromServer) {
+        const snap = await journalTimeout(
+          fb.fsMod.getDocFromServer(ref), 8000, "server check")
+          .catch((err) => {
+            if (err?.code === "deadline-exceeded") return null;
+            throw err;
+          });
+        const sd = snap?.exists() ? snap.data() : null;
+        const serverAt = Number(sd?._syncAt || sd?.updatedAt || 0);
+        if (serverAt > e.at) { journalAck(e.id); return; }
+        if (e.kind !== "delete" && sd && serverAt === e.at) {
+          journalAck(e.id); return; // already landed
         }
-        const write = e.kind === "delete"
-          ? journalRaw.deleteDoc(ref)
-          : e.merge ? journalRaw.setDoc(ref, e.data || {},
-              { merge: true })
-            : journalRaw.setDoc(ref, e.data || {});
-        Promise.resolve(write).then(() => journalAck(e.id),
-          () => {});
-        await journalTimeout(write, 20000, e.path.join("/"));
-        journalAck(e.id);
-      } catch (err) {
-        const code = String(err?.code || err?.message || "");
-        // v231: only a delete of an already-gone doc is done.
-        // not-found/invalid on a user entry must not silently
-        // discard it — keep journaled and surface via Syncing.
-        if (/already-exists/.test(code) ||
-            (e.kind === "delete" && /not-found/.test(code))) {
-          journalAck(e.id); continue;
-        }
-        const list = journalLoad();
-        const cur = list.find((x) => x.id === e.id);
-        if (cur) {
-          cur.attempts = (Number(cur.attempts) || 0) + 1;
-          cur.nextRetryAt = Date.now() + Math.min(60000,
-            5000 * Math.pow(2, Math.min(cur.attempts, 4)));
-          journalSave(list);
-        }
-        console.warn("journal replay", e.path.join("/"), err);
+      }
+      const write = e.kind === "delete"
+        ? journalRaw.deleteDoc(ref)
+        : e.merge ? journalRaw.setDoc(ref, e.data || {},
+            { merge: true })
+          : journalRaw.setDoc(ref, e.data || {});
+      Promise.resolve(write).then(() => journalAck(e.id),
+        () => {});
+      await journalTimeout(write, 20000, e.path.join("/"));
+      journalAck(e.id);
+    } catch (err) {
+      const code = String(err?.code || err?.message || "");
+      if (/already-exists/.test(code) ||
+          (e.kind === "delete" && /not-found/.test(code))) {
+        journalAck(e.id); return;
+      }
+      const list = journalLoad();
+      const cur = list.find((x) => x.id === e.id);
+      if (cur) {
+        cur.attempts = (Number(cur.attempts) || 0) + 1;
+        cur.nextRetryAt = Date.now() + Math.min(15000,
+          3000 * Math.pow(2, Math.min(cur.attempts, 3)));
+        journalSave(list);
+      }
+      console.warn("journal replay", e.path.join("/"), err);
+      // Exact error, throttled — never silent "not recording".
+      if (Date.now() - journalErrorToastAt > 60000) {
+        journalErrorToastAt = Date.now();
+        toast("⚠️ Sync failed [" + (err?.code || "error") + "] " +
+          e.path.slice(2).join("/") + " — kept safe, retrying. " +
+          "Do not re-enter.", 8000);
       }
     }
+  };
+  try {
+    // Parallel (6 at a time): one hung write cannot block the
+    // rest of the entries behind it.
+    for (let i = 0; i < mine.length; i += 6)
+      await Promise.all(mine.slice(i, i + 6).map(replayOne));
   } finally { journalReplaying = false; renderNet(); }
 }
 function installJournalWrappers() {
@@ -1119,8 +1181,12 @@ function installJournalWrappers() {
           else if (o.opts) batch.set(o.ref, o.data, o.opts);
           else batch.set(o.ref, o.data);
         }
+        const commitPromise = batch.commit();
+        // v232: late-landing batch acks its journal entries too.
+        Promise.resolve(commitPromise).then(() =>
+          entries.forEach((o) => journalAck(o.entry?.id)), () => {});
         try {
-          const out = await journalTimeout(batch.commit(), 30000,
+          const out = await journalTimeout(commitPromise, 30000,
             "batch");
           entries.forEach((o) => journalAck(o.entry?.id));
           return out;
@@ -1138,8 +1204,8 @@ function installJournalWrappers() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) journalReplay();
   });
-  setInterval(() => { if (journalPendingCount()) journalReplay(); },
-    15000);
+  setInterval(() => { if (journalPendingCount()) journalReplay(true); },
+    5000);
 }
 
 // ============================================================
@@ -1779,7 +1845,8 @@ function subscribeAll() {
       { includeMetadataChanges: true }, (snap) => {
       if (stale()) return;
       stampSync(name, snap);
-      const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const docs = journalOverlayDocs(name, fid,
+        snap.docs.map((d) => ({ id: d.id, ...d.data() })));
       if (!snapChanged(name, docs) && state[key].length) return;
       state[key] = docs;
       if (sortFn) state[key].sort(sortFn);
@@ -1896,7 +1963,8 @@ function subscribeAll() {
     if (stale()) return;
     stampSync("products", snap);
     if (!snap.metadata?.fromCache) state.productsFromServer = true;
-    const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const docs = journalOverlayDocs("products", fid,
+      snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     if (!snapChanged("products", docs) && state.productsLoaded) {
       maybeMergeSeed(); // server confirmation may arrive metadata-only
       return;
@@ -1920,6 +1988,9 @@ function subscribeAll() {
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
   watch("dineout", "dineout", (a, b) => (b.date || 0) - (a.date || 0));
   ensureMoneySubscription();
+  // v232: replay pending entries as soon as workspace+auth are
+  // known (pageshow/focus fired before login and did nothing).
+  void journalReplay(true);
   void query; void orderBy;
 }
 // Money is OWNER-ONLY (Firestore rules enforce it too): invited
@@ -2141,7 +2212,8 @@ function ensureMoneySubscription() {
       noteServerSnapshot("money");
       moneyServerSnapshotFor = fid; // normal snapshot reached server
     }
-    const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const docs = journalOverlayDocs("money", fid,
+      snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     // A server snapshot with no __accounts__ anchors and no
     // backup is a definitive "missing" (Set balance), even if
     // the docs are unchanged from the cache snapshot.
@@ -6668,6 +6740,10 @@ function maybeFoodBaselineAndMirror() {
   if (!isOwner() && !DEMO_MODE) return;
   if (!state.historyLoaded || !state.dineoutLoaded ||
       !state.moneyLoaded) return;
+  // v232: never capture a food baseline while entries are still
+  // pending or snapshots are stale — it would absorb un-synced
+  // trips into the baseline and food actual would never move.
+  if (!DEMO_MODE && journalPendingCount()) return;
   healStaleCurrentFreeze(); // v214: current month stays open
   for (const [ym, plan] of Object.entries(state.monthPlans)) {
     if (!plan?.importedAt || plan.foodBaseline ||
@@ -8027,10 +8103,14 @@ async function finishShopping() {
       const batch = writeBatch(fb.db);
       batch.set(docRef("history", tripId), trip);
       for (const i of done) batch.delete(docRef("items", i.id));
+      // v232: boughtCount increment OUTSIDE the atomic batch —
+      // one missing product doc rejected the WHOLE batch, so
+      // the trip (cable/chicken/bread) never recorded. It is
+      // best-effort only, after the trip itself is sent.
       for (const i of bought) {
         if (i.productId) {
-          batch.update(docRef("products", i.productId),
-            { boughtCount: increment(1) });
+          fb.fsMod.updateDoc(docRef("products", i.productId),
+            { boughtCount: increment(1) }).catch(() => {});
         }
       }
       batch.commit().catch((err) => {
