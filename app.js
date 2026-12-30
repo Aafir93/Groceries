@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v95";
+const APP_VERSION = "v96";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -816,6 +816,49 @@ const demoStore = {
 let fb = null; // { auth, db, fns } when Firebase mode is active
 let unsubscribers = [];
 
+
+// v96: Firestore IndexedDB persistence is DISABLED entirely.
+// The owner's phone kept showing Bank balances "missing" from a
+// stuck persistent cache / pending-write overlay even though
+// the server doc is loaded. Memory-only cache means every
+// cold start reads balances from the server snapshot; nothing
+// stale on the phone can mask __accounts__. Trade-off: data
+// no longer loads offline from Firestore (app shell still
+// opens offline; Firebase Auth login is preserved).
+// Old persistence databases are deleted once, before Firestore
+// initializes. Auth storage (firebaseLocalStorageDb) is never
+// touched. Marker is set first so this runs strictly once;
+// even if a delete is blocked by another old tab, memory-only
+// mode never reads the old database again.
+async function clearOldFirestorePersistenceOnce() {
+  const marker = "fgFirestorePersistenceCleared:v96";
+  try {
+    if (localStorage.getItem(marker)) return;
+    localStorage.setItem(marker, String(Date.now()));
+  } catch (e) { return; }
+  if (!window.indexedDB) return;
+  const names = new Set();
+  if (FB.projectId)
+    names.add(`firestore/[DEFAULT]/${FB.projectId}/main`);
+  try {
+    if (indexedDB.databases) {
+      const dbs = await withTimeout(indexedDB.databases(), 3000,
+        "indexeddb list");
+      for (const d of dbs || [])
+        if (d && typeof d.name === "string" &&
+            /firestore/i.test(d.name)) names.add(d.name);
+    }
+  } catch (e) { console.warn("indexeddb list", e); }
+  await Promise.all([...names].map((name) =>
+    withTimeout(new Promise((resolve) => {
+      try {
+        const req = indexedDB.deleteDatabase(name);
+        req.onsuccess = req.onerror = req.onblocked =
+          () => resolve();
+      } catch (e) { resolve(); }
+    }), 3000, "indexeddb delete").catch(() => {})));
+}
+
 async function initFirebase() {
   const V = "10.12.2";
   const base = `https://www.gstatic.com/firebasejs/${V}`;
@@ -825,19 +868,22 @@ async function initFirebase() {
     import(`${base}/firebase-firestore.js`)
   ]);
   const app = appMod.initializeApp(FB);
+  await clearOldFirestorePersistenceOnce();
   let db;
   try {
-    // Persistent local cache: lists load offline, edits queue & sync.
+    // v96: MEMORY-ONLY local cache — no IndexedDB persistence.
+    // Balances/data come from the server snapshot on each cold
+    // start, so a stuck phone cache can never mask them.
     db = fsMod.initializeFirestore(app, {
       // v94: never let an undefined field (e.g. in an account
       // entry spread from defaults/backup) fail a whole write
       // with invalid-argument. Writes are also sanitized below.
       ignoreUndefinedProperties: true,
-      localCache: fsMod.persistentLocalCache({
-        tabManager: fsMod.persistentMultipleTabManager()
-      })
+      localCache: fsMod.memoryLocalCache()
     });
   } catch (e) {
+    // Default Firestore cache is also memory-only; never fall
+    // back to persistentLocalCache.
     db = fsMod.getFirestore(app);
   }
   fb = { auth: authMod.getAuth(app), db, authMod, fsMod };
@@ -1169,8 +1215,8 @@ function subscribeAll() {
 // the role (previously checked once at subscribe time, before the
 // role was known, so Money could silently never load / editors
 // could keep a stale listener after a workspace switch).
-// v91: Bank balances load from the NORMAL money snapshot
-// (cache first, then live server updates — Firestore retries
+// v96: Bank balances load from the NORMAL money snapshot
+// (memory cache, then live server updates — Firestore retries
 // internally), plus one normal getDoc for __accounts__ and this
 // phone's backup for instant paint. NO server-only reads: on
 // the phone getDocFromServer timed out / was denied while auth
@@ -1184,54 +1230,6 @@ let accountsFetchTimer = null;
 let accountsLoadGen = 0;
 let moneyServerSnapshotFor = null; // fid with a server money snap
 let lastAccountsErrorCode = null;
-// v95: the owner's phone can keep showing balances "missing"
-// even though the server doc is loaded elsewhere: a corrupt
-// Firestore persistence layer / stale pending-write overlay on
-// that one device masks __accounts__. When the known owner in
-// our-family settles as missing while online, clear ONLY
-// Firestore's IndexedDB persistence once (terminate first, as
-// the SDK requires), then reload so balances re-fetch from the
-// server. Firebase Auth persistence is a separate store and is
-// deliberately untouched, so the login survives. A per-user
-// localStorage marker makes this strictly one-time for v95 —
-// if balances are genuinely missing afterwards, no reload loop.
-let firestorePersistenceClearInFlight = false;
-async function maybeClearCorruptFirestorePersistence(fid) {
-  if (DEMO_MODE || !fb || firestorePersistenceClearInFlight) return;
-  if (!fid || fid !== state.familyId ||
-      fid !== DEFAULT_FAMILY_ID || !isOwner() ||
-      !isKnownOwnerIdentity(state.user) ||
-      hasAccountAnchors(state.accounts) ||
-      accountsServerMissingFor !== fid ||
-      !navigator.onLine) return;
-  const uid = state.user && state.user.uid;
-  if (!uid) return;
-  const marker = "fgFirestorePersistenceCleared:v95:" + uid;
-  try {
-    if (localStorage.getItem(marker)) return;
-    // Mark BEFORE clearing/reloading: even if clear fails
-    // (e.g. another tab holds persistence), never loop.
-    localStorage.setItem(marker, String(Date.now()));
-  } catch (e) { return; }
-  firestorePersistenceClearInFlight = true;
-  toast("Refreshing balances…");
-  try { stopSubscriptions(); } catch (e) {}
-  try {
-    if (fb.fsMod.terminate)
-      await withTimeout(fb.fsMod.terminate(fb.db), 5000,
-        "firestore terminate");
-  } catch (e) { console.warn("firestore terminate", e); }
-  try {
-    if (fb.fsMod.clearIndexedDbPersistence)
-      await withTimeout(
-        fb.fsMod.clearIndexedDbPersistence(fb.db), 8000,
-        "firestore persistence clear");
-  } catch (e) {
-    console.warn("firestore persistence clear", e);
-  }
-  // Reload either way: fresh Firestore instance, auth intact.
-  location.reload();
-}
 function applyAccountsData(data, fid, fromServer) {
   if (!data || !hasAccountAnchors(data.accounts)) return false;
   const merged = mergeAccountsWithBackup(data.accounts,
@@ -1278,7 +1276,6 @@ async function loadAccounts(fid, attempt = 0) {
     if (moneyServerSnapshotFor === fid) {
       accountsServerMissingFor = fid; // truly missing: Set balance
       state.accountsLoadError = null;
-      void maybeClearCorruptFirestorePersistence(fid);
     } else {
       state.accountsLoadError = lastAccountsErrorCode ||
         state.authErrorCode || "snapshot-timeout";
@@ -1286,7 +1283,7 @@ async function loadAccounts(fid, attempt = 0) {
     scheduleRender();
   }, 9000);
   try {
-    // Normal getDoc (cache, then server) — never server-only.
+    // Normal getDoc (memory cache, then server).
     // Only an anchors answer is applied; a cached "missing" is
     // not definitive, the live snapshot decides that.
     const snap = await withTimeout(fb.fsMod.getDoc(
@@ -1357,8 +1354,7 @@ function ensureMoneySubscription() {
         accountsServerMissingFor = fid;
         state.accountsLoadError = null;
         state.accountsLoaded = true;
-        void maybeClearCorruptFirestorePersistence(fid);
-      }
+        }
     }
     // Dedupe is keyed by workspace, and never drops a snapshot
     // while accounts are still unconfirmed: a first cache snapshot

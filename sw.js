@@ -1,18 +1,18 @@
 // Our Family Basket service worker.
 // Caches ONLY the app shell (HTML/CSS/JS/icons) so the app opens
 // instantly and offline. Firebase / Google API requests are never
-// cached here — Firestore handles its own offline cache.
+// cached here — Firestore is memory-only (v96); data comes from the server.
 //
 // Bump CACHE_VERSION whenever you change app files, so phones
 // pick up the new version.
-const CACHE_VERSION = "family-groceries-v95";
+const CACHE_VERSION = "family-groceries-v96";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./style.css?v=95",
-  "./app.js?v=95",
-  "./config.js?v=95",
-  "./seed.js?v=95",
+  "./style.css?v=96",
+  "./app.js?v=96",
+  "./config.js?v=96",
+  "./seed.js?v=96",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png"

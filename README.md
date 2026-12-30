@@ -6,7 +6,7 @@ A shared family grocery list that:
 
 - installs on iPhone/Android home screens like a real app (it's a PWA),
 - syncs live between family members' phones,
-- keeps working offline and syncs when you're back online,
+- app shell opens offline; data syncs live when online (Firestore memory-only since v96),
 - has three top-level sections — **🛒 Groceries & Dine Out**
   (the only shareable tab; inner **🛒 Groceries**
   Add/Shop/History + **🍽️ Dine Out**, one shared
@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v96:** Firestore IndexedDB persistence disabled entirely (memory-only cache) after the owner phone kept showing Bank balances "missing" from a stuck persistent cache; old Firestore persistence databases are deleted once on first v96 load (Firebase Auth login preserved), and owner balances load from the server snapshot on each cold start. Trade-off: Firestore data no longer loads offline.
+>
 > **v95:** Owner Bank balances still "missing" on one phone while loaded on the server: auto-clear corrupt Firestore persistence once (terminate + clearIndexedDbPersistence + reload, online + known owner + our-family only), preserving Firebase Auth login; one-time marker prevents reload loops.
 >
 > **v94:** Bank Restore/save accounts writes sanitized — no undefined fields can fail Firestore with invalid-argument (whitelist account fields, finite rate/marker only, `ignoreUndefinedProperties`); Restore falls back to a direct server read if the local cache read fails.
