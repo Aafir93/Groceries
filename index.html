@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=227">
+  <link rel="stylesheet" href="style.css?v=228">
 </head>
 <body>
 
@@ -107,7 +107,7 @@
 
     <main id="view" class="view" aria-live="polite"></main>
 
-    <!-- v227: Settings Backup JSON + Excel download, share to Gmail/Drive/Files, restore JSON, auto reminder. v226: remaining balance to be paid + remaining to adjust in expense, per person and total, in End Balance window and Loan tab. v225: End Balance window actual+planned loans, add person Taken/Give back Actual/Planned; Loan tab under name Taken/Give/Paid/Balance only. v222: reserved Firestore system-doc IDs migrated to sys-* (Bank phone Set balance + catalogue marker); 📍 Now current-month return everywhere. v221: Groceries | Dine Out bottom-fixed bar renders
+    <!-- v228: backup Share retry chain (both files -> JSON -> Excel) with exact-error download fallback; Excel rebuilt presentable tab-by-tab (Summary/Money Monthly/Money Plans/Money Entries/Loan/Petrol/Transfers/Bank Accounts/Templates/Groceries Shop/Grocery History/Dine Out/Products) with title, styled heading tables, banded rows, money formats, totals, widths, frozen headings, filters, print setup, tab colours. v227: Settings Backup JSON + Excel download, share to Gmail/Drive/Files, restore JSON, auto reminder. v226: remaining balance to be paid + remaining to adjust in expense, per person and total, in End Balance window and Loan tab. v225: End Balance window actual+planned loans, add person Taken/Give back Actual/Planned; Loan tab under name Taken/Give/Paid/Balance only. v222: reserved Firestore system-doc IDs migrated to sys-* (Bank phone Set balance + catalogue marker); 📍 Now current-month return everywhere. v221: Groceries | Dine Out bottom-fixed bar renders
          here (direct child of #app-screen, outside the sticky
          budget slot whose backdrop-filter trapped fixed
          positioning at the top). Empty outside that section. -->
@@ -249,8 +249,8 @@
     <div id="expense-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=227"></script>
-  <script src="seed.js?v=227"></script>
-  <script type="module" src="app.js?v=227"></script>
+  <script src="config.js?v=228"></script>
+  <script src="seed.js?v=228"></script>
+  <script type="module" src="app.js?v=228"></script>
 </body>
 </html>

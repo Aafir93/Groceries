@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v227";
+const APP_VERSION = "v228";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -406,12 +406,12 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const cap = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
 
 let toastTimer = null;
-function toast(message) {
+function toast(message, ms = 2600) {
   const el = $("#toast");
   el.textContent = message;
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
 
 // v218: surface the EXACT failure (code + message), never a
@@ -3166,6 +3166,21 @@ function bindSharePanel() {
 }
 
 
+// ---------- v228 Backup: share fallback + presentable Excel ----------
+// v228: Share failed on phone with no way forward. Likely
+// causes: iOS drops the tap's user-activation while the backup
+// is collected from Firestore (navigator.share then rejects
+// NotAllowedError), and some share targets reject a 2-file
+// JSON+XLSX share even when canShare() said yes. Fix: try
+// [JSON+Excel] -> [JSON] -> [Excel]; if every share attempt
+// fails (not a user cancel), DOWNLOAD both files and toast
+// the EXACT share error + that the files were saved instead,
+// so a backup always lands somewhere. Excel rebuilt as a
+// presentable workbook: one clear tab per section, title +
+// subtitle, styled heading table (green header, banded rows,
+// borders, money formats, totals), column widths, frozen
+// headings, filters, print setup and tab colours — curated
+// readable columns instead of raw field dumps.
 // ---------- v227 Backup: JSON + Excel download, share, restore ----------
 // Aafir asked "time to time how can i back the things" + Excel
 // .xlsx + auto backup to Gmail/Drive if possible, else
@@ -3395,21 +3410,129 @@ function xlsxColName(n) {
     s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
   return s;
 }
-function xlsxSheetXml(rows) {
-  const body = rows.map((row, r) => {
-    const cells = (row || []).map((v, c) => {
-      if (v === null || v === undefined || v === "") return "";
-      const ref = xlsxColName(c) + (r + 1);
-      if (typeof v === "number" && Number.isFinite(v))
-        return `<c r="${ref}"><v>${v}</v></c>`;
-      if (typeof v === "boolean")
-        return `<c r="${ref}" t="b"><v>${v ? 1 : 0}</v></c>`;
-      return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
-    }).join("");
-    return `<row r="${r + 1}">${cells}</row>`;
-  }).join("");
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`;
+// Presentable sheet: title row, subtitle row, blank row,
+// styled heading row (row 4), banded data rows, optional
+// totals row. Style indexes match XLSX_STYLES_XML below.
+function xlsxSheetXml(sheet) {
+  const cols = sheet.columns;
+  const lastCol = xlsxColName(cols.length - 1);
+  const styleFor = (col, band, bold) => {
+    if (bold) return col.format === "money" ? 14
+      : col.format === "int" || col.format === "qty" ? 15
+      : col.format === "center" ? 16 : 13;
+    const base = col.format === "money" ? 8
+      : col.format === "int" || col.format === "qty" ? 10
+      : col.format === "center" ? 6
+      : col.format === "wrap" ? 18 : 4;
+    return base + band;
+  };
+  const cell = (v, c, r, style) => {
+    if (v === null || v === undefined || v === "") return "";
+    const ref = xlsxColName(c) + r;
+    if (typeof v === "number" && Number.isFinite(v))
+      return `<c r="${ref}" s="${style}"><v>${v}</v></c>`;
+    return `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+  };
+  const rowsXml = [];
+  rowsXml.push(`<row r="1" ht="30" customHeight="1">${cell(sheet.title, 0, 1, 1)}</row>`);
+  rowsXml.push(`<row r="2" ht="21" customHeight="1">${cell(sheet.subtitle || "", 0, 2, 2)}</row>`);
+  rowsXml.push(`<row r="3" ht="7" customHeight="1"></row>`);
+  rowsXml.push(`<row r="4" ht="32" customHeight="1">${cols.map((col, c) =>
+    cell(col.label, c, 4, 3)).join("")}</row>`);
+  let r = 5;
+  if (!sheet.rows.length) {
+    rowsXml.push(`<row r="${r}" ht="20" customHeight="1">${cell("No records in this backup.", 0, r, 17)}</row>`);
+    r++;
+  }
+  sheet.rows.forEach((row, i) => {
+    const bold = !Array.isArray(row) && !!row.bold;
+    const cells = Array.isArray(row) ? row : row.cells;
+    rowsXml.push(`<row r="${r}" ht="18" customHeight="1">${cols.map((col, c) =>
+      cell(cells[c], c, r, styleFor(col, i % 2, bold))).join("")}</row>`);
+    r++;
+  });
+  if (sheet.total) {
+    rowsXml.push(`<row r="${r}" ht="22" customHeight="1">${cols.map((col, c) =>
+      cell(sheet.total[c], c, r, styleFor(col, 0, true))).join("")}</row>`);
+    r++;
+  }
+  const merges = cols.length > 1
+    ? `<mergeCells count="2"><mergeCell ref="A1:${lastCol}1"/><mergeCell ref="A2:${lastCol}2"/></mergeCells>`
+    : "";
+  const filter = sheet.rows.length
+    ? `<autoFilter ref="A4:${lastCol}${4 + sheet.rows.length}"/>` : "";
+  const landscape = cols.length > 5;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
+    `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<sheetPr><tabColor rgb="${sheet.color || "15803D"}"/><pageSetUpPr fitToPage="1"/></sheetPr>` +
+    `<dimension ref="A1:${lastCol}${r - 1}"/>` +
+    `<sheetViews><sheetView workbookViewId="0" showGridLines="0">` +
+    `<pane ySplit="4" topLeftCell="A5" activePane="bottomLeft" state="frozen"/>` +
+    `<selection pane="bottomLeft" activeCell="A5" sqref="A5"/></sheetView></sheetViews>` +
+    `<sheetFormatPr defaultRowHeight="18"/>` +
+    `<cols>${cols.map((col, c) =>
+      `<col min="${c + 1}" max="${c + 1}" width="${col.width}" customWidth="1"/>`).join("")}</cols>` +
+    `<sheetData>${rowsXml.join("")}</sheetData>${filter}${merges}` +
+    `<printOptions horizontalCentered="1"/>` +
+    `<pageMargins left="0.35" right="0.35" top="0.5" bottom="0.5" header="0.25" footer="0.25"/>` +
+    `<pageSetup paperSize="9" orientation="${landscape ? "landscape" : "portrait"}" fitToWidth="1" fitToHeight="0"/>` +
+    `<headerFooter><oddFooter><C>Our Family Basket backup — private &amp;P / &amp;N</C></oddFooter></headerFooter>` +
+    `</worksheet>`;
 }
+const XLSX_STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
+  `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+  `<numFmts count="2">` +
+  `<numFmt numFmtId="164" formatCode="#,##0.00;[Red]-#,##0.00"/>` +
+  `<numFmt numFmtId="165" formatCode="#,##0.##"/>` +
+  `</numFmts>` +
+  `<fonts count="6">` +
+  `<font><sz val="11"/><name val="Calibri"/><color rgb="1F2937"/></font>` +
+  `<font><b/><sz val="16"/><name val="Calibri"/><color rgb="FFFFFF"/></font>` +
+  `<font><i/><sz val="10"/><name val="Calibri"/><color rgb="475569"/></font>` +
+  `<font><b/><sz val="11"/><name val="Calibri"/><color rgb="FFFFFF"/></font>` +
+  `<font><b/><sz val="11"/><name val="Calibri"/><color rgb="14532D"/></font>` +
+  `<font><i/><sz val="11"/><name val="Calibri"/><color rgb="64748B"/></font>` +
+  `</fonts>` +
+  `<fills count="8">` +
+  `<fill><patternFill patternType="none"/></fill>` +
+  `<fill><patternFill patternType="gray125"/></fill>` +
+  `<fill><patternFill patternType="solid"><fgColor rgb="166534"/></patternFill></fill>` +
+  `<fill><patternFill patternType="solid"><fgColor rgb="EAF4EC"/></patternFill></fill>` +
+  `<fill><patternFill patternType="solid"><fgColor rgb="15803D"/></patternFill></fill>` +
+  `<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF"/></patternFill></fill>` +
+  `<fill><patternFill patternType="solid"><fgColor rgb="F3F8F4"/></patternFill></fill>` +
+  `<fill><patternFill patternType="solid"><fgColor rgb="DCFCE7"/></patternFill></fill>` +
+  `</fills>` +
+  `<borders count="4">` +
+  `<border/>` +
+  `<border><left style="thin"><color rgb="D9E2DC"/></left><right style="thin"><color rgb="D9E2DC"/></right><top style="thin"><color rgb="D9E2DC"/></top><bottom style="thin"><color rgb="D9E2DC"/></bottom></border>` +
+  `<border><left style="thin"><color rgb="14532D"/></left><right style="thin"><color rgb="14532D"/></right><top style="thin"><color rgb="14532D"/></top><bottom style="medium"><color rgb="14532D"/></bottom></border>` +
+  `<border><left style="thin"><color rgb="D9E2DC"/></left><right style="thin"><color rgb="D9E2DC"/></right><top style="medium"><color rgb="15803D"/></top><bottom style="double"><color rgb="15803D"/></bottom></border>` +
+  `</borders>` +
+  `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+  `<cellXfs count="20">` +
+  // 0 default, 1 title, 2 subtitle, 3 heading
+  `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>` +
+  `<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment vertical="center"/></xf>` +
+  `<xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"><alignment vertical="center" wrapText="1"/></xf>` +
+  `<xf numFmtId="0" fontId="3" fillId="4" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>` +
+  // 4/5 text, 6/7 centre, 8/9 money, 10/11 qty, 12 spare
+  [5, 6].map((f) => `<xf numFmtId="0" fontId="0" fillId="${f}" borderId="1" xfId="0" applyFill="1" applyBorder="1"><alignment vertical="center"/></xf>`).join("") +
+  [5, 6].map((f) => `<xf numFmtId="0" fontId="0" fillId="${f}" borderId="1" xfId="0" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>`).join("") +
+  [5, 6].map((f) => `<xf numFmtId="164" fontId="0" fillId="${f}" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"><alignment vertical="center"/></xf>`).join("") +
+  [5, 6].map((f) => `<xf numFmtId="165" fontId="0" fillId="${f}" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>`).join("") +
+  `<xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1"><alignment vertical="center"/></xf>` +
+  // 13 total text, 14 total money, 15 total qty, 16 total centre, 17 empty note
+  `<xf numFmtId="0" fontId="4" fillId="7" borderId="3" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment vertical="center"/></xf>` +
+  `<xf numFmtId="164" fontId="4" fillId="7" borderId="3" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"><alignment vertical="center"/></xf>` +
+  `<xf numFmtId="165" fontId="4" fillId="7" borderId="3" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>` +
+  `<xf numFmtId="0" fontId="4" fillId="7" borderId="3" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment horizontal="center" vertical="center"/></xf>` +
+  `<xf numFmtId="0" fontId="5" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"><alignment vertical="center"/></xf>` +
+  // 18/19 wrapped text
+  [5, 6].map((f) => `<xf numFmtId="0" fontId="0" fillId="${f}" borderId="1" xfId="0" applyFill="1" applyBorder="1"><alignment vertical="center" wrapText="1"/></xf>`).join("") +
+  `</cellXfs>` +
+  `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>` +
+  `</styleSheet>`;
 const CRC_TABLE = (() => {
   const t = new Int32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -3465,7 +3588,9 @@ function buildBackupXlsx(backup) {
     .map((d) => ({ id: d.id, ...(d.data || {}) }));
   const money = docs("money");
   const plans = money.filter((d) =>
-    String(d.id).startsWith(PLAN_DOC_PREFIX) && d.plan);
+    String(d.id).startsWith(PLAN_DOC_PREFIX) && d.plan)
+    .sort((a, b) => String(a.plan.month)
+      .localeCompare(String(b.plan.month)));
   const entries = money.filter((d) =>
     !SYSTEM_DOC_IDS.has(d.id) &&
     !String(d.id).startsWith(PLAN_DOC_PREFIX));
@@ -3473,82 +3598,353 @@ function buildBackupXlsx(backup) {
     money.find((d) => d.id === LEGACY_ACCOUNTS_DOC_ID);
   const templatesDoc = money.find((d) => d.id === TEMPLATES_DOC_ID) ||
     money.find((d) => d.id === LEGACY_TEMPLATES_DOC_ID);
+  const rate = Number(accountsDoc?.slBaseRate) > 0
+    ? Number(accountsDoc.slBaseRate) : 80;
+  const num = (v) => {
+    const n = Number(String(v ?? "").replace(/,/g, ""));
+    return Number.isFinite(n) ? n : 0;
+  };
+  const hasNum = (v) => v !== null && v !== undefined &&
+    v !== "" && Number.isFinite(Number(String(v).replace(/,/g, "")));
+  const txt = (v) => v === null || v === undefined ? ""
+    : typeof v === "object" ? "" : String(v);
+  const pick = (o, keys) => {
+    for (const k of keys)
+      if (o?.[k] !== null && o?.[k] !== undefined && o?.[k] !== "")
+        return o[k];
+    return "";
+  };
   const dateText = (v) => {
+    if (v && typeof v === "object") { // Firestore timestamp JSON
+      const sec = Number(v.seconds ?? v._seconds);
+      if (Number.isFinite(sec) && sec > 0)
+        return new Date(sec * 1000).toISOString().slice(0, 10);
+      return "";
+    }
     const n = Number(v);
-    if (Number.isFinite(n) && n > 0)
+    if (Number.isFinite(n) && n > 100000000000)
       return new Date(n).toISOString().slice(0, 10);
-    return v == null ? "" : String(v);
+    const t = txt(v);
+    return /^\d{4}-\d{2}-\d{2}/.test(t) ? t.slice(0, 10) : t;
   };
-  const flatRows = (rows, skip = []) => {
-    const keys = [];
-    for (const r of rows)
-      for (const k of Object.keys(r || {}))
-        if (!skip.includes(k) && !keys.includes(k) &&
-            keys.length < 40) keys.push(k);
-    return [keys].concat(rows.map((r) => keys.map((k) => {
-      const v = r?.[k];
-      if (v === null || v === undefined) return "";
-      if (typeof v === "object") return JSON.stringify(v);
-      return v;
-    })));
+  const monthText = (ym) => {
+    const m = /^(\d{4})-(\d{2})$/.exec(txt(ym));
+    if (!m) return txt(ym);
+    return new Date(Date.UTC(+m[1], +m[2] - 1, 1))
+      .toLocaleDateString("en-GB",
+        { month: "short", year: "numeric", timeZone: "UTC" });
   };
-  const planRows = [["Month", "Label", "Row", "Item", "Group",
-    "Type", "Budget", "Actual", "Bal"]];
-  for (const d of plans.slice().sort((a, b) =>
-      String(a.plan.month).localeCompare(String(b.plan.month))))
-    for (const l of (d.plan.lines || []))
-      planRows.push([d.plan.month, d.plan.label || "", l.row ?? "",
-        l.sub || "", l.groupName || l.group || "", l.type || "",
-        Number(l.budget) || 0, Number(l.actual) || 0,
-        (Number(l.budget) || 0) - (Number(l.actual) || 0)]);
-  const templateRows = [["Template", "Item", "Amount"]];
+  const entryDate = (e) => dateText(pick(e,
+    ["date", "createdAt", "updatedAt", "month"]));
+  const byDateDesc = (a, b) =>
+    entryDate(b).localeCompare(entryDate(a));
+  const exported = backup.exportedAt
+    ? new Date(backup.exportedAt).toLocaleString("en-GB") : "";
+  const sub = (what) => what + "  ·  Exported " + exported +
+    "  ·  " + (backup.appVersion || "") +
+    "  ·  Restore uses the JSON backup — keep private 🔒";
+  const C = (label, width, format) => ({ label, width, format });
+
+  // --- Money: one row per month, then every plan line ---
+  const monthlyRows = plans.map((d) => {
+    const p = d.plan;
+    const frozen = Number(p.freezeExplicitAt) ||
+      Number(p.confirmedAt) || 0;
+    return [monthText(p.month), txt(p.month),
+      txt(p.label), txt(p.kind) || "—",
+      (p.lines || []).length,
+      frozen ? "🔒 " + dateText(frozen) : "Open"];
+  });
+  const planRows = [];
+  for (const d of plans)
+    for (const l of (d.plan.lines || [])) {
+      const budget = num(l.budget), actual = num(l.actual);
+      const row = [monthText(d.plan.month),
+        txt(l.groupName || l.group), txt(l.sub || l.name),
+        txt(l.type), budget, actual, budget - actual];
+      planRows.push(/subtotal|total/i.test(txt(l.type))
+        ? { cells: row, bold: true } : row);
+    }
+
+  // --- Money entries, split into understandable tabs ---
+  const entryRow = (e) => [
+    entryDate(e), monthText(pick(e, ["month"]) ||
+      entryDate(e).slice(0, 7)),
+    txt(pick(e, ["groupName", "group", "category"])),
+    txt(pick(e, ["sub", "person", "name", "item"])),
+    txt(e.type), num(pick(e, ["amount", "value", "sarAmount"])),
+    txt(pick(e, ["note", "description"]))];
+  const plainEntries = entries.filter((e) =>
+    e.type !== "loanDetail" && e.type !== "loan" &&
+    e.type !== "transfer" && !e.fromAccount && !e.toAccount &&
+    !/petrol/i.test(txt(e.sub)) && e.type !== "petrol")
+    .sort(byDateDesc);
+  const loanEntries = entries.filter((e) =>
+    e.type === "loan" || e.type === "loanDetail")
+    .sort(byDateDesc);
+  const petrolEntries = entries.filter((e) =>
+    /petrol/i.test(txt(e.sub)) || e.type === "petrol")
+    .sort(byDateDesc);
+  const transferEntries = entries.filter((e) =>
+    e.type === "transfer" || e.fromAccount || e.toAccount)
+    .sort(byDateDesc);
+  const accountName = (id) => txt((accountsDoc?.accounts || [])
+    .find((a) => a.id === id)?.name) || txt(id);
+
+  // --- Bank: current balance = anchor + transfer movements
+  // (same rule as the app; imported ledger-only rows excluded)
+  const movement = (acctId) => {
+    let move = 0;
+    for (const e of entries) {
+      if (e.type !== "transfer" || e.ledgerOnly ||
+          e.pendingAccountLink) continue;
+      if (e.fromAccount === acctId)
+        move -= num(e.amount) + num(e.charges);
+      if (e.toAccount === acctId)
+        move += num(e.receivedAmount ?? e.amount);
+    }
+    return Math.round(move * 100) / 100;
+  };
+  const accountRows = (accountsDoc?.accounts || []).map((a) => {
+    const bal = Math.round((num(a.anchorBalance) +
+      movement(a.id)) * 100) / 100;
+    const sar = /lkr/i.test(txt(a.currency))
+      ? Math.round(bal / rate * 100) / 100 : bal;
+    return { cells: [txt(a.emoji) + " " + txt(a.name || a.id),
+      txt(a.currency) || "SAR", bal, sar,
+      dateText(a.anchorDate),
+      a.deleted ? "Deleted (history kept)" : "Active"],
+      sar: a.deleted ? 0 : sar };
+  });
+  const bankTotalSar = Math.round(accountRows
+    .reduce((t, r) => t + r.sar, 0) * 100) / 100;
+
+  // --- Templates: Single vs Family side by side ---
   const tpl = templatesDoc?.templates || {};
-  for (const [which, obj] of Object.entries(tpl))
-    if (obj && typeof obj === "object")
-      for (const [label, v] of Object.entries(obj))
-        templateRows.push([which, label,
-          typeof v === "object" ? JSON.stringify(v) : v]);
+  const tplLabels = [...new Set([
+    ...Object.keys(tpl.single || {}),
+    ...Object.keys(tpl.family || {})])];
+  const tplRows = tplLabels.map((label) => [
+    label,
+    hasNum(tpl.single?.[label]) ? num(tpl.single[label]) : "",
+    hasNum(tpl.family?.[label]) ? num(tpl.family[label]) : "",
+    hasNum(tpl.lkr?.single?.[label])
+      ? num(tpl.lkr.single[label]) : "",
+    hasNum(tpl.lkr?.family?.[label])
+      ? num(tpl.lkr.family[label]) : "",
+    txt(tpl.items?.[label]?.group)]);
+
+  // --- Groceries / Dine Out / Products ---
+  const shopRows = docs("items").map((i) => {
+    const qty = num(i.quantity) || 1;
+    const price = hasNum(i.price) ? num(i.price) : "";
+    return [txt(i.name), txt(i.category), qty,
+      txt(i.unit), price,
+      price === "" ? "" : Math.round(qty * price * 100) / 100,
+      i.checked ? "✓ In basket" : "To buy",
+      txt(pick(i, ["shop", "store"])), txt(i.note)];
+  }).sort((a, b) => a[1].localeCompare(b[1]) ||
+    a[0].localeCompare(b[0]));
+  const historyRows = docs("history").sort(byDateDesc)
+    .map((t) => {
+      const items = Array.isArray(t.items) ? t.items : [];
+      return [dateText(pick(t, ["date", "createdAt"])),
+        monthText(dateText(pick(t, ["date", "createdAt"]))
+          .slice(0, 7)),
+        txt(pick(t, ["shop", "store", "place"])),
+        items.length,
+        num(pick(t, ["total", "amount", "paid"])),
+        items.map((i) => txt(i.name) +
+          (num(i.quantity) > 1 ? " ×" + num(i.quantity) : ""))
+          .filter(Boolean).join(", ")];
+    });
+  const dineRows = docs("dineout").sort(byDateDesc).map((e) => [
+    dateText(pick(e, ["date", "createdAt"])),
+    monthText(dateText(pick(e, ["date", "createdAt"])).slice(0, 7)),
+    txt(pick(e, ["place", "name", "item"])),
+    num(pick(e, ["amount", "total"])), txt(e.note)]);
+  const productRows = docs("products").filter((d) =>
+    d.id !== SEED_MARKER_ID && d.id !== LEGACY_SEED_MARKER_ID)
+    .map((p) => [txt(p.name), txt(p.category), txt(p.unit),
+      hasNum(p.price) ? num(p.price) : "",
+      txt(pick(p, ["shop", "store"])),
+      num(pick(p, ["boughtCount", "count", "timesBought"]))])
+    .sort((a, b) => a[1].localeCompare(b[1]) ||
+      a[0].localeCompare(b[0]));
+  const sumCol = (rows, idx) => Math.round(rows.reduce((t, r) => {
+    const cells = Array.isArray(r) ? r : r.cells;
+    return t + (typeof cells[idx] === "number" ? cells[idx] : 0);
+  }, 0) * 100) / 100;
+
   const sheets = [
-    ["Summary", [
-      ["Our Family Basket backup"],
-      ["Exported", backup.exportedAt],
-      ["App version", backup.appVersion],
-      ["Workspace", backup.familyId || ""],
-      ["Note", "Readable Excel copy. Restore uses the JSON backup."],
-      [],
-      ["Collection", "Records"],
-      ...BACKUP_COLLECTIONS.map((n) =>
-        [n, (backup.collections?.[n] || []).length])
-    ]],
-    ["Money Plans", planRows],
-    ["Money Entries", flatRows(entries)],
-    ["Bank Accounts", flatRows(
-      (accountsDoc?.accounts || []).map((a) => ({ ...a })))],
-    ["Templates", templateRows],
-    ["Groceries Shop", flatRows(docs("items"))],
-    ["History", flatRows(docs("history"))],
-    ["Dine Out", flatRows(docs("dineout"))],
-    ["Products", flatRows(docs("products").filter((d) =>
-      d.id !== SEED_MARKER_ID && d.id !== LEGACY_SEED_MARKER_ID))]
-  ].map(([name, rows]) => ({
-    name: String(name).replace(/[\\/?*[\]:]/g, " ").slice(0, 31),
-    rows: rows.length ? rows : [["(empty)"]]
+    { name: "Summary", color: "166534",
+      title: "🧺 Our Family Basket — Backup Summary",
+      subtitle: sub("One tab per section below"),
+      columns: [C("Section (tab)", 26), C("Records", 14, "int"),
+        C("What is inside", 62, "wrap")],
+      rows: [
+        ["Money Monthly", monthlyRows.length,
+          "Every month: budget / actual / forecast"],
+        ["Money Plans", planRows.length,
+          "Budget vs Actual for every Money item, month by month"],
+        ["Money Entries", plainEntries.length,
+          "Dated entries added on top of the monthly plans"],
+        ["Loan", loanEntries.length,
+          "Taken / give-back records per person"],
+        ["Petrol", petrolEntries.length, "Petrol fills"],
+        ["Transfers", transferEntries.length,
+          "Bank transfers between accounts / to Sri Lanka"],
+        ["Bank Accounts", accountRows.length,
+          "Current balances (SAR equivalent at 1 SAR = " +
+            rate + " LKR)"],
+        ["Templates", tplRows.length,
+          "Single / Family monthly template amounts"],
+        ["Groceries Shop", shopRows.length,
+          "Current shopping list"],
+        ["Grocery History", historyRows.length,
+          "Finished shopping trips and totals paid"],
+        ["Dine Out", dineRows.length, "Dine-out entries"],
+        ["Products", productRows.length,
+          "Saved product catalogue"]
+      ] },
+    { name: "Money Monthly", color: "15803D",
+      title: "📅 Money — Months",
+      subtitle: sub("Budget / actual / forecast months in this backup"),
+      columns: [C("Month", 16, "center"), C("Key", 12, "center"),
+        C("Label", 22), C("Kind", 14, "center"),
+        C("Items", 10, "int"), C("Frozen / Confirmed", 22, "center")],
+      rows: monthlyRows },
+    { name: "Money Plans", color: "15803D",
+      title: "💰 Money — Budget vs Actual (every item)",
+      subtitle: sub("Balance = Budget − Actual · amounts in SAR"),
+      columns: [C("Month", 15, "center"), C("Section", 24),
+        C("Item", 34), C("Type", 14, "center"),
+        C("Budget (SAR)", 16, "money"),
+        C("Actual (SAR)", 16, "money"),
+        C("Balance (SAR)", 16, "money")],
+      rows: planRows },
+    { name: "Money Entries", color: "0E7490",
+      title: "🧾 Money — Dated Entries",
+      subtitle: sub("Entries added on top of the monthly plans"),
+      columns: [C("Date", 13, "center"), C("Month", 14, "center"),
+        C("Section", 22), C("Item / Person", 30),
+        C("Type", 15, "center"), C("Amount (SAR)", 16, "money"),
+        C("Note", 36, "wrap")],
+      rows: plainEntries.map(entryRow) },
+    { name: "Loan", color: "B45309",
+      title: "🤝 Loan — Taken / Give Back",
+      subtitle: sub("Loan records per person"),
+      columns: [C("Date", 13, "center"), C("Month", 14, "center"),
+        C("Section", 18), C("Person", 28),
+        C("Type", 15, "center"), C("Amount (SAR)", 16, "money"),
+        C("Note", 36, "wrap")],
+      rows: loanEntries.map(entryRow) },
+    { name: "Petrol", color: "7C3AED",
+      title: "⛽ Petrol — Fills",
+      subtitle: sub("Petrol entries (also inside Money)"),
+      columns: [C("Date", 13, "center"), C("Month", 14, "center"),
+        C("Section", 18), C("Item", 24),
+        C("Type", 14, "center"), C("Amount (SAR)", 16, "money"),
+        C("Note", 40, "wrap")],
+      rows: petrolEntries.map(entryRow),
+      total: petrolEntries.length
+        ? ["", "", "", "TOTAL PETROL", "",
+           sumCol(petrolEntries.map(entryRow), 5), ""] : null },
+    { name: "Transfers", color: "0369A1",
+      title: "🏦 Bank Transfers",
+      subtitle: sub("From → To, amount, rate and charges"),
+      columns: [C("Date", 13, "center"), C("From", 24),
+        C("To", 24), C("Amount", 15, "money"),
+        C("Received", 15, "money"), C("Rate (LKR/SAR)", 16, "qty"),
+        C("Charges", 13, "money"), C("Note", 32, "wrap")],
+      rows: transferEntries.map((e) => [
+        entryDate(e), accountName(e.fromAccount),
+        accountName(e.toAccount), num(e.amount),
+        hasNum(e.receivedAmount) ? num(e.receivedAmount) : "",
+        hasNum(pick(e, ["rate", "exchangeRate"]))
+          ? num(pick(e, ["rate", "exchangeRate"])) : "",
+        hasNum(e.charges) ? num(e.charges) : "", txt(e.note)]) },
+    { name: "Bank Accounts", color: "166534",
+      title: "🏦 Bank — Account Balances",
+      subtitle: sub("Current balance incl. transfers · 1 SAR = " +
+        rate + " LKR"),
+      columns: [C("Account", 34), C("Currency", 13, "center"),
+        C("Balance", 18, "money"),
+        C("Balance (SAR)", 18, "money"),
+        C("Balance set on", 16, "center"), C("Status", 26)],
+      rows: accountRows.map((r) => r.cells),
+      total: accountRows.length
+        ? ["TOTAL (active accounts, SAR)", "", "",
+           bankTotalSar, "", ""] : null },
+    { name: "Templates", color: "0F766E",
+      title: "🧩 Templates — Single / Family",
+      subtitle: sub("Monthly template amounts (SAR; LKR where linked)"),
+      columns: [C("Item", 36),
+        C("Single (SAR)", 16, "money"),
+        C("Family (SAR)", 16, "money"),
+        C("Single (LKR)", 16, "money"),
+        C("Family (LKR)", 16, "money"), C("Section", 20)],
+      rows: tplRows },
+    { name: "Groceries Shop", color: "65A30D",
+      title: "🛒 Groceries — Shopping List",
+      subtitle: sub("Current list, grouped by category"),
+      columns: [C("Item", 34), C("Category", 20),
+        C("Qty", 9, "qty"), C("Unit", 11, "center"),
+        C("Price (SAR)", 14, "money"),
+        C("Total (SAR)", 14, "money"), C("Status", 14, "center"),
+        C("Shop", 20), C("Note", 28, "wrap")],
+      rows: shopRows,
+      total: shopRows.length
+        ? ["TOTAL", "", "", "", "", sumCol(shopRows, 5),
+           "", "", ""] : null },
+    { name: "Grocery History", color: "65A30D",
+      title: "🧺 Groceries — Shopping History",
+      subtitle: sub("Finished trips and total paid"),
+      columns: [C("Date", 13, "center"), C("Month", 14, "center"),
+        C("Shop", 22), C("Items", 10, "int"),
+        C("Total Paid (SAR)", 18, "money"),
+        C("Items Bought", 72, "wrap")],
+      rows: historyRows,
+      total: historyRows.length
+        ? ["", "", "TOTAL PAID", "", sumCol(historyRows, 4),
+           ""] : null },
+    { name: "Dine Out", color: "DB2777",
+      title: "🍽️ Dine Out",
+      subtitle: sub("Dine-out entries by date"),
+      columns: [C("Date", 13, "center"), C("Month", 14, "center"),
+        C("Place / Item", 36), C("Amount (SAR)", 16, "money"),
+        C("Note", 40, "wrap")],
+      rows: dineRows,
+      total: dineRows.length
+        ? ["", "", "TOTAL DINE OUT", sumCol(dineRows, 3),
+           ""] : null },
+    { name: "Products", color: "475569",
+      title: "📦 Products — Saved Catalogue",
+      subtitle: sub("All saved grocery products by category"),
+      columns: [C("Item", 38), C("Category", 22),
+        C("Unit", 12, "center"), C("Price (SAR)", 14, "money"),
+        C("Shop", 22), C("Times Bought", 15, "int")],
+      rows: productRows }
+  ].map((sheet) => ({
+    ...sheet,
+    name: String(sheet.name).replace(/[\\/?*[\]:]/g, " ")
+      .slice(0, 31)
   }));
   const files = [
     { name: "[Content_Types].xml", text:
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>` },
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((sh, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>` },
     { name: "_rels/.rels", text:
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
     { name: "xl/workbook.xml", text:
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>` },
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>${sheets.map((sh, i) => `<sheet name="${xmlEsc(sh.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets><definedNames>${sheets.map((sh, i) => `<definedName name="_xlnm.Print_Titles" localSheetId="${i}">'${sh.name.replace(/'/g, "''")}'!$1:$4</definedName>`).join("")}</definedNames></workbook>` },
     { name: "xl/_rels/workbook.xml.rels", text:
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>` },
-    ...sheets.map((s, i) => ({
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((sh, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    { name: "xl/styles.xml", text: XLSX_STYLES_XML },
+    ...sheets.map((sh, i) => ({
       name: `xl/worksheets/sheet${i + 1}.xml`,
-      text: xlsxSheetXml(s.rows)
+      text: xlsxSheetXml(sh)
     }))
   ];
-  void dateText;
   return zipStoredBlob(files);
 }
 async function downloadBackupExcel() {
@@ -3581,38 +3977,62 @@ async function shareBackup() {
       "our-family-basket-backup-" + stamp + ".xlsx",
       { type: "application/vnd.openxmlformats-officedocument." +
         "spreadsheetml.sheet" });
-    const shareData = {
+    const base = {
       title: "Our Family Basket backup",
       text: "Our Family Basket backup " + stamp +
-        " — keep private 🔒",
-      files: [jsonFile, xlsxFile]
+        " — keep private 🔒"
     };
-    if (navigator.share && navigator.canShare &&
-        navigator.canShare(shareData)) {
-      await navigator.share(shareData);
+    // v228: canShare() saying yes is not a guarantee — iOS can
+    // still reject the share (tap activation lost while the
+    // backup was collected, or the target refuses 2 files /
+    // the .xlsx type). Try both files, then JSON only, then
+    // Excel only; a user cancel stops everything. If every
+    // share attempt fails, download both files and show the
+    // EXACT error so the backup is never just "failed".
+    const canShareFiles = (files) => {
+      try {
+        return !!(navigator.share && navigator.canShare &&
+          navigator.canShare({ ...base, files }));
+      } catch (e) { return false; }
+    };
+    let firstShareError = null;
+    let shared = false;
+    for (const files of [[jsonFile, xlsxFile], [jsonFile],
+        [xlsxFile]]) {
+      if (!canShareFiles(files)) continue;
+      try {
+        await navigator.share({ ...base, files });
+        shared = true;
+        break;
+      } catch (err) {
+        if (err?.name === "AbortError") {
+          toast("Backup share cancelled");
+          return;
+        }
+        if (!firstShareError) firstShareError = err;
+        console.error(err);
+      }
+    }
+    if (shared) {
       markBackupDone();
       toast("Backup shared ✓");
-    } else if (navigator.share && navigator.canShare &&
-        navigator.canShare({ files: [jsonFile] })) {
-      await navigator.share({ ...shareData, files: [jsonFile] });
-      markBackupDone();
-      toast("Backup shared ✓");
+      return;
+    }
+    // Exact fallback: save both files on this device.
+    downloadFile(jsonFile.name, jsonFile);
+    setTimeout(() => downloadFile(xlsxFile.name, xlsxFile), 600);
+    markBackupDone();
+    if (firstShareError) {
+      toast("Share failed " + exactErr(firstShareError) +
+        " — JSON + Excel saved on this device instead. " +
+        "Move them to Gmail/Drive 🔒", 8000);
     } else {
-      // No file-share here (most PC browsers): save both files;
-      // user can attach/move them to Gmail/Drive.
-      downloadFile(jsonFile.name, jsonFile);
-      setTimeout(() => downloadFile(xlsxFile.name, xlsxFile), 600);
-      markBackupDone();
       toast("Share not available here — JSON + Excel saved. " +
-        "Move them to Gmail/Drive 🔒");
+        "Move them to Gmail/Drive 🔒", 6000);
     }
   } catch (err) {
-    if (err?.name === "AbortError") {
-      toast("Backup share cancelled");
-    } else {
-      console.error(err);
-      toastExactError("Backup share failed:", err);
-    }
+    console.error(err);
+    toastExactError("Backup share failed:", err);
   } finally {
     backupBusy = false; updateBackupSettingsUi();
   }
