@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v232";
+const APP_VERSION = "v233";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -514,10 +514,11 @@ function beginSave() {
   // syncing in the background — say so and clear the pill.
   clearTimeout(saveStuckTimer);
   saveStuckTimer = setTimeout(() => {
+    // v233: a save still in flight is NEVER "✓ Saved" — that
+    // false Saved (tally 0 on screen, -94.07 after hard
+    // refresh) hid writes that had not reached the server.
     if (savePending)
-      setSaveIndicator(journalPendingCount()
-        ? "Syncing…" : "✓ Saved",
-        journalPendingCount() ? "saving" : "saved", 3200);
+      setSaveIndicator("Syncing…", "saving");
   }, SAVE_INDICATOR_TIMEOUT_MS);
 }
 function endSave(ok = true) {
@@ -1026,6 +1027,37 @@ function journalAck(id) {
   journalSave(journalLoad().filter((e) => e.id !== id));
   renderNet();
 }
+// v233 ROOT FIX (Saved + tally 0, hard refresh back to
+// -94.07, all entries gone): a journal entry was acked (and
+// "✓ Saved" shown) on the local write promise alone, with no
+// proof the server held the doc — so a write stranded by the
+// v229 disableNetwork cycle / a dead socket looked saved,
+// the journal emptied, and the next hard refresh honestly
+// reverted to the server's fixed old value. Now an entry is
+// acked ONLY after a server read-back proves it: set/update
+// doc exists with _syncAt >= entry time, delete doc is gone.
+// Until then it stays journaled (overlay keeps it on screen
+// across refresh) and the UI says Syncing, never Saved.
+async function journalVerify(entry) {
+  if (!entry) return true;
+  if (!fb?.fsMod?.getDocFromServer) return false;
+  const ref = fb.fsMod.doc(fb.db, ...entry.path);
+  const snap = await journalTimeout(
+    fb.fsMod.getDocFromServer(ref), 8000, "server verify");
+  if (entry.kind === "delete") return !snap.exists();
+  if (!snap.exists()) return false;
+  return Number(snap.data()?._syncAt || 0) >= entry.at;
+}
+async function journalAckVerified(entry) {
+  if (!entry) return true;
+  try {
+    if (await journalVerify(entry)) {
+      journalAck(entry.id);
+      return true;
+    }
+  } catch (e) { /* unverified: stays journaled, replay retries */ }
+  return false;
+}
 const journalTimeout = (p, ms, label) => Promise.race([
   Promise.resolve(p),
   new Promise((_, rej) => setTimeout(() => {
@@ -1044,12 +1076,17 @@ async function journalWrite(kind, ref, data, opts) {
       : kind === "update" ? journalRaw.updateDoc(ref, sendData)
       : opts ? journalRaw.setDoc(ref, sendData, opts)
              : journalRaw.setDoc(ref, sendData);
-    // v231: a timed-out write may still land later; ack then
-    // so replay never re-sends it over a newer edit.
-    Promise.resolve(write).then(() => journalAck(entry?.id),
-      () => {});
+    // v231/v233: a timed-out write may still land later; ack
+    // then ONLY after server read-back proves it landed.
+    Promise.resolve(write).then(
+      () => { void journalAckVerified(entry); }, () => {});
     const out = await journalTimeout(write, 20000, path.join("/"));
-    journalAck(entry?.id);
+    if (entry && !await journalAckVerified(entry)) {
+      const err = new Error("write not confirmed on server: " +
+        path.join("/"));
+      err.code = "sync-verify-failed";
+      throw err; // entry stays journaled; overlay + replay keep it
+    }
     return out;
   } catch (err) {
     if (entry) journalInFlight.delete(entry.id);
@@ -1097,10 +1134,15 @@ async function journalReplay(force = false) {
         : e.merge ? journalRaw.setDoc(ref, e.data || {},
             { merge: true })
           : journalRaw.setDoc(ref, e.data || {});
-      Promise.resolve(write).then(() => journalAck(e.id),
-        () => {});
+      Promise.resolve(write).then(
+        () => { void journalAckVerified(e); }, () => {});
       await journalTimeout(write, 20000, e.path.join("/"));
-      journalAck(e.id);
+      if (!await journalAckVerified(e)) {
+        const err = new Error("write not confirmed on server: " +
+          e.path.join("/"));
+        err.code = "sync-verify-failed";
+        throw err;
+      }
     } catch (err) {
       const code = String(err?.code || err?.message || "");
       if (/already-exists/.test(code) ||
@@ -1182,13 +1224,22 @@ function installJournalWrappers() {
           else batch.set(o.ref, o.data);
         }
         const commitPromise = batch.commit();
-        // v232: late-landing batch acks its journal entries too.
+        // v232/v233: late-landing batch acks its journal
+        // entries only after server read-back proves each op.
         Promise.resolve(commitPromise).then(() =>
-          entries.forEach((o) => journalAck(o.entry?.id)), () => {});
+          entries.forEach((o) => { void journalAckVerified(o.entry); }),
+          () => {});
         try {
           const out = await journalTimeout(commitPromise, 30000,
             "batch");
-          entries.forEach((o) => journalAck(o.entry?.id));
+          const verified = await Promise.all(entries.map(
+            (o) => journalAckVerified(o.entry)));
+          if (verified.some((v) => !v)) {
+            const err = new Error(
+              "batch not confirmed on server");
+            err.code = "sync-verify-failed";
+            throw err;
+          }
           return out;
         } catch (err) {
           entries.forEach((o) =>
@@ -1612,15 +1663,13 @@ async function forceSyncRefresh(reason = "resume", opts = {}) {
       if (typeof journalReplay === "function")
         await Promise.race([journalReplay(true),
           new Promise((r) => setTimeout(r, 6000))]);
-      try {
-        if (!journalPendingCount() &&
-            fb.fsMod.disableNetwork && fb.fsMod.enableNetwork) {
-          await withTimeout(fb.fsMod.disableNetwork(fb.db),
-            2500, "sync network off").catch(() => {});
-          await withTimeout(fb.fsMod.enableNetwork(fb.db),
-            5000, "sync network on").catch(() => {});
-        }
-      } catch (e) { console.warn("sync network cycle", e); }
+      // v233: NEVER disableNetwork/enableNetwork here. Cycling
+      // the network stranded in-flight writes (promise never
+      // acked, journal acked/emptied around it, "Saved" shown,
+      // hard refresh reverted to the fixed old server value).
+      // Listener restart + server probe + journal replay with
+      // read-back verification is the refresh; nothing is
+      // taken offline.
       if (!state.user || state.familyId !== fid) return false;
       subscribeAll();
       render();
@@ -8113,11 +8162,20 @@ async function finishShopping() {
             { boughtCount: increment(1) }).catch(() => {});
         }
       }
-      batch.commit().catch((err) => {
+      // v233: await the commit (journal verifies on server
+      // read-back). Toast below says Saved only when this
+      // actually landed; otherwise Syncing, entry kept safe.
+      try { await batch.commit(); }
+      catch (err) {
         console.warn("finish shopping sync", err);
-        toast("🛒 Saved — syncing to phone…");
+        toast("🛒 Syncing… not confirmed on server yet — " +
+          "kept safe, do not re-enter.");
         void journalReplay(true);
-      });
+        state.tab = "history";
+        state.foodMonth = null;
+        render();
+        return;
+      }
     }
     if (remainingAfter != null) {
       toast(remainingAfter >= 0
@@ -10212,7 +10270,8 @@ async function quickAddMoneyItem({ ym, name, group, type, row,
   if (document.activeElement?.blur) document.activeElement.blur();
   toast(`✓ ${name}: ${money(currentActual)} ` +
     `${delta >= 0 ? "+" : "−"} ${money(Math.abs(delta))} = ` +
-    `${money(round2((Number(currentActual) || 0) + delta))} recorded`);
+    `${money(round2((Number(currentActual) || 0) + delta))} ` +
+    (journalPendingCount() ? "syncing…" : "recorded"));
   render();
   return saved;
 }
@@ -16978,8 +17037,11 @@ async function boot() {
   const netBadge = $("#net-badge");
   if (netBadge) netBadge.addEventListener("click", async () => {
     const ok = await forceSyncRefresh("manual", { force: true });
-    toast(ok ? "↻ Sync refreshed — latest from server"
-             : "Sync refresh unavailable — check connection/sign-in.");
+    const pending = journalPendingCount();
+    toast(!ok ? "Sync refresh unavailable — check connection/sign-in."
+      : pending ? "↻ Syncing… (" + pending +
+          " not confirmed on server yet — kept safe, retrying)"
+      : "↻ Sync refreshed — latest from server");
   });
   await startFirebase();
 }
