@@ -1,4 +1,4 @@
-*{box-sizing:border-box}body{margin:0;font-family:-apple-system,system-ui,sans-serif;background:#edf0f2;color:#16202a}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font-family:-apple-system,system-ui,sans-serif;background:#edf0f2;color:#16202a}
 [data-theme=dark] body{background:#101418;color:#e8edf2}
 header{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid #d7dde3;padding:8px 10px 0}
 [data-theme=dark] header{background:#171d24;border-color:#2a333d}
@@ -24,8 +24,9 @@ h2{font-size:16px;margin:4px 0 10px}h3{font-size:14px;margin:12px 0 6px;color:#5
 input.amt{width:104px;text-align:right;background:#fff7e0;border-color:#e3b341}
 [data-theme=dark] input.amt{background:#3a2f14;color:#ffe9a8}
 label{display:block;font-size:13px;font-weight:600;margin:10px 0}label input{margin-top:4px}
-.login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
-.login-card{width:100%;max-width:380px;text-align:center}.err{color:#c0392b}
+.login{position:fixed;inset:0;z-index:40;overflow-y:auto;display:flex;align-items:flex-start;justify-content:center;padding:max(16px,env(safe-area-inset-top)) 16px 24px;background:#edf0f2}
+[data-theme=dark] .login{background:#101418}
+.login-card{width:100%;max-width:380px;text-align:center;margin:auto}.err{color:#c0392b}
 .chips{display:flex;gap:6px;overflow-x:auto;padding:4px 0;scrollbar-width:none}
 .chip{flex:0 0 auto;border:1px solid #cfd8df;background:#eef2f5;border-radius:999px;padding:6px 11px;cursor:pointer;color:#33424f}
 [data-theme=dark] .chip{background:#232c36;color:#cfe0ee;border-color:#35424f}.chip.on{background:#12805c;color:#fff}
@@ -36,6 +37,7 @@ label{display:block;font-size:13px;font-weight:600;margin:10px 0}label input{mar
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 4px;border-bottom:1px solid #edf0f2;text-align:left}
 [data-theme=dark] td,[data-theme=dark] th{border-color:#232c36}td.r,th.r{text-align:right}
 #modal{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:50;display:flex;align-items:flex-end;justify-content:center}
+#modal[hidden]{display:none!important;pointer-events:none}
 .modal-card{background:#fff;color:#16202a;width:100%;max-width:560px;max-height:88vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px}
 [data-theme=dark] .modal-card{background:#171d24;color:#e8edf2}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;background:#16202a;color:#fff;padding:10px 16px;border-radius:999px;z-index:60;max-width:92vw;text-align:center}

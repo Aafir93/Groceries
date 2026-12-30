@@ -1,4 +1,4 @@
-# Our Family Basket — v201 (fresh rebuild)
+# Our Family Basket — v202 (fresh rebuild)
 
 Clean rewrite, same appearance, same Firebase project and same
 Firestore data — existing groceries, dine out, money plans, loan,
@@ -19,6 +19,10 @@ only on server acknowledgement; un-acked writes replay on load,
 online, focus and ⟳ Retry. Phone, PC and shared editor read/write
 the same server documents — updates appear live on all devices.
 Header shows ● Live only after server snapshots for all collections.
+
+v202: hidden modal/login no longer block login fields
+(`[hidden]` wins over flex layout); login is a scrollable
+full-screen layer under modal/toast.
 
 Publish: app.js, index.html, style.css, sw.js, README.md
 (config.js, seed.js, manifest.json, icons, firestore.rules unchanged).

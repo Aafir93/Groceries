@@ -1,5 +1,5 @@
 "use strict";
-/* Our Family Basket v201 — fresh clean rebuild.
+/* Our Family Basket v202 — fresh clean rebuild.
    Same Firebase project + same Firestore data model as before:
    families/{fid} doc; subcollections products/items/history/dineout
    (shared) and money (owner-only: entries + __plan_YYYY-MM +
@@ -13,7 +13,7 @@
      closing the app; phone, PC and shared editor all read/write
      the same server documents, so updates appear live everywhere.
    - "Live" shows only after server snapshots for all collections. */
-const VERSION = "v201";
+const VERSION = "v202";
 const CFG = window.FAMILY_GROCERIES_CONFIG || {};
 const $ = (s, r=document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -624,7 +624,7 @@ $("#modal").addEventListener("click",e=>{ if(e.target.id==="modal") e.target.hid
 
 /* ---------- Boot ---------- */
 if("serviceWorker" in navigator)
-  navigator.serviceWorker.register("sw.js?v=201").catch(()=>{});
+  navigator.serviceWorker.register("sw.js?v=202").catch(()=>{});
 initFirebase().catch(e=>{ console.error(e); showLogin();
   $("#li-error").textContent="Could not load — check connection";
   $("#li-error").hidden=false; });
