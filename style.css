@@ -2906,3 +2906,49 @@ html[data-theme="dark"] .view>.cat-tabs .cat-tab.selected{
   border-color:#2fbf71;background:#147a4d;color:#fff}
 html[data-theme="dark"] .view>.cat-tabs .cat-count{
   background:#35414a;color:#f2f5f3}
+
+/* v221: Groceries | Dine Out ONLY bottom-fixed, nothing at
+   the top. The bar now renders in #food-bottom-slot, a direct
+   child of #app-screen — outside the sticky budget slot whose
+   backdrop-filter trapped position:fixed at the top. These
+   rules are last in the cascade and do not depend on the
+   budget slot, so no older top-switch rule can pull it up. */
+#food-bottom-slot .food-inner-switch.food-bottom-nav{
+  position:fixed;left:50%;right:auto;top:auto;
+  transform:translateX(-50%);
+  bottom:calc(10px + env(safe-area-inset-bottom));z-index:60;
+  width:min(520px,calc(100vw - 24px));margin:0;
+  display:grid;grid-template-columns:1fr 1fr;gap:5px;
+  padding:6px;border-radius:999px;
+  background:rgba(255,255,255,.96);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+  border:1px solid #d9e2dc;
+  box-shadow:0 14px 36px rgba(10,46,35,.28),0 3px 10px rgba(10,46,35,.16);
+}
+#food-bottom-slot .food-bottom-nav button{
+  display:flex;align-items:center;justify-content:center;gap:7px;
+  min-height:52px;padding:8px 10px;border:0;border-radius:999px;
+  background:transparent;color:#33463b;
+  font:inherit;font-size:.98rem;font-weight:800;cursor:pointer;
+  transition:background .16s ease,color .16s ease,transform .12s ease;
+}
+#food-bottom-slot .food-bottom-nav button:active{transform:scale(.97)}
+#food-bottom-slot .food-bottom-nav button.active{
+  background:linear-gradient(135deg,#1d9d63,#147a4d);color:#ffffff;
+  box-shadow:0 6px 16px rgba(20,122,77,.38);
+}
+html[data-theme="dark"] #food-bottom-slot .food-inner-switch.food-bottom-nav{
+  background:rgba(26,34,41,.96);border-color:#35414a;
+  box-shadow:0 14px 36px rgba(0,0,0,.55),0 3px 10px rgba(0,0,0,.4);
+}
+html[data-theme="dark"] #food-bottom-slot .food-bottom-nav button{
+  background:transparent;color:#dbe4de;
+}
+html[data-theme="dark"] #food-bottom-slot .food-bottom-nav button.active{
+  background:linear-gradient(135deg,#1d9d63,#147a4d);color:#ffffff;
+  box-shadow:0 6px 16px rgba(0,0,0,.45);
+}
+@media(prefers-reduced-motion:reduce){
+  #food-bottom-slot .food-bottom-nav button{transition:none}
+  #food-bottom-slot .food-bottom-nav button:active{transform:none}
+}

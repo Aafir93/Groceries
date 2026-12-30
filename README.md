@@ -1,5 +1,7 @@
-# Our Family Basket — v220 (fixed shorter item boxes + frozen Add input)
+# Our Family Basket — v221 (Groceries/Dine Out bottom-fixed only)
 
+> **v221:** **Groceries | Dine Out no longer hangs at the top — bottom-fixed only.** In v219/v220 the bar rendered inside the sticky budget slot, whose `backdrop-filter` makes it the containing block for `position:fixed` descendants, trapping the bar in the top pane. It now renders into `#food-bottom-slot`, a direct child of `#app-screen` outside the sticky slot, so fixed means the screen bottom (floating pill, safe-area aware, light/dark, only in the Groceries & Dine Out section). Add | Shop | History stay under the budget; entries/sync unchanged.
+>
 > **v220:** Grocery item boxes now have **one fixed, reduced height** (Add catalogue/suggestions/recent + Shop), with long names/meta clipped neatly inside the box instead of stretching the row — more items fit on screen. The **Add item input + ＋ Add button are fixed inside the frozen top pane** on the Groceries Add tab, so they stay visible while scrolling items; category tabs stick below the frozen pane. Entries/sync unchanged.
 >
 > **v219:** **Groceries | Dine Out tabs are now fixed at the bottom** — a modern floating pill tab bar, always visible while scrolling either inner tab (safe-area aware, light/dark). It shows only in the Groceries & Dine Out section, never on Petrol/Money/Loan/Bank. **Add | Shop | History stay under the grocery budget** as before; month/budget/freeze stay frozen at top; content gets bottom padding so nothing hides behind the bar. Entries/sync unchanged.

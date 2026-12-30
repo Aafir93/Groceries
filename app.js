@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v220";
+const APP_VERSION = "v221";
 const SEED_VERSION = 8;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -5547,12 +5547,17 @@ function budgetCardHtml() {
       of ${money(overallBudget)} (${pct}%).<br>${breakdown}</p></div>`;
 }
 
-// v219: Groceries | Dine Out is a modern FIXED bottom tab bar
-// (floating pill, always visible while scrolling either inner
-// tab; style.css .food-bottom-nav). It renders inside the
-// budget slot only in the Groceries/Dine Out section, so it
-// never shows on Petrol/Money/Loan/Bank. Add | Shop | History
-// stay under the grocery budget (groceryTabsHtml below).
+// v221: Groceries | Dine Out is ONLY a modern FIXED bottom
+// tab bar (floating pill, always visible while scrolling
+// either inner tab; style.css .food-bottom-nav) — nothing
+// hangs at the top. It renders into #food-bottom-slot, a
+// direct child of #app-screen, NOT inside the sticky budget
+// slot: that slot's backdrop-filter makes it the containing
+// block for position:fixed descendants, which trapped the
+// bar at the top in v219/v220. Shown only in the Groceries/
+// Dine Out section, never on Petrol/Money/Loan/Bank.
+// Add | Shop | History stay under the grocery budget
+// (groceryTabsHtml below).
 function foodInnerSwitchHtml() {
   const inner = state.section === "dineout" ? "dineout" : "groceries";
   return `<nav class="food-inner-switch food-bottom-nav" role="tablist"
@@ -5679,9 +5684,11 @@ function render(opts) {
   // v54: inside Groceries & Dine Out the top part is
   // frozen/sticky under the app header while scrolling BOTH
   // inner tabs: month selector + budget card + Add/Shop/
-  // History (Groceries) + freeze pane. v219: the Groceries |
-  // Dine Out switch itself is fixed at the BOTTOM instead
-  // (position:fixed, so it adds nothing to the sticky height).
+  // History (Groceries) + freeze pane. v221: the Groceries |
+  // Dine Out switch is NOT in this slot at all — it is fixed
+  // at the BOTTOM via #food-bottom-slot (see foodBottomHtml),
+  // so nothing hangs at the top and it adds nothing to the
+  // sticky height.
   // The sticky element
   // is #budget-slot itself (a direct child of #app-screen, so
   // it can travel the full page height — a wrapper inside the
@@ -5695,8 +5702,11 @@ function render(opts) {
     (state.section === "groceries" ? groceryTabsHtml() : "") +
     (state.section === "groceries" && state.tab === "add"
       ? groceryAddInputHtml() : "") +
-    foodFreezeBarHtml(selectedFoodMonth()) +
-    foodInnerSwitchHtml();
+    foodFreezeBarHtml(selectedFoodMonth());
+  // v221: bottom-fixed Groceries | Dine Out only (empty on
+  // Petrol/Money/Loan/Bank, so the bar never shows there).
+  const foodBottomHtml = (state.section === "groceries" ||
+      state.section === "dineout") ? foodInnerSwitchHtml() : "";
 
   // Compose the WHOLE view first, set innerHTML ONCE, then bind.
   // The old order bound handlers and THEN prepended the live
@@ -5746,7 +5756,7 @@ function render(opts) {
   // replace the DOM under the user's finger mid-tap. If the
   // visible HTML is unchanged apart from the badge time, keep
   // the existing nodes (and their handlers/focus/scroll).
-  const sig = (slotHtml + "\n" + viewHtml)
+  const sig = (slotHtml + "\n" + foodBottomHtml + "\n" + viewHtml)
     .replace(/updated [^<·]+/g, "updated ");
   if (sig === lastRenderSig && $("#view").innerHTML) {
     markDragScrollable();
@@ -5785,13 +5795,18 @@ function render(opts) {
   if (slot) {
     slot.innerHTML = slotHtml;
     slot.classList.toggle("food-sticky-slot", !!slotHtml);
-    bindBudget();
     // Publish the frozen top's real height so the grocery
     // category tabs stick BELOW it, not hidden behind it.
     if (slotHtml)
       document.documentElement.style.setProperty(
         "--food-sticky-h", slot.offsetHeight + "px");
   }
+  // v221: bottom bar lives outside the sticky slot (see
+  // foodInnerSwitchHtml) so position:fixed means the screen
+  // bottom, not the top pane. Bind after both are in place.
+  const foodBottom = $("#food-bottom-slot");
+  if (foodBottom) foodBottom.innerHTML = foodBottomHtml;
+  bindBudget();
   const view = $("#view");
   view.innerHTML = viewHtml;
   if (binder) binder();
