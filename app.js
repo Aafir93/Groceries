@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v105";
+const APP_VERSION = "v106";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -869,6 +869,66 @@ let pendingWritesChecking = false;
 // instead of requeueing the identical failing write.
 let lastSyncWriteError = null; // {label, code, at}
 const syncWriteErrorToasted = new Set();
+// v106: Firestore INTERNAL ASSERTION FAILED (Unexpected state)
+// on BOTH phone and PC, e.g. "Sync failed: items/<id>
+// (FIRESTORE (10.12.2) INTERNAL ASSERTION FAILED: Unexpected
+// state)". That is the persistent-cache layer corrupting its
+// own state; retrying writes against it never recovers and the
+// journaled grocery never reaches the other device. Recovery:
+// preserve the outbox journal exactly as-is (localStorage,
+// untouched), switch this device to memory cache, reload once,
+// and let journal replay re-send the kept write to the server.
+// IndexedDB is NOT deleted (v95/v96 deletion destroyed
+// un-acked writes) — memory mode simply stops using it. The
+// flag expires after 7 days so durable persistence is retried;
+// if it asserts again, recovery re-arms itself.
+const FS_MEMORY_ONLY_KEY = "fgFirestoreMemoryOnly:v106";
+const FS_RECOVERY_RELOADED_KEY = "fgFirestoreRecoveryReloaded:v106";
+let firestoreMemoryOnly = false; // set by initFirebase
+function isFirestoreInternalAssertion(err) {
+  const text = String((err && (err.message || err.code)) || err || "");
+  return /INTERNAL ASSERTION FAILED|Unexpected state/i.test(text);
+}
+function firestoreMemoryOnlyActive() {
+  try {
+    const at = Number(localStorage.getItem(FS_MEMORY_ONLY_KEY) || 0);
+    if (at && Date.now() - at < 7 * 24 * 3600 * 1000) return true;
+    if (at) localStorage.removeItem(FS_MEMORY_ONLY_KEY);
+  } catch (e) {}
+  // A journal entry that already failed with the assertion
+  // (recorded before this build / on the other device profile)
+  // means persistent cache is broken here too: go straight to
+  // memory mode on this load, no failed retry first.
+  try {
+    return loadOutbox().some((e) =>
+      isFirestoreInternalAssertion(e.lastError));
+  } catch (e) { return false; }
+}
+function recoverFirestoreInternalAssertion(err) {
+  if (!isFirestoreInternalAssertion(err)) return false;
+  try {
+    // Preserve the journal verbatim + a backup copy. Nothing
+    // is acked, coalesced or cleared here — no data loss.
+    const raw = localStorage.getItem(OUTBOX_KEY);
+    if (raw) localStorage.setItem(OUTBOX_KEY + ":backup:v106", raw);
+    localStorage.setItem(FS_MEMORY_ONLY_KEY, String(Date.now()));
+  } catch (e) { console.warn("assertion recovery flag", e); }
+  if (firestoreMemoryOnly) return true; // already recovered mode
+  let reloaded = false;
+  try {
+    reloaded = !!sessionStorage.getItem(FS_RECOVERY_RELOADED_KEY);
+    sessionStorage.setItem(FS_RECOVERY_RELOADED_KEY, "1");
+  } catch (e) {}
+  if (!reloaded && !DEMO_MODE) {
+    toast("⚠️ Sync recovering — your item is kept safe, " +
+          "reloading to resend it…");
+    setTimeout(() => location.reload(), 700);
+  }
+  return true;
+}
+window.addEventListener("unhandledrejection", (ev) => {
+  recoverFirestoreInternalAssertion(ev.reason);
+});
 function noteSyncWriteError(label, err) {
   const code = (err && (err.code || err.message)) || "error";
   lastSyncWriteError = { label, code: String(code), at: Date.now() };
@@ -880,6 +940,7 @@ function noteSyncWriteError(label, err) {
           ") — kept safe, will retry");
   }
   renderNet();
+  recoverFirestoreInternalAssertion(err);
   return lastSyncWriteError;
 }
 function syncWriteErrorDetail() {
@@ -1186,7 +1247,11 @@ async function replayOutbox(force = false) {
         const cur = list.find((x) => x.id === e.id);
         if (cur) {
           cur.attempts = (Number(cur.attempts) || 0) + 1;
-          cur.lastError = String((err && err.code) || "error");
+          // v106: keep the assertion text, not just a code, so
+          // the next load detects it and starts in memory mode.
+          cur.lastError = isFirestoreInternalAssertion(err)
+            ? String(err.message || err.code).slice(0, 160)
+            : String((err && err.code) || "error");
           cur.nextRetryAt = Date.now() + Math.min(60000,
             5000 * Math.pow(2, Math.min(cur.attempts, 4)));
           saveOutbox(list);
@@ -1392,6 +1457,20 @@ async function initFirebase() {
   ]);
   const app = appMod.initializeApp(FB);
   let db;
+  // v106: after an INTERNAL ASSERTION, persistent cache is the
+  // broken layer — use memory cache and let the preserved
+  // outbox journal replay the kept writes to the server.
+  firestoreMemoryOnly = firestoreMemoryOnlyActive();
+  if (firestoreMemoryOnly) {
+    try {
+      db = fsMod.initializeFirestore(app, {
+        ignoreUndefinedProperties: true,
+        localCache: fsMod.memoryLocalCache()
+      });
+    } catch (e) { db = fsMod.getFirestore(app); }
+    fb = { auth: authMod.getAuth(app), db, authMod, fsMod };
+    return fb;
+  }
   try {
     db = fsMod.initializeFirestore(app, {
       ignoreUndefinedProperties: true,

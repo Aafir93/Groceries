@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v106:** Firestore `INTERNAL ASSERTION FAILED: Unexpected state` (seen on both phone and PC, grocery stuck in the journal) now self-recovers: the outbox journal is preserved verbatim (plus a backup copy), the device switches to memory cache for 7 days and reloads once, then journal replay resends the kept write to the server so it reaches the other device. IndexedDB is not deleted. A journal entry already carrying the assertion error starts the next load directly in memory mode.
+>
 > **v105:** Phone grocery stuck on Syncing… fixed — outbox replay no longer skips a hung in-flight write forever, retries on a timer and on focus/online, force-replay ignores backoff, entries replay to their captured workspace, and the header shows the exact pending journal entry + workspace + error with a **⟳ Retry** button. Writes time out with `deadline-exceeded` instead of hanging silently.
 >
 > **v104:** Live status is based on server snapshots + the outbox journal only — stale `hasPendingWrites` metadata (seen as "pending family, products" with no journal entry and no write error) no longer pins the header on Syncing…; it is shown only as a `metadata-pending` diagnostic in the header badge title and owner Bank line. Syncing… means the journal holds an un-acked write; Live means every relevant collection has a server snapshot and the journal is empty.
