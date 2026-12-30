@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v209";
+const APP_VERSION = "v210";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -5337,6 +5337,23 @@ function foodInnerSwitchHtml() {
       data-food-inner="dineout">🍽️ Dine Out</button>
   </div>`;
 }
+// v210: Add | Shop | History tabs sit UNDER the grocery budget
+// (inside the frozen budget slot), not in a bottom bar. The bar
+// drags/scrolls horizontally (mouse drag, wheel, touch swipe —
+// see DRAG_SCROLL_SELECTOR) like the other tab rows.
+function groceryTabsHtml() {
+  const open = state.items.filter((i) => !i.checked).length;
+  const tab = (key, icon, label, badge) => `
+    <button type="button" role="tab"
+      aria-selected="${state.tab === key}"
+      class="${state.tab === key ? "active" : ""}"
+      data-grocery-tab="${key}"><span class="tab-icon">${icon}</span>${label}${
+        badge ? ` <span class="grocery-tab-badge">${badge}</span>` : ""}</button>`;
+  return `<nav class="grocery-tabs" role="tablist"
+      aria-label="Groceries">${tab("add", "➕", "Add", 0)}${
+      tab("shop", "🛒", "Shop", open)}${
+      tab("history", "🧾", "History", 0)}</nav>`;
+}
 function bindBudget() {
   $$("[data-food-inner]").forEach((b) => b.onclick = () => {
     state.section = b.dataset.foodInner;
@@ -5406,18 +5423,10 @@ function render(opts) {
     switcher.querySelector("button.active")?.scrollIntoView(
       { block: "nearest", inline: "nearest" });
   }
-  const tabBar = $(".tab-bar");
-  if (tabBar) tabBar.hidden = state.section !== "groceries";
   document.body.classList.toggle("dineout-section",
     state.section === "dineout" || state.section === "money" ||
     state.section === "petrol" || state.section === "bank" ||
     state.section === "loan");
-  $$(".tab-bar button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.tab === state.tab));
-  const open = state.items.filter((i) => !i.checked).length;
-  const badge = $("#list-badge");
-  badge.hidden = open === 0;
-  badge.textContent = open;
 
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
@@ -5435,6 +5444,7 @@ function render(opts) {
       state.section === "loan") ? "" :
     foodInnerSwitchHtml() + foodMonthSelectorHtml() +
     foodPoolCardHtml() +
+    (state.section === "groceries" ? groceryTabsHtml() : "") +
     foodFreezeBarHtml(selectedFoodMonth());
 
   // Compose the WHOLE view first, set innerHTML ONCE, then bind.
@@ -5617,7 +5627,7 @@ function groceryFreq() {
 }
 function productRowHtml(prod, freq) {
   const onList = onListItem(prod);
-  return `<div class="row">
+  return `<div class="row grocery-box">
     <button type="button" class="row-tap" data-add-preset="${esc(prod.id)}"
             aria-label="Add ${esc(prod.name)} to Shop">
       <span class="emoji">${esc(prod.emoji || "🛒")}</span>
@@ -5660,9 +5670,10 @@ function addResultsHtml() {
       q, (x) => x.name, (x) => Math.min(15, x.count * 3), 6);
     if (ranked.length || histOnly.length) {
       html += `<div class="group-title">🔎 Suggestions</div>`;
-      html += ranked.map((prod) => productRowHtml(prod,
+      html += `<div class="grocery-grid">` + ranked.map((prod) =>
+        productRowHtml(prod,
         freq.get(prod.name.trim().toLowerCase()))).join("");
-      html += histOnly.map((s) => `<div class="row">
+      html += histOnly.map((s) => `<div class="row grocery-box">
         <button type="button" class="row-tap"
           data-add-history="${esc(s.name)}">
           <span class="emoji">${esc(s.emoji)}</span>
@@ -5671,7 +5682,7 @@ function addResultsHtml() {
         </button>
         <button type="button" class="icon-btn add-btn"
           data-add-history="${esc(s.name)}" aria-label="Add ${esc(s.name)}">➕</button>
-      </div>`).join("");
+      </div>`).join("") + `</div>`;
     } else {
       html += `<div class="card empty"><span class="big">🔍</span>
         No product matches “${esc(q)}”.</div>`;
@@ -5683,8 +5694,9 @@ function addResultsHtml() {
       .slice(0, 8);
     if (frequent.length)
       html += `<div class="group-title">⭐ Recent</div>` +
+        `<div class="grocery-grid">` +
         frequent.map((prod) => productRowHtml(prod,
-          freq.get(prod.name.trim().toLowerCase()))).join("");
+          freq.get(prod.name.trim().toLowerCase()))).join("") + `</div>`;
     const visible = state.products.filter((prod) =>
       state.addCategory === "all" ||
       catKey(prod.category) === state.addCategory);
@@ -5708,8 +5720,10 @@ function addResultsHtml() {
                        ...[...groups.keys()].filter((c) => !categoryKeys().includes(c))];
       for (const cat of ordered) {
         html += groupTitleHtml(cat);
+        html += `<div class="grocery-grid">`;
         for (const prod of groups.get(cat).sort(byName))
           html += productRowHtml(prod, null);
+        html += `</div>`;
       }
     }
   }
@@ -6215,9 +6229,10 @@ function shopView() {
     const catDone = items.filter((i) => i.checked).length;
     html += groupTitleHtml(cat,
       ` <span class="group-count">${catDone}/${items.length}</span>`);
+    html += `<div class="grocery-grid">`;
     for (const i of items) {
       html += `
-      <div class="row shop-row ${i.checked ? "done" : ""}" data-toggle="${esc(i.id)}"
+      <div class="row shop-row grocery-box ${i.checked ? "done" : ""}" data-toggle="${esc(i.id)}"
            role="button" tabindex="0" aria-pressed="${i.checked}">
         <div class="check">${i.checked ? "✓" : ""}</div>
         <div class="emoji">${esc(i.emoji || "🛒")}</div>
@@ -6235,6 +6250,7 @@ function shopView() {
           aria-label="Delete ${esc(i.name)}" title="Delete item">🗑️</button>
       </div>`;
     }
+    html += `</div>`;
   }
 
   html += `
@@ -14216,7 +14232,7 @@ function bindMoney() {
 // plain click still works. Dragging only engages when the bar
 // actually overflows, so short bars keep normal button behaviour.
 const DRAG_SCROLL_SELECTOR = ".cat-tabs, .section-switcher, " +
-  ".forecast-chips, .money-month-nav, .month-year-pills, .tab-bar, " +
+  ".forecast-chips, .money-month-nav, .month-year-pills, .grocery-tabs, " +
   ".month-strip, .end-chart, .quick-amounts, .chips, " +
   ".living-toggle, .month-special-row, .food-month-bar, " +
   ".expense-fc-strip, .loan-end-strip, .end-full-scroll, " +
@@ -14292,7 +14308,8 @@ function bindDragScroll() {
     touchDrag = null; endDrag();
   });
   document.addEventListener("wheel", (e) => {
-    const el = e.target.closest?.(".section-switcher");
+    const el = e.target.closest?.(
+      ".section-switcher, .grocery-tabs, .cat-tabs");
     if (!el || el.scrollWidth <= el.clientWidth + 1) return;
     const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY)
       ? e.deltaX : e.deltaY;
@@ -14749,12 +14766,17 @@ async function boot() {
     }
     render();
   }));
-  $$(".tab-bar button").forEach((b) => b.addEventListener("click", () => {
+  // v210: Add/Shop/History tabs live under the budget and are
+  // re-rendered with the slot — document delegation survives it.
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest?.("[data-grocery-tab]");
+    if (!b) return;
     state.section = "groceries";
     state.foodInner = "groceries";
-    state.tab = b.dataset.tab;
+    state.tab = b.dataset.groceryTab;
     render();
-  }));
+    b.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  });
 
   // v92: force update detection. A stale SW/workspace left
   // the phone on old code showing Bank "Set balance" while

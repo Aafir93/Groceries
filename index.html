@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=209">
+  <link rel="stylesheet" href="style.css?v=210">
 </head>
 <body>
 
@@ -107,12 +107,8 @@
 
     <main id="view" class="view" aria-live="polite"></main>
 
-    <nav class="tab-bar" aria-label="Main">
-      <button type="button" data-tab="add"><span class="tab-icon">➕</span>Add</button>
-      <button type="button" data-tab="shop"><span class="tab-icon">🛒</span>Shop
-        <span id="list-badge" class="tab-badge" hidden></span></button>
-      <button type="button" data-tab="history"><span class="tab-icon">🧾</span>History</button>
-    </nav>
+    <!-- v210: Add/Shop/History tabs render under the grocery
+         budget inside #budget-slot (app.js groceryTabsHtml). -->
   </div>
 
   <!-- Auto-save indicator: Saving… / ✓ Saved -->
@@ -223,8 +219,8 @@
     <div id="expense-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=209"></script>
-  <script src="seed.js?v=209"></script>
-  <script type="module" src="app.js?v=209"></script>
+  <script src="config.js?v=210"></script>
+  <script src="seed.js?v=210"></script>
+  <script type="module" src="app.js?v=210"></script>
 </body>
 </html>

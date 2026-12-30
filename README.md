@@ -1,4 +1,6 @@
-# Our Family Basket — v209 (Firebase sign-in retry + exact errors)
+# Our Family Basket — v210 (grocery tabs under budget + small item boxes)
+
+> **v210:** Grocery section only. **Add | Shop | History** tabs now sit **under the grocery budget** inside the frozen budget slot (bottom tab bar removed); the tab bar **drags and scrolls** horizontally (mouse drag, wheel, touch swipe). Grocery list items (Add catalogue/suggestions/recent + Shop) are **small boxes in a responsive grid** — horizontal and vertical fit to size (2 across on a phone, more columns on wider screens), ＋/stepper and Shop check/delete kept. Exact app, entries and live sync unchanged.
 
 > **v209:** Fixed “Could not reach Firebase” at sign-in. Firebase SDK import/init is now a recoverable singleton: bounded 12-second imports, three attempts (SDK 10.12.2 twice, then fallback 10.14.1), existing-app reuse, explicit Auth persistence, and Firestore memory-cache initialization. If boot fails, tapping **Sign in** or coming back online retries instead of dereferencing a null Firebase object. Login/boot errors now show the exact stage, Firebase code and message; only genuine credential errors are reported as a username/password problem. Exact v208 UI/entries and the `fgOutbox:v208` journal are preserved.
 >
