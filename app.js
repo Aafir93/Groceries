@@ -54,8 +54,8 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v212";
-const SEED_VERSION = 4;
+const APP_VERSION = "v213";
+const SEED_VERSION = 5;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
@@ -3509,7 +3509,7 @@ const CATEGORY_RULES = [
   ["frozen", ["frozen", "ice cream", "icecream", "sorbet", "gelato",
     "popsicle", "ice lolly", "french fries", "fries", "nuggets",
     "fish fillet", "fish fillets"]],
-  ["electronics", ["charging cable", "usb c cable", "micro usb cable",
+  ["electronics", ["cable", "charging cable", "usb c cable", "micro usb cable",
     "phone charger", "fast charger", "charger adapter", "car charger",
     "power bank", "aa batteries", "aaa batteries", "rechargeable batteries",
     "coin cell batteries", "batteries", "battery", "earphones",
@@ -5892,20 +5892,62 @@ function newProductFormHtml() {
 // need-to-buy strip (tap -> Shop), then search + categories.
 // The small budget stays in the sticky top slot (render()).
 function addView() {
+  // v213: ONE clear input. Type an item (e.g. Cable) -> tap ＋ Add
+  // or Enter: existing item goes to Shop, new name is saved and
+  // added in its guessed/selected category. No second form.
   return `
     <div class="card form-grid add-compact">
-      <label class="field"><span class="sr-only">Search products</span>
-        <input id="add-search" aria-label="Search products"
-               placeholder="🔎 Search"
-               value="${esc(state.addSearch)}" autocomplete="off">
+      <label class="field"><span class="add-input-label">Add item</span>
+        <span class="add-input-row">
+          <input id="add-search" aria-label="Add item"
+                 placeholder="Type item — e.g. Cable"
+                 value="${esc(state.addSearch)}" autocomplete="off"
+                 enterkeyhint="done">
+          <button type="button" class="btn btn-primary add-input-btn"
+                  id="add-input-btn">＋ Add</button>
+        </span>
       </label>
       ${categoryTabsHtml(state.addCategory, "add-cat")}
     </div>
-    ${state.showNewProduct ? newProductFormHtml() : ""}
-    <div id="add-results">${addResultsHtml()}</div>
-    ${state.showNewProduct ? "" : `
-    <button type="button" class="btn btn-ghost btn-block" id="add-new-btn">
-      ➕ New</button>`}`;
+    <div id="add-results">${addResultsHtml()}</div>`;
+}
+
+// v213 one-input add: exact/first match -> Shop; new name -> save
+// as product (guessed category, else selected tab, else Other)
+// and add to Shop. Clears the input ready for the next item.
+async function addFromOneInput() {
+  const search = $("#add-search");
+  const term = (search ? search.value : state.addSearch).trim();
+  if (!term) { if (search) search.focus(); return; }
+  const exact = findProductByName(term);
+  if (exact) {
+    await addPreset(exact, 1);
+  } else {
+    const first = $("#add-results [data-add-preset], " +
+      "#add-results [data-add-history]");
+    const rankedFirst = first && normalizeItemName(term).length >= 3 &&
+      first.textContent.toLowerCase()
+        .includes(term.toLowerCase().split(" ")[0]);
+    if (rankedFirst && first.dataset.addPreset) {
+      const prod = state.products.find(
+        (x) => x.id === first.dataset.addPreset);
+      if (prod) await addPreset(prod, 1);
+    } else {
+      const category = guessCategory(term)
+        ? resolveCategoryKey(guessCategory(term))
+        : (state.addCategory === "all" ? "other"
+           : state.addCategory);
+      await addItem({ name: term, emoji: categoryEmoji(category),
+        category, unit: "pcs", shop: "", price: "",
+        quantity: 1, note: "" });
+      toast(term + " saved and added to Shop");
+    }
+  }
+  state.addSearch = "";
+  state.showNewProduct = false;
+  render();
+  const box = $("#add-search");
+  if (box) box.focus();
 }
 
 // Tap-to-add using the preset; if already on the list, quantity goes up.
@@ -5980,12 +6022,9 @@ function bindAddResults() {
     toast(s.name + " added to Shop ✓");
     render();
   });
-  $$("[data-add-new]").forEach((b) => b.onclick = () => {
-    state.newProductName = b.dataset.addNew;
-    state.showNewProduct = true;
-    render();
-    const name = $("#new-name");
-    if (name) { name.focus(); name.scrollIntoView({ behavior: "smooth", block: "center" }); }
+  $$("[data-add-new]").forEach((b) => b.onclick = async () => {
+    state.addSearch = b.dataset.addNew;
+    await addFromOneInput();
   });
   const seed = $("#add-seed-import");
   if (seed) seed.onclick = async () => { await importSeed(); refresh(); };
@@ -5999,14 +6038,10 @@ function bindAdd() {
   search.addEventListener("keydown", async (e) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
-    const first = $("#add-results [data-add-preset], #add-results [data-add-history]");
-    if (first) { first.click(); return; }
-    const term = search.value.trim();
-    if (term) {
-      state.newProductName = term; state.showNewProduct = true;
-      render(); $("#new-name")?.focus();
-    }
+    await addFromOneInput();
   });
+  const addBtn = $("#add-input-btn");
+  if (addBtn) addBtn.onclick = () => addFromOneInput();
   search.addEventListener("input", () => {
     state.addSearch = search.value;
     // Refresh only the results so the search box keeps focus/keyboard.
@@ -6763,7 +6798,11 @@ async function addMissingSeed(markVersion, minSeedVersion = 0) {
   for (let i = 0; i < fresh.length; i += 350) {
     const batch = fb.fsMod.writeBatch(fb.db);
     for (const p of fresh.slice(i, i + 350)) {
-      batch.set(docRef("products", uid()),
+      // Deterministic seed id: phone + PC restoring at the same
+      // time write the same doc, never duplicate catalogue rows.
+      const seedId = "seed_" + normalizeItemName(p.name)
+        .replace(/\s+/g, "_");
+      batch.set(docRef("products", seedId),
         { shop: "", price: "", boughtCount: 0, ...p,
           updatedAt: Date.now(),
           updatedBy: state.user.username });
@@ -6804,11 +6843,22 @@ async function maybeMergeSeed() {
     // items once v81 raised SEED_VERSION to 4). So v80 + v81
     // items merge for them, and anything deleted from the old
     // catalogue stays deleted.
-    const baseline = state.seedVersion || (hadCatalogue ? 2 : 0);
+    // v213 restore: a catalogue with a whole seed category at 0
+    // (Electronics 0 / Other 0 after the 30 Dec overwrite, marker
+    // already stamped) is a broken partial import, not deletions.
+    // Restore every missing seed item once (incl. Cable); a normal
+    // catalogue keeps the baseline so deleted items stay deleted.
+    const brokenCatalogue = hadCatalogue && DEFAULT_CATEGORIES.some(
+      (key) => (window.SEED_PRODUCTS || []).some(
+        (p) => p.category === key) &&
+        !state.products.some(
+          (p) => catKey(p.category) === resolveCategoryKey(key)));
+    const baseline = brokenCatalogue ? 0
+      : (state.seedVersion || (hadCatalogue ? 2 : 0));
     const added = await addMissingSeed(true, baseline);
     if (added > 0) {
       toast(hadCatalogue
-        ? added + " new catalogue items added 🛒"
+        ? added + " catalogue items restored 🛒"
         : "Daily essentials catalogue ready (" + added + " items)");
       render();
     }
