@@ -1,233 +1,28 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#ffffff">
-  <meta name="color-scheme" content="light dark">
-  <script>(function(){try{var t=localStorage.getItem("fgTheme")||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.dataset.themeChoice=t;document.documentElement.dataset.textSize=localStorage.getItem("fgTextSize")==="large"?"large":"normal";var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#101418":"#ffffff";}catch(e){}})();</script>
-  <meta name="description" content="Our Family Basket — groceries & dine out, petrol and budget. Groceries & Dine Out is shared by the whole family; Petrol, Money, Loan and Bank are owner-only. Syncs in real time and works offline.">
-  <title>Our Family Basket</title>
-  <link rel="manifest" href="manifest.json">
-  <link rel="icon" href="icons/icon-192.png">
-  <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=106">
-</head>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff"><title>Our Family Basket</title>
+<script>(function(){try{var t=localStorage.getItem("fgTheme")||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";}catch(e){}})();</script>
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Family Basket">
+<link rel="stylesheet" href="style.css?v=200"></head>
 <body>
-
-  <!-- ============ Login screen ============ -->
-  <main id="login-screen" class="login-screen" hidden>
-    <div class="login-card">
-      <img class="login-logo" src="icons/icon-192.png" alt="" width="84" height="84">
-      <h1>Our Family Basket</h1>
-      <p class="login-sub"><span id="login-mode-sub">Sign in</span></p>
-
-      <div id="demo-banner" class="demo-banner" hidden>
-        <strong>Demo mode</strong> — this device only.
-      </div>
-
-      <form id="login-form" autocomplete="on">
-        <label>
-          Username or email
-          <input id="login-username" name="username" type="text"
-                 autocomplete="username" autocapitalize="none"
-                 autocorrect="off" required placeholder="Username / email">
-        </label>
-        <label>
-          Password
-          <input id="login-password" name="password" type="password"
-                 autocomplete="current-password" required placeholder="Password">
-        </label>
-        <label id="signup-confirm-wrap" hidden>
-          Confirm password
-          <input id="signup-confirm" type="password"
-                 autocomplete="new-password" placeholder="Confirm password">
-        </label>
-        <p id="login-error" class="form-error" role="alert" hidden></p>
-        <button id="login-button" class="btn btn-primary btn-block" type="submit">
-          Sign in
-        </button>
-      </form>
-
-      <button id="auth-toggle" class="btn btn-ghost btn-block" type="button">
-        Sign up</button>
-      <button id="demo-button" class="btn btn-ghost btn-block" type="button" hidden>
-        Try the demo
-      </button>
-      <p class="login-net"><span id="login-net-dot" class="net-dot"></span>
-        <span id="login-net-text">Online</span></p>
-    </div>
-  </main>
-
-  <!-- ============ App screen ============ -->
-  <div id="app-screen" hidden>
-    <div class="app-top">
-    <header class="app-header">
-      <div class="header-title">
-        <img src="icons/icon-192.png" alt="" width="26" height="26">
-        <div>
-          <strong>Our Family Basket</strong>
-        </div>
-      </div>
-      <div class="header-actions">
-        <span id="demo-pill" class="demo-pill" hidden>DEMO</span>
-        <span class="net-badge" title="Connection">
-          <span id="net-dot" class="net-dot"></span>
-          <span id="net-text"></span>
-          <span id="net-detail" hidden></span>
-          <button id="sync-retry" type="button" hidden
-            title="Force sync now">⟳ Retry</button>
-        </span>
-        <button id="share-button" class="btn btn-small btn-ghost-light" type="button"
-                title="Sharing & people">👥</button>
-        <button id="settings-button" class="btn btn-small btn-ghost-light" type="button"
-                title="Settings" aria-label="Settings">⚙️</button>
-        <button id="logout-button" class="btn btn-small btn-ghost-light" type="button">
-          Log out
-        </button>
-      </div>
-    </header>
-
-    <!-- Top-level sections sit "outside", above the inner grocery
-         tabs. The overall budget covers everything together. -->
-    <div class="section-switcher" role="tablist" aria-label="Section">
-      <button type="button" data-section="food" class="active">
-        🛒 Groceries &amp; Dine Out</button>
-      <button type="button" data-section="petrol">
-        ⛽ Petrol</button>
-      <button type="button" data-section="money">
-        💰 Money</button>
-      <button type="button" data-section="loan">
-        🤝 Loan</button>
-      <button type="button" data-section="bank">
-        🏦 Bank</button>
-    </div>
-    </div>
-    <div id="budget-slot" class="budget-slot"></div>
-
-    <main id="view" class="view" aria-live="polite"></main>
-
-    <nav class="tab-bar" aria-label="Main">
-      <button type="button" data-tab="add"><span class="tab-icon">➕</span>Add</button>
-      <button type="button" data-tab="shop"><span class="tab-icon">🛒</span>Shop
-        <span id="list-badge" class="tab-badge" hidden></span></button>
-      <button type="button" data-tab="history"><span class="tab-icon">🧾</span>History</button>
-    </nav>
-  </div>
-
-  <!-- Auto-save indicator: Saving… / ✓ Saved -->
-  <div id="save-indicator" class="save-indicator" role="status"
-       aria-live="polite" hidden></div>
-
-  <dialog id="settings-dialog" class="settings-dialog" aria-label="Settings">
-    <div class="settings-head"><strong>⚙️ Settings</strong>
-      <button id="settings-close" class="btn btn-small btn-ghost" type="button" aria-label="Close">✕</button></div>
-    <div class="settings-label">Theme</div>
-    <div class="theme-switch" role="group" aria-label="Theme">
-      <button type="button" data-theme-choice="dark">🌙 Dark</button>
-      <button type="button" data-theme-choice="light">☀️ White</button>
-      <button type="button" data-theme-choice="system">📱 System</button>
-    </div>
-    <div class="settings-label">Text size</div>
-    <div class="theme-switch settings-switch-2" role="group" aria-label="Text size">
-      <button type="button" data-text-size="normal">Normal</button>
-      <button type="button" data-text-size="large">Large</button>
-    </div>
-    <div class="settings-label">Amounts</div>
-    <div class="theme-switch settings-switch-2" role="group" aria-label="Amounts">
-      <button type="button" data-amount-decimals="2">2 decimals</button>
-      <button type="button" data-amount-decimals="0">Whole</button>
-    </div>
-    <div class="settings-label">Start tab</div>
-    <div class="theme-switch" role="group" aria-label="Start tab">
-      <button type="button" data-start-tab="last">Last used</button>
-      <button type="button" data-start-tab="groceries">Groceries</button>
-      <button type="button" data-start-tab="money">Money</button>
-    </div>
-    <div class="settings-row">
-      <span><strong>Notifications</strong><small id="notification-status"></small></span>
-      <button id="notification-button" class="btn btn-small" type="button">Enable</button>
-    </div>
-    <button id="change-password-toggle" class="settings-row settings-toggle"
-      type="button" aria-expanded="false" aria-controls="change-password-form">
-      <span><strong>Change password</strong></span><span aria-hidden="true">›</span>
-    </button>
-    <form id="change-password-form" class="settings-form" hidden>
-      <label class="field">Previous password
-        <input id="cp-previous" type="password" autocomplete="current-password" required></label>
-      <label class="field">New password
-        <input id="cp-new" type="password" autocomplete="new-password" required></label>
-      <label class="field">Confirm new password
-        <input id="cp-confirm" type="password" autocomplete="new-password" required></label>
-      <p id="cp-error" class="form-error" role="alert" hidden></p>
-      <button id="cp-button" class="btn btn-primary btn-block" type="submit">Change password</button>
-    </form>
-  </dialog>
-
-  <!-- Toast + confirm dialog -->
-  <div id="toast" class="toast" role="status" hidden></div>
-  <dialog id="confirm-dialog" class="confirm-dialog">
-    <p id="confirm-message"></p>
-    <div class="confirm-actions">
-      <button id="confirm-cancel" class="btn btn-ghost" type="button">Cancel</button>
-      <button id="confirm-ok" class="btn btn-danger" type="button">Yes, do it</button>
-    </div>
-  </dialog>
-
-  <!-- Amount dialog: monthly budget / total paid when finishing shopping -->
-  <dialog id="amount-dialog" class="confirm-dialog">
-    <h3 id="amount-title" class="amount-title"></h3>
-    <p id="amount-message"></p>
-    <label class="field">Amount
-      <input id="amount-input" type="text" data-amount-input
-             inputmode="decimal" placeholder="0.00">
-    </label>
-    <p id="amount-hint" class="hint"></p>
-    <div class="confirm-actions" style="margin-top:16px">
-      <button id="amount-cancel" class="btn btn-ghost" type="button">Cancel</button>
-      <button id="amount-ok" class="btn btn-primary" type="button">Save</button>
-    </div>
-  </dialog>
-
-  <!-- Single / Family template editor popup (hidden until 🧩) -->
-  <dialog id="template-dialog" class="template-dialog"
-          aria-label="Single / Family Template">
-    <div class="template-dialog-head">
-      <strong>🧩 Template</strong>
-      <span class="save-indicator save-indicator-inline"
-        role="status" aria-live="polite" hidden></span>
-      <button id="template-dialog-close" class="btn btn-small btn-ghost"
-              type="button" aria-label="Close">✕</button>
-    </div>
-    <div id="template-dialog-body" class="template-dialog-body"></div>
-  </dialog>
-
-  <!-- Total Expenses window: click End Balance any month -->
-  <dialog id="expense-dialog" class="template-dialog expense-dialog"
-          aria-label="Total Expenses breakdown">
-    <div class="template-dialog-head">
-      <strong id="expense-dialog-title">Expenses</strong>
-      <span class="expense-undo-btns">
-        <button id="expense-undo" class="btn btn-small btn-ghost"
-                type="button" disabled
-                title="Undo last change (Ctrl+Z)">↩ Undo</button>
-        <button id="expense-redo" class="btn btn-small btn-ghost"
-                type="button" disabled
-                title="Redo (Ctrl+Shift+Z)">↪ Redo</button>
-      </span>
-      <span class="save-indicator save-indicator-inline"
-        role="status" aria-live="polite" hidden></span>
-      <button id="expense-dialog-close" class="btn btn-small btn-ghost"
-              type="button" aria-label="Close">✕</button>
-    </div>
-    <div id="expense-dialog-body" class="template-dialog-body"></div>
-  </dialog>
-
-  <script src="config.js?v=106"></script>
-  <script src="seed.js?v=106"></script>
-  <script type="module" src="app.js?v=106"></script>
-</body>
-</html>
+<main id="login" class="login" hidden><div class="card login-card">
+<img src="icons/icon-192.png" width="84" height="84" alt=""><h1>Our Family Basket</h1>
+<form id="login-form"><label>Username or email<input id="li-user" autocomplete="username" autocapitalize="none" required></label>
+<label>Password<input id="li-pass" type="password" autocomplete="current-password" required></label>
+<label id="li-confirm-wrap" hidden>Confirm password<input id="li-confirm" type="password" autocomplete="new-password"></label>
+<p id="li-error" class="err" hidden></p><button class="btn primary block" id="li-btn">Sign in</button></form>
+<button class="btn ghost block" id="li-toggle">Sign up</button></div></main>
+<div id="app" hidden>
+<header><div class="hrow"><strong>🧺 Our Family Basket</strong><span id="sync" class="sync">Connecting…</span>
+<button id="retry" class="iconbtn" hidden title="Retry sync">⟳</button>
+<button id="settings-btn" class="iconbtn" title="Settings">⚙️</button>
+<button id="signout" class="iconbtn" title="Sign out">⏻</button></div>
+<nav id="tabs" class="tabs"></nav></header>
+<main id="view"></main>
+</div>
+<div id="modal" hidden><div class="modal-card" id="modal-card"></div></div>
+<div id="toast" hidden></div>
+<script src="config.js?v=200"></script><script src="seed.js?v=200"></script><script src="app.js?v=200"></script>
+</body></html>
