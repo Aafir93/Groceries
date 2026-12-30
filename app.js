@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v203";
+const APP_VERSION = "v204";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -891,7 +891,7 @@ function recoverFirestoreInternalAssertion(err) {
   if (!isFirestoreInternalAssertion(err)) return false;
   try {
     const raw = localStorage.getItem(OUTBOX_KEY);
-    if (raw) localStorage.setItem(OUTBOX_KEY + ":backup:v203", raw);
+    if (raw) localStorage.setItem(OUTBOX_KEY + ":backup:v204", raw);
   } catch (e) {}
   scheduleOutboxRetry(1000); // journal replay resends kept writes
   return true;
@@ -900,6 +900,12 @@ window.addEventListener("unhandledrejection", (ev) => {
   recoverFirestoreInternalAssertion(ev.reason);
 });
 function noteSyncWriteError(label, err) {
+  // v204: assertion is from the OLD persistent cache; memory
+  // cache + journal replay is the recovery — no scary toast,
+  // no stuck error detail, just resend via the live SDK.
+  if (isFirestoreInternalAssertion(err)) {
+    recoverFirestoreInternalAssertion(err); return null;
+  }
   const code = (err && (err.code || err.message)) || "error";
   lastSyncWriteError = { label, code: String(code), at: Date.now() };
   console.error("sync write failed:", label, err);
@@ -1048,6 +1054,15 @@ function sharedSyncStatus() {
 // still reaches PC / the shared editor. Nothing ever clears
 // this journal except an ack (or a newer server version).
 const OUTBOX_KEY = "fgOutbox:v101";
+// v204: catalogue seed writes are NOT user data. Old seed
+// journal entries (products/seed_* + marker) pinned Syncing…
+// forever when they asserted/failed — drop them on sight and
+// never journal seed writes again. Real grocery/dine-out/
+// money writes are untouched.
+const isSeedJournalEntry = (e) => !!e &&
+  e.collection === "products" &&
+  (String(e.docId || "").startsWith("seed_") ||
+   e.docId === "__seed_version__");
 function loadOutbox() {
   try {
     // Migrate stuck writes journaled by the fresh v200-v202 build.
@@ -1068,8 +1083,24 @@ function loadOutbox() {
     }
     const raw = localStorage.getItem(OUTBOX_KEY);
     const list = raw ? JSON.parse(raw) : [];
-    return Array.isArray(list) ? list.filter((e) =>
-      e && e.id && e.fid && e.collection && e.docId && e.kind) : [];
+    if (!Array.isArray(list)) return [];
+    let changed = false;
+    const kept = list.filter((e) => {
+      if (!(e && e.id && e.fid && e.collection && e.docId && e.kind))
+        return false;
+      if (isSeedJournalEntry(e)) { changed = true; return false; }
+      // Old-persistence assertion: clear the stale error/backoff
+      // so the kept write replays immediately on memory cache.
+      if (isFirestoreInternalAssertion(e.lastError)) {
+        e.lastError = null; e.nextRetryAt = 0; changed = true;
+      }
+      return true;
+    });
+    if (changed) {
+      try { localStorage.setItem(OUTBOX_KEY, JSON.stringify(kept)); }
+      catch (e) {}
+    }
+    return kept;
   } catch (e) { return []; }
 }
 function saveOutbox(list) {
@@ -1145,6 +1176,7 @@ function coalesceOutboxEntry(list, entry) {
 }
 function journalWrite(kind, collection, docId, data, fid, path) {
   if (DEMO_MODE || !state.user || !fid) return null;
+  if (isSeedJournalEntry({ collection, docId })) return null;
   let clean = null;
   try { clean = data == null ? null
     : JSON.parse(JSON.stringify(data)); } catch (e) { return null; }
@@ -1169,6 +1201,10 @@ function ackOutbox(id) {
 // edit time; entry removed only on server ack; a hung write
 // times out at 15s and the journal retry resends it.
 async function journaledWrite(kind, ref, data, opts) {
+  // v204: stop seed writes entirely (auto-merge + marker).
+  const _p = String(ref.path || "").split("/").filter(Boolean);
+  if (isSeedJournalEntry({ collection: _p[_p.length - 2],
+      docId: _p[_p.length - 1] })) return null;
   if (DEMO_MODE || !state.user) {
     if (kind === "delete") return fb.fsMod.deleteDoc(ref);
     if (kind === "update") return fb.fsMod.updateDoc(ref, data);
@@ -1228,6 +1264,12 @@ async function journaledSpecial(kind, ref, data) {
 }
 // Batch: journal every op first, ack all on commit.
 async function journaledBatch(ops) {
+  ops = ops.filter(([, ref]) => {
+    const p = String(ref.path || "").split("/").filter(Boolean);
+    return !isSeedJournalEntry({ collection: p[p.length - 2],
+      docId: p[p.length - 1] });
+  });
+  if (!ops.length) return null;
   // ops: [kind, ref, data, opts] kind set|update|delete
   const jids = ops.map(([kind, ref, data, opts]) => {
     const path = String(ref.path || "").split("/").filter(Boolean);
@@ -1305,9 +1347,18 @@ async function replayOutbox(force = false) {
           try {
             const snap = await withSyncTimeout(
               fb.fsMod.getDocFromServer(ref), 8000, "server check");
-            const serverAt = snap.exists()
-              ? Number(snap.data()?.updatedAt || 0) : 0;
-            const mineAt = Number(e.data?.updatedAt || e.at || 0);
+            const _sd = snap.exists() ? snap.data() : null;
+            const serverAt = Number(_sd?.updatedAt ||
+              _sd?.plan?.updatedAt || _sd?.plan?.importedAt || 0);
+            const mineAt = Number(e.data?.updatedAt ||
+              e.data?.plan?.updatedAt ||
+              e.data?.plan?.importedAt || e.at || 0);
+            // Exact-plan guard: a stale journaled plan must
+            // never overwrite a newer imported/edited server plan.
+            if (String(e.docId).startsWith("__plan_") &&
+                serverAt && mineAt && serverAt >= mineAt) {
+              ackOutbox(e.id); continue;
+            }
             if (serverAt > mineAt) { ackOutbox(e.id); continue; }
             if (e.kind !== "delete" && snap.exists() &&
                 serverAt === mineAt && mineAt) {
@@ -7149,6 +7200,7 @@ let seedMergeAttempted = false;
 // new items appear in Products/Add by themselves, once, for the
 // whole family. Deleted items do not come back.
 async function maybeMergeSeed() {
+  return; // v204: no auto seed writes on load (catalogue is on server)
   if (!state.user || !state.familyDocLoaded || !state.productsLoaded)
     return;
   if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
@@ -7900,6 +7952,17 @@ const isPlanMonthKey = (ym) =>
   /^(\d{4}-\d{2}|previous-[12])$/.test(String(ym || ""));
 async function saveMonthPlan(ym) {
   if (!isPlanMonthKey(ym)) throw new Error("Bad plan month: " + ym);
+  // v204 exact-plan guard: never overwrite a server plan from
+  // an unloaded/empty local state. Imported workbook plans are
+  // exact — a save needs the money snapshot loaded and a real
+  // lines array; anything else is refused, not written.
+  const _plan = state.monthPlans[ym];
+  if (!DEMO_MODE && (!state.moneyLoaded || !_plan ||
+      !Array.isArray(_plan.lines))) {
+    toast("⏳ Money still loading — plan not saved yet, try again");
+    throw new Error("plan-guard: money not loaded / no lines " + ym);
+  }
+  _plan.updatedAt = Date.now();
   await withSaveIndicator(async () => {
     if (DEMO_MODE) { demoStore.save(); render(); return; }
     await journaledSetDoc(docRef("money", PLAN_DOC_PREFIX + ym),
@@ -8043,15 +8106,31 @@ async function importBudgetData(data) {
         .filter(isPlanMonthKey), accounts: true, templates: true },
       () => withSaveIndicator(() => importBudgetData(data)));
   let count = 0, skippedFrozen = 0;
+  // v204: exact import guard — refuse a file whose months are
+  // mostly empty/short before touching any server plan.
+  const _valid = data.months.filter((m) =>
+    isPlanMonthKey(m.month) && Array.isArray(m.lines) &&
+    m.lines.length >= 20);
+  if (_valid.length < Math.max(1, data.months.length - 2))
+    throw new Error("Budget import looks incomplete (" +
+      _valid.length + "/" + data.months.length +
+      " full months) — nothing imported");
   for (const m of data.months) {
     if (!isPlanMonthKey(m.month) || !Array.isArray(m.lines)) continue;
+    // Never shrink an existing exact imported plan with a
+    // shorter/empty month from a wrong/partial file.
+    const _existing = state.monthPlans[m.month];
+    if (_existing?.importedAt && Array.isArray(_existing.lines) &&
+        m.lines.length < _existing.lines.length - 5) {
+      skippedFrozen++; continue;
+    }
     // A frozen month is never overwritten by an import.
     if (state.monthPlans[m.month] && isMonthFrozen(m.month)) {
       skippedFrozen++; continue;
     }
     const plan = { ...m, overallBudget:
       Number(m.overallBudget ?? m.sheetBudgetExpenses) || 0,
-      importedAt: Date.now() };
+      importedAt: Date.now(), updatedAt: Date.now() };
     if (Array.isArray(plan.lines))
       plan.lines = plan.lines.map((l) => {
         const { budgetFormulaPattern, actualFormulaPattern, ...rest } = l;

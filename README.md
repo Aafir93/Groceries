@@ -1,4 +1,6 @@
-# Our Family Basket — v203 (full v106 restored, fresh sync core)
+# Our Family Basket — v204 (full v106 restored, fresh sync core)
+
+v204: seed journal entries dropped, auto seed writes stopped, exact Money plan guard/import restored, old-persistence assertion ignored with journal replay on memory cache.
 
 Exactly the v106 appearance, features and figures. Only the sync
 core is fresh: Firestore memory cache only (no IndexedDB layer),
