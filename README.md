@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v104:** Live status is based on server snapshots + the outbox journal only — stale `hasPendingWrites` metadata (seen as "pending family, products" with no journal entry and no write error) no longer pins the header on Syncing…; it is shown only as a `metadata-pending` diagnostic in the header badge title and owner Bank line. Syncing… means the journal holds an un-acked write; Live means every relevant collection has a server snapshot and the journal is empty.
+>
 > **v103:** Family/products pending requeue stopped — exact sync write errors are surfaced (toast once per label+code, header badge title, owner Bank diagnostic: pending collections, journal entries, last error) instead of swallowed into console. Outbox journal coalesces to one entry per document, replay skips writes still in flight and backs off failures (attempts/error recorded on the entry); food-pool mirror, seed merge/marker, category segregation and pending categories/budget writes back off instead of requeueing the identical failing write every load.
 >
 > **v102:** No more unchanged writes on load — food-pool mirror and category list compare canonically (Firestore key order made JSON.stringify mismatch every load, rewriting the family doc and pinning "pending family/products"); seed marker writes only when the seed version advances, seed items use deterministic ids, and unchanged generic edits write nothing. Pending now means a real edit only.

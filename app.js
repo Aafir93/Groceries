@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v103";
+const APP_VERSION = "v104";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -492,10 +492,14 @@ function beginSave() {
   // that hid phone->PC sync failures. Header shows Syncing…
   // until Firestore acks (snapshot hasPendingWrites clears).
   saveStuckTimer = setTimeout(() => {
-    if (savePending) {
+    if (!savePending) return;
+    // v104: same basis as the header — Syncing… only while the
+    // journal holds an un-acked write. A hung non-journaled
+    // save promise clears the pill without claiming "Saved".
+    if (outboxPendingCount() > 0)
       setSaveIndicator("Syncing…", "saving");
-      renderNet();
-    }
+    else setSaveIndicator("");
+    renderNet();
   }, SAVE_INDICATOR_TIMEOUT_MS);
   renderNet();
 }
@@ -793,6 +797,19 @@ function bindAutoSaveForm(form, collect, save) {
 }
 const autoSaveHintHtml = "";
 
+// ---------- v104: Live = server snapshots + journal only ----------
+// v104: diagnostic showed "pending family, products" metadata
+// with NO journal entry and NO write error, yet the header sat
+// on Syncing… (v101 counted hasPendingWrites stamps forever).
+// That metadata stamp is stale/unactionable on its own: every
+// real generic write is journaled before it is sent and leaves
+// the journal only on ack, and failures surface as errors
+// (v103). So the header now ignores hasPendingWrites stamps:
+// Syncing… only while the outbox journal holds an un-acked
+// write; Live once every relevant collection has delivered a
+// server snapshot and the journal is empty. Pending metadata
+// is still named in the badge title / Bank diagnostic as
+// "metadata-pending" for diagnosis, but never blocks Live.
 // ---------- v100: all-tabs live-sync status + reconnect ----------
 // v100: header still said Syncing… on v99. Diagnosis: ONE
 // collection's hasPendingWrites stamp can stay pending long
@@ -841,8 +858,6 @@ let lastSharedResubscribeAt = 0;
 let subscribedAt = 0; // when current listeners were (re)started
 let pendingWritesCheckGen = 0;
 let pendingWritesChecking = false;
-const PENDING_SYNC_WINDOW_MS = 10000; // v100: recent-write window
-let pendingSyncExpiryTimer = null;
 // v103: exact write errors, surfaced — never swallowed. Auto
 // writes (food-pool mirror, category list, seed merge, category
 // segregation, outbox replay) used to fail into console.warn
@@ -901,31 +916,8 @@ function stampSync(name, snap) {
       moneyRetryAttempt = 0;
     }
   }
-  if (pending) {
-    checkPendingWritesSettled();
-    schedulePendingSyncExpiry();
-  }
+  if (pending) checkPendingWritesSettled();
   renderNet();
-}
-// v100: when the 10s recent-write window closes, re-render the
-// header even if no new snapshot arrives — otherwise Syncing…
-// would sit there until the next snapshot/render.
-function schedulePendingSyncExpiry() {
-  clearTimeout(pendingSyncExpiryTimer);
-  const now = Date.now();
-  const deadlines = ALL_SYNC_COLLECTIONS
-    .filter((n) => state.sync[n]?.pending &&
-      (n !== "money" || state.role === "owner"))
-    .map((n) => (state.sync[n].pendingSince || now) +
-      PENDING_SYNC_WINDOW_MS);
-  if (lastLocalWriteAt)
-    deadlines.push(lastLocalWriteAt + PENDING_SYNC_WINDOW_MS);
-  const next = Math.min(...deadlines.filter((t) => t > now));
-  if (!Number.isFinite(next)) return;
-  pendingSyncExpiryTimer = setTimeout(() => {
-    pendingSyncExpiryTimer = null;
-    renderNet();
-  }, next - now + 50);
 }
 // v100: which collections are pending right now (diagnosis),
 // regardless of age. Money counts for the owner only.
@@ -941,15 +933,16 @@ function pendingSyncDetail(now = Date.now()) {
     return n + " " + age + "s";
   }).join(", ");
 }
-// v100: Syncing… only for a RECENT write (<10s). An older
-// pending stamp is stale: it no longer blocks Live once every
-// collection has a server snapshot (see sharedSyncStatus).
-function anySyncPending(now = Date.now()) {
-  // v101 honest pending: an un-acked write is Syncing… however
-  // long it takes. The v100 10s window masked phone writes that
-  // had not reached the server (PC never saw them).
-  return pendingSyncCollections().length > 0 ||
-    outboxPendingCount() > 0 || savePending > 0;
+// v104: Syncing… is based on the journal only. A
+// hasPendingWrites metadata stamp with no journal entry and
+// no error (seen for family/products) is stale and must not
+// block Live; a real un-acked generic write is always in the
+// journal until Firestore acks it. savePending (a write
+// promise in flight this session) likewise no longer pins
+// the header — the save pill still reports that edit, and
+// beforeunload still warns while either is outstanding.
+function anySyncPending() {
+  return outboxPendingCount() > 0;
 }
 function allServerSnapshots() {
   return SHARED_SYNC_COLLECTIONS
@@ -1006,14 +999,11 @@ function sharedSyncStatus() {
   if (state.sharedSyncError ||
       (state.role === "owner" && state.moneySyncError))
     return "Reconnecting…";
-  // v100: Syncing… only while a write is recent (<10s). A
-  // pending stamp older than that is stale and must not pin
-  // the header: if every collection has a server snapshot the
-  // status is Live; otherwise it is still Connecting….
-  if (anySyncPending()) {
-    checkPendingWritesSettled();
-    return "Syncing…";
-  }
+  // v104: Live = every relevant collection has a server
+  // snapshot AND the journal is empty. Stale hasPendingWrites
+  // metadata (family/products, no journal, no error) is
+  // ignored here and only shown as a diagnostic label.
+  if (anySyncPending()) return "Syncing…";
   return allServerSnapshots() ? "Live" : "Connecting…";
 }
 
@@ -1190,7 +1180,7 @@ function renderNet() {
     const journalDetail = outboxDetail();
     badge.title = status
       ? "All tabs sync: " + status +
-        (pendingDetail ? " · pending: " + pendingDetail : "") +
+        (pendingDetail ? " · metadata-pending: " + pendingDetail : "") +
         (journalDetail ? " · journal: " + journalDetail : "") +
         (errDetail ? " · error: " + errDetail : "") +
         (waiting.length ? " · waiting server: " + waiting.join(", ") : "")
@@ -10064,7 +10054,7 @@ function accountsDiagnosticHtml() {
     `${esc(APP_VERSION)} · workspace ${esc(state.familyId || "—")} · ` +
     `${esc(state.role || "—")} · ${esc(state.user?.username || "—")} · ` +
     `accounts ${esc(acctState)} · sync ${esc(syncState || "—")}` +
-    (syncDetail ? ` · pending ${esc(syncDetail)}` : "") +
+    (syncDetail ? ` · metadata-pending ${esc(syncDetail)}` : "") +
     (typeof outboxDetail === "function" && outboxDetail()
       ? ` · journal ${esc(outboxDetail())}` : "") +
     (typeof syncWriteErrorDetail === "function" &&
