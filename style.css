@@ -2424,3 +2424,13 @@ html[data-theme="dark"] .grocery-tabs button.active{background:#147a4d;
 .money-month-nav .month-pill-tag{padding:1px 6px}
 @media(max-width:380px){
   .money-month-nav .month-pill-tag{display:none}}
+
+/* v212: Money totals under their particular section — plain
+   TOTAL row under the items, no separate total box/input. */
+.bva-total-under{font-weight:800;border-top:2px solid var(--border,#cfe6d8);background:var(--surface-2,#f4f7f5)}
+.bva-grand-total{border-top:3px double var(--border,#cfe6d8)}
+.bva-starting-row{font-weight:700;border-top:0;border-bottom:1px dashed var(--border,#d8e2da);background:transparent}
+button.bva-total-click{width:100%;text-align:left;font:inherit;color:inherit;cursor:pointer;border-left:0;border-right:0;border-bottom:0}
+.money-tally-under{margin:8px 0 2px}
+html[data-theme="dark"] .bva-total-under{background:#242e35}
+html[data-theme="dark"] .bva-starting-row{background:transparent}

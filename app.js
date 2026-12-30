@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v211";
+const APP_VERSION = "v212";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -8348,8 +8348,10 @@ const groupInMoneyTab = (groupKey) => {
 };
 function moneyCatTabsHtml(ym, s, part = "both") {
   const t = moneyCatTab();
+  // v212: no separate total box/bar above the sections — every
+  // total is a plain TOTAL row under its particular section.
   let summary = "";
-  if (t.groups) {
+  if (false && t.groups) {
     let budget = 0, actual = 0;
     const plan = s.plan;
     if (plan?.lines?.some((l) => l.row)) {
@@ -8838,37 +8840,104 @@ function budgetVsActualHtml(ym, s) {
       (!q || String(l.sub).toLowerCase().includes(q) ||
        moneyDisplayName(l.sub, { customKey: customLineKey(l) })
          .toLowerCase().includes(q)));
-  const groupFooter = (g) => {
+  // v212: TOTAL row under its particular section — plain row,
+  // never a separate box and never an input.
+  const totalRow = (label, v, cls = "") => {
+    const b = Number(v?.budget) || 0, a = Number(v?.actual) || 0;
+    const bal = b - a;
+    return `<div class="bva-row bva-subtotal bva-total-under ${cls}">
+      <span class="bva-name">${esc(label)}</span>
+      <span class="bva-cell">${mny(b)}</span>
+      <span class="bva-cell">${mny(a)}</span>
+      <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
+    </div>`;
+  };
+  const customsHtml = (g) => !g || g.type === "transfer" ? ""
+    : customsFor(g.key).map(customRowHtml).join("");
+  const customsTotal = (g) => !g ? null : customsFor(g.key).reduce(
+    (t, l) => ({ budget: t.budget + (Number(l.budget) || 0),
+                 actual: t.actual + customActualTotal(ym, l) }),
+    { budget: 0, actual: 0 });
+  const newItemBtn = (g) => {
     if (!g || g.type === "transfer") return "";
     const draftHere = state.newItemDraft?.ym === ym &&
       state.newItemDraft?.group === g.key;
-    return customsFor(g.key).map(customRowHtml).join("") +
-      (draftHere ? newItemDraftHtml(ym) : "") +
+    return (draftHere ? newItemDraftHtml(ym) : "") +
       `<div class="new-item-row">
         <button type="button" class="btn btn-small btn-ghost"
           data-new-item="${esc(g.key)}">＋ New</button>
       </div>`;
   };
-  const groupCard = (title, g, rows) =>
+  const allTab = moneyCatTab().key === "all" && !q;
+  // Grand totals live under their last component section:
+  // Total Income under Loan (Income + Loan), Total Expenses +
+  // End Balance + In hand/Tally under Bank Transfer.
+  const grandIncomeHtml = () => allTab
+    ? totalRow("TOTAL — Total Income", comp[3], "bva-grand-total") : "";
+  const grandExpensesHtml = () => {
+    if (!allTab) return "";
+    const inHand = inHandTotal(), tally = tallyVariance();
+    return budgetAdjustmentHtml(ym, s) +
+      totalRow("TOTAL — Total Expenses", comp[4], "bva-grand-total") +
+      `<button type="button" class="bva-row bva-subtotal bva-total-under bva-grand-total bva-total-click"
+        data-end-balance-month="${esc(ym)}"
+        title="Tap: Total Expenses breakdown">
+        <span class="bva-name">End Balance ›</span>
+        <span class="bva-cell">${mny(comp[5]?.budget || 0)}</span>
+        <span class="bva-cell">${mny(comp[5]?.actual || 0)}</span>
+        <span class="bva-cell">${mny((comp[5]?.budget || 0) -
+          (comp[5]?.actual || 0))}</span></button>` +
+      `<button type="button" class="money-tally-compact money-tally-under ${
+        tally == null ? "" : Math.abs(tally) > 0.005
+          ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}"
+        data-goto-bank title="Bank tab — accounts & balances">
+        <span>💵 In hand <strong>${inHand == null ? "—" :
+          mny(inHand, " SAR")}</strong></span>
+        <span>⚖️ Tally <strong class="${tally == null ? "" :
+          tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
+          tally == null ? "—" : mnySigned(tally, " SAR")}</strong>
+          ${tally != null && Math.abs(tally) <= 0.005
+            ? "<small>✓</small>" : ""} ›</span></button>`;
+  };
+  const groupCard = (title, g, rows, totals = "") =>
     `<div class="card money-budget-card">
       <div class="budget-head"><span>${esc(title)}</span></div>
-      ${head}${rows}${groupFooter(g)}</div>`;
+      ${head}${rows}${customsHtml(g)}${totals}${newItemBtn(g)}</div>`;
 
   let html = "";
   const shownGroups = new Set();
   if (plan && Array.isArray(plan.lines) &&
       plan.lines.some((l) => l.row)) {
     // Every sheet row, in sheet order, grouped as in the sheet.
-    let currentGroup = null, currentKey = null, rows = "";
+    let currentGroup = null, currentKey = null, rows = "", totals = "";
     const flush = () => {
-      if (currentGroup && rows && groupInMoneyTab(currentKey)) {
+      if (currentGroup && (rows || totals) && groupInMoneyTab(currentKey)) {
         const g = currentKey === "loan" ? null
           : moneyGroupByKey(currentKey) ||
           allMoneyGroups().find((x) => x.name === currentGroup);
         if (g) shownGroups.add(g.key);
-        html += groupCard(currentGroup, g, rows);
+        // v212: section TOTAL under its items (+ customs), then
+        // grand total under its last component section.
+        let t = totals;
+        if (!t && g && !q) {
+          const sr = Object.entries(SUBTOTAL_GROUP)
+            .find(([, grp]) => grp === g.key)?.[0];
+          if (sr) t = totalRow("TOTAL — " + g.name, comp[sr]);
+          else if (g.key === "wedding")
+            t = totalRow("TOTAL — Wedding", comp[97]);
+          else if (customsFor(g.key).length)
+            t = totalRow("TOTAL — " + g.name, customsTotal(g));
+        }
+        if (currentKey === "loan")
+          t = totalRow("TOTAL — Loan", comp[49]) + grandIncomeHtml();
+        if (currentKey === "transfer")
+          t = totalRow("TOTAL — Bank Transfer", comp[141]) +
+            grandExpensesHtml();
+        const startRow = currentKey === "income" && allTab
+          ? totalRow("Starting", comp[2], "bva-starting-row") : "";
+        html += groupCard(currentGroup, g, startRow + rows, t);
       }
-      rows = "";
+      rows = ""; totals = "";
     };
     let loanLineInserted = false;
     let transferLineInserted = false;
@@ -8904,7 +8973,7 @@ function budgetVsActualHtml(ym, s) {
         }
         continue;
       }
-      if (q && !String(l.sub).toLowerCase().includes(q) &&
+      if (q && !l.isSubtotal && !String(l.sub).toLowerCase().includes(q) &&
           !moneyDisplayName(l.sub, { row: l.row || null,
             customKey: l.custom ? customLineKey(l) : null })
             .toLowerCase().includes(q) &&
@@ -8942,9 +9011,14 @@ function budgetVsActualHtml(ym, s) {
           data-del-plan-line="${esc(ym)}|${esc(l.group)}|${esc(l.sub)}"
           aria-label="Remove item">🗑️</button>`;
       const dispName = l.row === 136 ? "SL Bank Charge" : l.sub;
-      rows += rowHtml(dispName, l.row,
-        { cls: l.isSubtotal ? "bva-subtotal" : "", editable, extra,
-          item: l.isSubtotal ? null : { name: dispName, group: l.group,
+      if (l.isSubtotal) {
+        // Held back so the TOTAL sits under every item + custom
+        // item of this section, not above the custom items.
+        totals += totalRow(/^total/i.test(dispName) ? dispName
+          : "TOTAL — " + dispName, comp[l.row]);
+      } else rows += rowHtml(dispName, l.row,
+        { cls: "", editable, extra,
+          item: { name: dispName, group: l.group,
             groupName: l.groupName, type: l.type } });
     }
     flush();
@@ -8959,7 +9033,9 @@ function budgetVsActualHtml(ym, s) {
           (state.newItemDraft?.ym === ym &&
            state.newItemDraft?.group === g.key)) {
         shownGroups.add(g.key);
-        html += groupCard(g.emoji + " " + g.name, g, "");
+        html += groupCard(g.emoji + " " + g.name, g, "",
+          customsFor(g.key).length
+            ? totalRow("TOTAL — " + g.name, customsTotal(g)) : "");
       }
     }
     // One clear ＋ New item entry point under the table too.
@@ -8978,20 +9054,31 @@ function budgetVsActualHtml(ym, s) {
     if (!groupInMoneyTab(g.key)) continue;
     if (g.key === "loan") {
       html += groupCard(g.emoji + " " + g.name, null,
-        loanOneLineHtml(ym, s));
+        loanOneLineHtml(ym, s),
+        totalRow("TOTAL — Loan", comp[49]) + grandIncomeHtml());
       continue;
     }
     if (g.type === "transfer") {
       if (groupInMoneyTab("transfer"))
         html += groupCard(g.emoji + " " + g.name, null,
-          transferOneLineHtml(ym, s));
+          transferOneLineHtml(ym, s),
+          totalRow("TOTAL — Bank Transfer", comp[141]) +
+            grandExpensesHtml());
       continue;
     }
     const subs = g.subs.filter((sub) =>
       !q || sub.toLowerCase().includes(q));
     if (!subs.length && !customsFor(g.key).length &&
         state.newItemDraft?.group !== g.key) continue;
-    html += groupCard(g.emoji + " " + g.name, g,
+    const sr = Object.entries(SUBTOTAL_GROUP)
+      .find(([, grp]) => grp === g.key)?.[0];
+    const secTotal = sr ? totalRow("TOTAL — " + g.name, comp[sr])
+      : g.key === "wedding" ? totalRow("TOTAL — Wedding", comp[97])
+      : customsFor(g.key).length
+        ? totalRow("TOTAL — " + g.name, customsTotal(g)) : "";
+    const startRow = g.key === "income" && allTab
+      ? totalRow("Starting", comp[2], "bva-starting-row") : "";
+    html += groupCard(g.emoji + " " + g.name, g, startRow +
       subs.map((sub) => {
         if (sub === "Internal Bank Charge") { if (true) return "";
           const it = internalChargeItem(ym);
@@ -9015,7 +9102,7 @@ function budgetVsActualHtml(ym, s) {
         return r ? rowHtml(sub, r, { editable: true,
           item: { name: sub, group: g.key, groupName: g.name,
                   type: g.type } }) : "";
-      }).join(""));
+      }).join(""), secTotal);
   }
   return html;
 }
@@ -11419,6 +11506,11 @@ function endBalanceHeroHtml(ym, s) {
 // Budget Adjustment pending/confirmed label / Total in hand +
 // Variance tally (v60, compact, tap -> Bank).
 function moneySummaryCardHtml(ym, s) {
+  // v212: no separate Summary/total box. Starting sits in the
+  // Income section, Total Income under Loan, Total Expenses /
+  // End Balance / In hand+Tally under Bank Transfer, and every
+  // section TOTAL under its own items (budgetVsActualHtml).
+  return "";
   if (moneyCatTab().key !== "all") return "";
   const future = isFutureMonth(ym);
   const main = future ? s.endBalance.budget : s.endBalance.actual;
