@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v102:** No more unchanged writes on load — food-pool mirror and category list compare canonically (Firestore key order made JSON.stringify mismatch every load, rewriting the family doc and pinning "pending family/products"); seed marker writes only when the seed version advances, seed items use deterministic ids, and unchanged generic edits write nothing. Pending now means a real edit only.
+>
 > **v97:** Shared Groceries & Dine Out live sync hardened both ways (owner ↔ editor): short header status (Live / Syncing… / Connecting… / Offline, Live only after server snapshots for family/products/items/history/dineout), shared listener errors resubscribe with backoff, returning to the app/coming online refreshes a stale stream, grocery adds use client-id optimistic docs so they cannot vanish before ack, and "Saved" is never claimed while a write is still pending. Firestore stays memory-only (v96); Money/Petrol/Loan/Bank remain owner-only.
 >
 > **v96:** Firestore IndexedDB persistence disabled entirely (memory-only cache) after the owner phone kept showing Bank balances "missing" from a stuck persistent cache; old Firestore persistence databases are deleted once on first v96 load (Firebase Auth login preserved), and owner balances load from the server snapshot on each cold start. Trade-off: Firestore data no longer loads offline.

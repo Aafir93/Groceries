@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v101";
+const APP_VERSION = "v102";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -1359,6 +1359,29 @@ function syncVersionVisibility() {
 // finger-down and click — taps were lost ("all freeze"). Identical
 // data now never re-renders, and real changes coalesce briefly.
 const snapSigs = {};
+// v102: canonical deep-equal (object key order ignored).
+// Firestore returns map keys in its own order, so a plain
+// JSON.stringify compare of a locally-built object (food-pool
+// mirror, category list) NEVER matched the stored copy — the
+// app rewrote the family doc on every load, pinning
+// "pending family" forever. Only real changes may write.
+function sameData(a, b) {
+  if (a === b) return true;
+  if (typeof a === "number" && typeof b === "number")
+    return Number.isFinite(a) && Number.isFinite(b) &&
+      Math.abs(a - b) < 0.000001;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object")
+    return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a))
+    return a.length === b.length &&
+      a.every((v, i) => sameData(v, b[i]));
+  const ka = Object.keys(a).filter((k) => a[k] !== undefined);
+  const kb = Object.keys(b).filter((k) => b[k] !== undefined);
+  return ka.length === kb.length &&
+    ka.every((k) => Object.prototype.hasOwnProperty.call(b, k) &&
+      sameData(a[k], b[k]));
+}
 function snapChanged(name, docs) {
   const sig = JSON.stringify(docs);
   if (snapSigs[name] === sig) return false;
@@ -1974,6 +1997,11 @@ async function updateDocById(collection, id, patch) {
   // NEVER touch them (a stray id here could wipe bank balances).
   if (isReservedDocId(collection, id))
     throw new Error("Reserved document: " + id);
+  // v102: unchanged edit = no write, no journal, no pending.
+  const currentDoc = (state[collection] || [])
+    .find((d) => d.id === id);
+  if (currentDoc && Object.entries(patch).every(
+      ([k, v]) => sameData(currentDoc[k], v))) return;
   patch = { ...patch, updatedAt: Date.now(),
             updatedBy: state.user ? state.user.username : "" };
   await withSaveIndicator(async () => {
@@ -3239,6 +3267,14 @@ function groupTitleHtml(key, extra = "") {
 }
 
 async function saveCategories(list) {
+  // v102: unchanged category list = no family-doc write.
+  const storedCats = (Array.isArray(state.categories) &&
+                      state.categories.length)
+    ? state.categories.map((c) => typeof c === "string"
+        ? { name: c, emoji: CATEGORY_EMOJI[catKey(c)] || "🛒" }
+        : { name: c.name, emoji: c.emoji || "🛒" })
+    : null;
+  if (storedCats && sameData(storedCats, list)) return true;
   state.categories = list;
   render();
   if (DEMO_MODE) { demoStore.save(); setSaveIndicator("✓ Saved", "saved", 1800); return true; }
@@ -3656,8 +3692,8 @@ async function segregateGroceries() {
       .some((x) => COMBINED_CATEGORIES.has(
         String(x.category || "").trim().toLowerCase()));
     const newList = segregatedCategoryList(keepProduce);
-    const listChanged = JSON.stringify(newList) !==
-      JSON.stringify((Array.isArray(state.categories) &&
+    const listChanged = !sameData(newList,
+      (Array.isArray(state.categories) &&
                       state.categories.length)
         ? state.categories.map((c) => typeof c === "string"
             ? { name: c, emoji: CATEGORY_EMOJI[catKey(c)] || "🛒" }
@@ -5044,6 +5080,8 @@ function foodSplitDisplay(ym, st = foodPoolStatus(ym)) {
            splitUnavailable: !splitKnown && knownG === 0 && knownD === 0 && combined !== 0 };
 }
 let foodMirrorWriting = false;
+let lastFoodMirrorAttemptSig = null;
+let lastFoodMirrorAttemptAt = 0;
 const foodBaselineAttempted = new Set();
 // Capture baselines for imported current/future plans that lack
 // one, then keep the family-doc pool mirror in sync (owner only).
@@ -5090,12 +5128,13 @@ function syncFoodPoolMirror() {
       Number(oldMir.foodUnfrozenUntil) || 0);
     if (fcAt) freezeFields.foodConfirmedAt = fcAt;
     if (fuUntil) freezeFields.foodUnfrozenUntil = fuUntil;
-    months[ym] = { ...freezeFields, budget: d.budget, sheetBase: d.sheetBase,
+    months[ym] = { ...freezeFields, budget: round2(d.budget),
+      sheetBase: round2(d.sheetBase),
       // Past imported months: sheet actual is authoritative, so
       // baseline = app totals (delta 0) and spent = sheet+manual.
-      groceriesBaseline: past ? d.groceries : d.groceriesBaseline,
-      dineoutBaseline: past ? d.dineout : d.dineoutBaseline,
-      manual: d.manual };
+      groceriesBaseline: round2(past ? d.groceries : d.groceriesBaseline),
+      dineoutBaseline: round2(past ? d.dineout : d.dineoutBaseline),
+      manual: round2(d.manual) };
   }
   const cur = months[currentMonthKey()];
   const mirror = { month: currentMonthKey(), budget: cur.budget,
@@ -5103,8 +5142,19 @@ function syncFoodPoolMirror() {
     groceriesBaseline: cur.groceriesBaseline,
     dineoutBaseline: cur.dineoutBaseline, manual: cur.manual,
     months };
-  if (JSON.stringify(state.foodPool) === JSON.stringify(mirror))
-    return;
+  // v102: canonical compare — key order/float noise in the
+  // stored mirror must not rewrite the family doc every load.
+  // Legacy fields are checked too, so a stale legacy budget
+  // still gets its one correcting write.
+  if (sameData(state.foodPool, mirror) &&
+      Math.abs((Number(state.groceryBudget) || 0) -
+               (mirror.budget || 0)) < 0.005 &&
+      !(Number(state.dineoutBudget) || 0)) return;
+  const mirrorSig = JSON.stringify(mirror);
+  if (mirrorSig === lastFoodMirrorAttemptSig &&
+      Date.now() - lastFoodMirrorAttemptAt < 60000) return;
+  lastFoodMirrorAttemptSig = mirrorSig;
+  lastFoodMirrorAttemptAt = Date.now();
   state.foodPool = mirror;
   // Legacy fields double as a fallback mirror for older app
   // versions / un-published rules: groceryBudget = pool budget.
@@ -6589,14 +6639,20 @@ async function addMissingSeed(markVersion, minSeedVersion = 0) {
   for (let i = 0; i < fresh.length; i += 350) {
     const batch = fb.fsMod.writeBatch(fb.db);
     for (const p of fresh.slice(i, i + 350)) {
-      batch.set(docRef("products", uid()),
+      // Deterministic id: two devices merging at once (or a
+      // retry) write the SAME doc instead of duplicates.
+      const seedId = "seed_" + normalizeItemName(p.name)
+        .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+      batch.set(docRef("products", seedId || uid()),
         { shop: "", price: "", boughtCount: 0, ...p,
           updatedAt: Date.now(),
           updatedBy: state.user.username });
     }
     await batch.commit();
   }
-  if (markVersion) {
+  // v102: marker write only when the version actually
+  // advances — never an unchanged products write per load.
+  if (markVersion && state.seedVersion < SEED_VERSION) {
     try {
       await fb.fsMod.setDoc(docRef("products", SEED_MARKER_ID),
         { seedVersion: SEED_VERSION, hidden: true });
