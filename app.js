@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v213";
+const APP_VERSION = "v214";
 const SEED_VERSION = 5;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -4115,30 +4115,95 @@ function availableMoneyMonths() {
 // freeze (frozenSlRate) so a later rate edit never moves a
 // frozen month's linked SL budget; open forecast months keep
 // following the live rate.
+// v214: a month stays OPEN through its own month AND the first
+// 7 days of the next month, then auto-freezes — unless the owner
+// explicitly tapped Confirm & Freeze earlier. Root cause of
+// "December freezes every refresh": a stale legacy confirmedAt
+// (30 Dec incident) survived in the plan / foodPool mirror, was
+// checked BEFORE the current-month/grace rule, and
+// syncFoodPoolMirror kept re-stamping it from the old mirror
+// forever — so Unfreeze + re-import looked open once, then every
+// refresh froze again. Now only an explicit Confirm & Freeze
+// (freezeExplicitAt, set by setMonthFreeze from v214) freezes a
+// current/grace month early; legacy confirmedAt on a month that
+// is still current or in its 7-day grace is ignored and cleaned
+// (healStaleCurrentFreeze). Older past months keep legacy
+// confirmed = frozen, so history/adjustment chains never move.
+function freezeExplicitAt(ym) {
+  const plan = state.monthPlans[ym] || {};
+  const mir = (typeof foodPoolMirrorEntry === "function")
+    ? (foodPoolMirrorEntry(ym) || {}) : {};
+  return Math.max(Number(plan.freezeExplicitAt) || 0,
+    Number(mir.foodFreezeExplicitAt) || 0);
+}
+function monthAutoFreezeAt(ym) {
+  if (!/^\d{4}-\d{2}$/.test(ym)) return 0;
+  const [y,m]=ym.split("-").map(Number);
+  return new Date(y,m,8).getTime(); // 00:00 on the 8th of next month
+}
 function monthFreezeInfo(ym) {
   const plan = state.monthPlans[ym] || {};
   const mir = (typeof foodPoolMirrorEntry === "function")
     ? (foodPoolMirrorEntry(ym) || {}) : {};
-  const confirmedAt = Math.max(Number(plan.confirmedAt) || 0,
-    Number(plan.foodConfirmedAt) || 0,
-    Number(mir.foodConfirmedAt) || 0);
+  if (!/^\d{4}-\d{2}$/.test(ym))
+    return { frozen:true, confirmed:false, reason:"history" };
   const unfrozenUntil = Math.max(Number(plan.unfrozenUntil) || 0,
     Number(plan.foodUnfrozenUntil) || 0,
     Number(mir.foodUnfrozenUntil) || 0);
+  const explicitAt = freezeExplicitAt(ym);
+  const legacyAt = Math.max(Number(plan.confirmedAt) || 0,
+    Number(plan.foodConfirmedAt) || 0,
+    Number(mir.foodConfirmedAt) || 0);
+  const freezeAt = monthAutoFreezeAt(ym);
+  const inGraceOrCurrent = Date.now() < freezeAt;
+  // Explicit Confirm & Freeze freezes early, any month.
+  // Legacy confirmed only counts once the grace has passed.
+  const confirmedAt = explicitAt ||
+    (inGraceOrCurrent ? 0 : legacyAt);
   if (confirmedAt && !(unfrozenUntil > confirmedAt &&
       Date.now() < unfrozenUntil))
-    return { frozen:true, confirmed:true, reason:"confirmed" };
-  if (!/^\d{4}-\d{2}$/.test(ym))
-    return { frozen:true, confirmed:false, reason:"history" };
+    return { frozen:true, confirmed:true, reason:"confirmed",
+             freezeAt };
   if (ym >= currentMonthKey())
-    return { frozen:false, confirmed:false, reason:"open" };
-  const [y,m]=ym.split("-").map(Number);
-  const freezeAt = new Date(y,m,8).getTime(); // 7 days after month end
+    return { frozen:false, confirmed:false, reason:"open",
+             freezeAt };
   if (unfrozenUntil && Date.now() < unfrozenUntil)
     return { frozen:false, confirmed:false, reason:"unfrozen",
-             until:unfrozenUntil };
+             until:unfrozenUntil, freezeAt };
   return { frozen: Date.now()>=freezeAt, confirmed:false,
     reason: Date.now()>=freezeAt ? "auto" : "grace", freezeAt };
+}
+// Budget Adjustment is confirmed only by explicit Confirm &
+// Freeze while the month is current/in grace; a stale legacy
+// adjustmentConfirmedAt must not push it into next month
+// starting. Past months (grace over) keep the legacy chain.
+function isAdjustmentConfirmed(ym) {
+  const plan = state.monthPlans[ym] || {};
+  if (!plan.adjustmentConfirmedAt) return false;
+  if (freezeExplicitAt(ym)) return true;
+  return Date.now() >= monthAutoFreezeAt(ym);
+}
+// One-time cleanup: strip stale legacy freeze/adjustment stamps
+// from the CURRENT month plan (owner only, entries untouched) so
+// December cannot re-freeze on refresh, and cannot turn
+// "confirmed" by itself when January starts. The mirror is
+// rewritten from the plan by syncFoodPoolMirror (v214: plan is
+// the only freeze truth, old mirror never resurrects it).
+const staleFreezeHealAttempted = new Set();
+function healStaleCurrentFreeze() {
+  if ((!isOwner() && !DEMO_MODE) || !state.moneyLoaded) return;
+  const ym = currentMonthKey();
+  const plan = state.monthPlans[ym];
+  if (!plan || plan.freezeExplicitAt ||
+      staleFreezeHealAttempted.has(ym)) return;
+  const stale = ["confirmedAt","foodConfirmedAt",
+    "adjustmentConfirmedAt","frozenSlRate"]
+    .filter((k) => plan[k] != null);
+  if (!stale.length) return;
+  staleFreezeHealAttempted.add(ym);
+  for (const k of stale) delete plan[k];
+  Promise.resolve(saveMonthPlan(ym)).catch((e) =>
+    console.warn("stale freeze heal", e));
 }
 const isMonthFrozen=(ym)=>monthFreezeInfo(ym).frozen;
 // Groceries & Dine Out share the SAME month freeze as Money.
@@ -4174,10 +4239,12 @@ async function setMonthFreeze(ym, action){
   if(action==="unfreeze"){
     delete plan.confirmedAt; delete plan.adjustmentConfirmedAt;
     delete plan.foodConfirmedAt; delete plan.frozenSlRate;
+    delete plan.freezeExplicitAt;
     plan.unfrozenUntil=now+7*864e5;
     plan.foodUnfrozenUntil=plan.unfrozenUntil;
   } else {
     plan.confirmedAt=now; plan.foodConfirmedAt=now;
+    plan.freezeExplicitAt=now; // v214: explicit Confirm & Freeze
     if(action==="confirm") plan.adjustmentConfirmedAt=now;
     plan.frozenSlRate=slRate();
     delete plan.unfrozenUntil; delete plan.foodUnfrozenUntil;
@@ -4196,9 +4263,11 @@ async function setMonthFreeze(ym, action){
   const entry = { ...(pool.months[ym] || {}) };
   if (action === "unfreeze") {
     delete entry.foodConfirmedAt;
+    delete entry.foodFreezeExplicitAt;
     entry.foodUnfrozenUntil = plan.foodUnfrozenUntil;
   } else {
     entry.foodConfirmedAt = now;
+    entry.foodFreezeExplicitAt = now;
     delete entry.foodUnfrozenUntil;
   }
   pool.months[ym] = entry;
@@ -4949,8 +5018,7 @@ function computeAllMonths() {
     // untouched (budget chain, as in the sheet).
     let effPrevEnd = prevEnd;
     if (prevEnd && prevYm && !isFutureMonth(prevYm)) {
-      const confirmed =
-        !!state.monthPlans[prevYm]?.adjustmentConfirmedAt;
+      const confirmed = isAdjustmentConfirmed(prevYm);
       effPrevEnd = confirmed
         ? { budget: prevEnd.actual, actual: prevEnd.actual }
         : { budget: prevEnd.budget, actual: prevEnd.budget };
@@ -5072,11 +5140,11 @@ function moneySummary(ym) {
       // starting amount for display in the next month.
       nextStartingBudget: all[shiftMonth(ym, 1)]?.comp[2]?.budget
         ?? (comp[5]?.budget || 0),
-      nextStartingActual: state.monthPlans[ym]?.adjustmentConfirmedAt
+      nextStartingActual: isAdjustmentConfirmed(ym)
         ? (all[shiftMonth(ym, 1)]?.comp[2]?.budget
            ?? (comp[5]?.actual || 0)) : null,
-      pending: !state.monthPlans[ym]?.adjustmentConfirmedAt && !isFutureMonth(ym),
-      confirmed: !!state.monthPlans[ym]?.adjustmentConfirmedAt },
+      pending: !isAdjustmentConfirmed(ym) && !isFutureMonth(ym),
+      confirmed: isAdjustmentConfirmed(ym) },
     // Adjustment arriving FROM previous month into this month's
     // starting: pending (hidden, budget-only starting) until the
     // previous month is Confirm & Frozen.
@@ -5085,8 +5153,7 @@ function moneySummary(ym) {
       const prev = shiftMonth(ym, -1);
       if (isFutureMonth(prev) || !all[prev]) return null;
       const pe = all[prev].comp[5] || { budget: 0, actual: 0 };
-      const confirmed =
-        !!state.monthPlans[prev]?.adjustmentConfirmedAt;
+      const confirmed = isAdjustmentConfirmed(prev);
       return { prevMonth: prev, confirmed, pending: !confirmed,
         budgetEnd: pe.budget || 0, actualEnd: pe.actual || 0,
         carry: (pe.actual || 0) - (pe.budget || 0) };
@@ -5206,6 +5273,7 @@ function maybeFoodBaselineAndMirror() {
   if (!isOwner() && !DEMO_MODE) return;
   if (!state.historyLoaded || !state.dineoutLoaded ||
       !state.moneyLoaded) return;
+  healStaleCurrentFreeze(); // v214: current month stays open
   for (const [ym, plan] of Object.entries(state.monthPlans)) {
     if (!plan?.importedAt || plan.foodBaseline ||
         !isCurrentOrFutureMonth(ym) || isMonthFrozen(ym) ||
@@ -5237,11 +5305,20 @@ function syncFoodPoolMirror() {
     const oldMir = foodPoolMirrorEntry(ym) || {};
     const planF = state.monthPlans[ym] || {};
     const freezeFields = {};
-    const fcAt = Math.max(Number(planF.confirmedAt)||0, Number(planF.foodConfirmedAt)||0, Number(oldMir.foodConfirmedAt)||0);
+    // v214: plan is the ONLY freeze truth. The old mirror must
+    // never resurrect a stale confirmed stamp (that re-froze
+    // December on every refresh). Legacy stamps mirror only
+    // once the month's 7-day grace has passed.
+    void oldMir;
+    const explicitAt = Number(planF.freezeExplicitAt) || 0;
+    const legacyAt = Math.max(Number(planF.confirmedAt)||0,
+      Number(planF.foodConfirmedAt)||0);
+    const fcAt = explicitAt ||
+      (Date.now() >= monthAutoFreezeAt(ym) ? legacyAt : 0);
     const fuUntil = Math.max(Number(planF.unfrozenUntil) || 0,
-      Number(planF.foodUnfrozenUntil) || 0,
-      Number(oldMir.foodUnfrozenUntil) || 0);
+      Number(planF.foodUnfrozenUntil) || 0);
     if (fcAt) freezeFields.foodConfirmedAt = fcAt;
+    if (explicitAt) freezeFields.foodFreezeExplicitAt = explicitAt;
     if (fuUntil) freezeFields.foodUnfrozenUntil = fuUntil;
     months[ym] = { ...freezeFields, budget: d.budget, sheetBase: d.sheetBase,
       // Past imported months: sheet actual is authoritative, so
