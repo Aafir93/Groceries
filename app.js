@@ -54,8 +54,8 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v214";
-const SEED_VERSION = 5;
+const APP_VERSION = "v215";
+const SEED_VERSION = 6;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
@@ -6872,19 +6872,40 @@ async function addMissingSeed(markVersion, minSeedVersion = 0) {
   // in older builds when combined). Chunked under batch limits;
   // the version marker is best-effort AFTER items land, so a
   // marker hiccup can never fail the whole import.
-  for (let i = 0; i < fresh.length; i += 350) {
-    const batch = fb.fsMod.writeBatch(fb.db);
-    for (const p of fresh.slice(i, i + 350)) {
-      // Deterministic seed id: phone + PC restoring at the same
-      // time write the same doc, never duplicate catalogue rows.
-      const seedId = "seed_" + normalizeItemName(p.name)
-        .replace(/\s+/g, "_");
-      batch.set(docRef("products", seedId),
-        { shop: "", price: "", boughtCount: 0, ...p,
-          updatedAt: Date.now(),
-          updatedBy: state.user.username });
+  // v215 deterministic restore: sanitized stable IDs, small
+  // batches, no undefined fields (Firestore rejects a whole
+  // batch for one undefined value), per-doc fallback if a
+  // batch fails, and optimistic local rows so the catalogue
+  // is complete immediately while the snapshot catches up.
+  const seedDoc = (p) => ({
+    id: "seed_" + normalizeItemName(p.name)
+      .replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, ""),
+    data: { shop: "", price: "", boughtCount: 0, ...p,
+      updatedAt: Date.now(),
+      updatedBy: state.user.username || state.user.email ||
+        state.user.uid || "" }
+  });
+  const docs = fresh.map(seedDoc);
+  for (let i = 0; i < docs.length; i += 100) {
+    const chunk = docs.slice(i, i + 100);
+    try {
+      const batch = fb.fsMod.writeBatch(fb.db);
+      for (const d of chunk)
+        batch.set(docRef("products", d.id), d.data);
+      await batch.commit();
+    } catch (batchErr) {
+      console.warn("seed batch, per-doc fallback", batchErr);
+      const results = await Promise.allSettled(chunk.map((d) =>
+        fb.fsMod.setDoc(docRef("products", d.id), d.data)));
+      const failed = results.filter((r) => r.status === "rejected");
+      if (failed.length) throw failed[0].reason;
     }
-    await batch.commit();
+    for (const d of chunk)
+      if (!state.products.some((x) => x.id === d.id ||
+          normalizeItemName(x.name) ===
+            normalizeItemName(d.data.name)))
+        state.products.push({ id: d.id, ...d.data });
+    state.products.sort(byName);
   }
   if (markVersion) {
     try {
@@ -6908,7 +6929,16 @@ async function maybeMergeSeed() {
     return;
   if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
   if (seedMerging || seedMergeAttempted) return;
-  if (state.seedVersion >= SEED_VERSION) return;
+  // v215: broken-catalogue check BEFORE the version gate. Live
+  // All 551 / Electronics 0 proved the marker can already be
+  // stamped while items are missing; the old gate returned
+  // first and restore never ran.
+  const brokenNow = state.products.length > 0 &&
+    DEFAULT_CATEGORIES.some((key) =>
+      (window.SEED_PRODUCTS || []).some((p) => p.category === key) &&
+      !state.products.some((p) =>
+        catKey(p.category) === resolveCategoryKey(key)));
+  if (!brokenNow && state.seedVersion >= SEED_VERSION) return;
   seedMerging = true;
   seedMergeAttempted = true;
   try {
@@ -6925,11 +6955,7 @@ async function maybeMergeSeed() {
     // already stamped) is a broken partial import, not deletions.
     // Restore every missing seed item once (incl. Cable); a normal
     // catalogue keeps the baseline so deleted items stay deleted.
-    const brokenCatalogue = hadCatalogue && DEFAULT_CATEGORIES.some(
-      (key) => (window.SEED_PRODUCTS || []).some(
-        (p) => p.category === key) &&
-        !state.products.some(
-          (p) => catKey(p.category) === resolveCategoryKey(key)));
+    const brokenCatalogue = brokenNow;
     const baseline = brokenCatalogue ? 0
       : (state.seedVersion || (hadCatalogue ? 2 : 0));
     const added = await addMissingSeed(true, baseline);
@@ -6940,9 +6966,13 @@ async function maybeMergeSeed() {
       render();
     }
   } catch (err) {
-    // Leave seedVersion unstamped; next sign-in retries. The
-    // manual import button in Products/Add still works.
+    // v215: never give up for the session (old code set
+    // seedMergeAttempted forever, so one failed batch meant
+    // Electronics stayed 0 until re-login). Retry shortly;
+    // deterministic IDs make retries idempotent.
     console.error("maybeMergeSeed", err);
+    seedMergeAttempted = false;
+    setTimeout(() => maybeMergeSeed(), 5000);
   } finally {
     seedMerging = false;
   }
