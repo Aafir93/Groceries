@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v223";
+const APP_VERSION = "v224";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -1579,7 +1579,7 @@ function subscribeAll() {
   loadUndoStacks();
   if (DEMO_MODE) {
     const data = demoStore.load();
-    state.products = data.products || [];
+    state.products = dedupeProducts(data.products || []);
     state.items = data.items || [];
     state.history = data.history || [];
     state.dineout = data.dineout || [];
@@ -1753,9 +1753,8 @@ function subscribeAll() {
     const marker = docs.find((d) => d.id === SEED_MARKER_ID) ||
       docs.find((d) => d.id === LEGACY_SEED_MARKER_ID);
     state.seedVersion = marker ? (Number(marker.seedVersion) || 0) : 0;
-    state.products = docs.filter((d) =>
-      d.id !== SEED_MARKER_ID && d.id !== LEGACY_SEED_MARKER_ID)
-      .sort(byName);
+    state.products = dedupeProducts(docs.filter((d) =>
+      d.id !== SEED_MARKER_ID && d.id !== LEGACY_SEED_MARKER_ID));
     state.productsLoaded = true;
     segregateGroceries();
     maybeMergeSeed();
@@ -7019,6 +7018,34 @@ function bindProducts() {
       } catch (err) { toastExactError("Delete failed:", err); }
     }
   });
+}
+
+// v224 catalogue dedupe: older random-id seed imports plus the
+// deterministic seed_<name> restore left duplicate rows for the
+// same item (All 968 vs 767 seed + customs). Display/restore use
+// one canonical row per normalized name. Custom items with their
+// own names are always kept; among duplicates the row carrying
+// family edits (price/shop/bought count, non-seed id) wins, so
+// no custom data is hidden. Server docs are not deleted (rules
+// block product deletes); this is display + restore dedupe.
+function dedupeProducts(list) {
+  const score = (p) =>
+    (Number(p.price) > 0 ? 4 : 0) +
+    (String(p.shop || "").trim() ? 2 : 0) +
+    (Number(p.boughtCount) > 0 ? 2 : 0) +
+    (!String(p.id || "").startsWith("seed_") ? 3 : 0) +
+    (String(p.id || "").startsWith("seed_") ? 1 : 0);
+  const byKey = new Map();
+  for (const prod of list || []) {
+    const key = normalizeItemName(prod.name);
+    if (!key) continue;
+    const prev = byKey.get(key);
+    if (!prev || score(prod) > score(prev) ||
+        (score(prod) === score(prev) &&
+         (Number(prod.updatedAt) || 0) > (Number(prev.updatedAt) || 0)))
+      byKey.set(key, prod);
+  }
+  return [...byKey.values()].sort(byName);
 }
 
 // Seed items missing from the catalogue, by normalized name, so
