@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v224";
+const APP_VERSION = "v225";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -12147,43 +12147,69 @@ function loanPersonInfoHtml(p) {
 // from loan records when present, else from the plan months
 // (sheet history has months, not days).
 function loanTabInfoHtml(p, all, ym) {
+  // v225: balance given/taken WITH amounts + dates, always
+  // shown under the name in the Loan tab. Sources, in order:
+  // loan records, plain loan entries (not linked to a record),
+  // then plan months (sheet history has months, not days).
   const me = String(p.person).toLowerCase();
   const details = loanDetailRecords().filter((e) =>
     String(e.person || e.sub).toLowerCase() === me);
-  const fmtD = (t) => new Date(t).toLocaleDateString(undefined,
-    { day: "numeric", month: "short", year: "2-digit" });
+  const linkedIds = new Set(details.flatMap((e) =>
+    [e.id, e.linkedEntryId].filter(Boolean)));
+  const plain = state.money.filter((e) => e.type === "loan" &&
+    String(e.sub || e.person).toLowerCase() === me &&
+    !e.loanDetailId && !linkedIds.has(e.id))
+    .sort((a, b) => (a.date || 0) - (b.date || 0));
+  const fmtD = (t) => {
+    const d = new Date(t);
+    return isNaN(d) ? "" : d.toLocaleDateString(undefined,
+      { day: "numeric", month: "short", year: "2-digit" });
+  };
+  const amtOf = (e) => Math.abs(Number(e.amountSar ?? e.amount) || 0);
   const planFrom = /^\d{4}-\d{2}$/.test(ym || "") &&
       ym > currentMonthKey() ? ym : currentMonthKey();
   let taken = "", give = "", paidDate = "";
-  const actualTakes = details.filter((e) =>
-    e.kind === "borrowed" && e.status !== "forecast");
-  if (actualTakes.length)
-    taken = fmtD(actualTakes[actualTakes.length - 1].date);
+  const takes = [
+    ...details.filter((e) => e.kind === "borrowed" &&
+      e.status !== "forecast")
+      .map((e) => ({ date: e.date, amt: amtOf(e) })),
+    ...plain.filter((e) => e.direction === "borrowed")
+      .map((e) => ({ date: e.date, amt: amtOf(e) }))]
+    .sort((a, b) => (a.date || 0) - (b.date || 0));
+  if (takes.length) { const t = takes[takes.length - 1];
+    taken = `${mny(t.amt)} · ${fmtD(t.date)}`; }
+  const pays = [
+    ...details.filter((e) => e.kind === "repayment" &&
+      e.status !== "forecast")
+      .map((e) => ({ date: e.date, amt: amtOf(e) })),
+    ...plain.filter((e) => e.direction !== "borrowed")
+      .map((e) => ({ date: e.date, amt: amtOf(e) }))]
+    .sort((a, b) => (a.date || 0) - (b.date || 0));
+  if (pays.length) paidDate = fmtD(pays[pays.length - 1].date);
   const plannedGives = details.filter((e) =>
     e.kind === "repayment" && e.status === "forecast" &&
     (e.month || monthKeyOf(e.date || 0)) >= planFrom);
-  if (plannedGives.length) give = fmtD(plannedGives[0].date);
-  const actualPays = details.filter((e) =>
-    e.kind === "repayment" && e.status !== "forecast");
-  if (actualPays.length)
-    paidDate = fmtD(actualPays[actualPays.length - 1].date);
+  if (plannedGives.length) { const g = plannedGives[0];
+    give = `${mny(amtOf(g))} · ${fmtD(g.date)}`; }
   if (!taken || !give || !paidDate) {
     for (const m of availableMoneyMonths()) {
       if (!/^\d{4}-\d{2}$/.test(m)) continue;
       const v = loanPersonMonth(p.person, m, all);
-      if (!taken && m <= ym && v.actual > 0.004) taken = planLabel(m);
+      if (!taken && m <= ym && v.actual > 0.004)
+        taken = `${mny(v.actual)} · ${planLabel(m)}`;
       if (!paidDate && m <= ym && v.actual < -0.004)
         paidDate = planLabel(m);
       if (!give && m >= planFrom && v.budget < -0.004 &&
           !(/splitwise/i.test(p.person) &&
             m !== shiftMonth(currentMonthKey(), 1)))
-        give = planLabel(m);
+        give = `${mny(-v.budget)} · ${planLabel(m)}`;
     }
   }
   if (!give && Math.abs(p.cumulative || 0) <= 0.004 &&
-      (p.repaid || 0) > 0.004 && paidDate) give = paidDate;
+      (p.repaid || 0) > 0.004 && paidDate)
+    give = `${mny(p.repaid)} · ${paidDate}`;
   return `<small class="loan-person-info"><span>Taken ${
-    esc(taken || "—")} · Give ${esc(give || "—")}</span><span>Paid ${
+    esc(taken || "—")} · Give back ${esc(give || "—")}</span><span>Paid ${
     mny(p.repaid || 0)}${paidDate ? " · " + esc(paidDate) : ""} · Balance ${
     mny(p.cumulative || 0)}</span></small>`;
 }
@@ -13075,9 +13101,9 @@ function loanView() {
         <span class="expense-cell">${cell("actual", v.actual)}</span>
         <span class="expense-cell ${endV < 0 ? "neg" : ""}">${mny(endV)}</span>
         <button type="button" class="loan-delete-btn"
-          data-del-loan-sched="${esc(ym)}|${esc(p.person)}"
-          ${locked ? "disabled" : ""}
-          aria-label="Delete ${esc(p.person)} ${esc(planLabel(ym))}">🗑️</button>
+          data-del-loan-person="${esc(p.person)}"
+          aria-label="Delete ${esc(p.person)}"
+          title="Delete ${esc(p.person)} (all open months)">🗑️</button>
       </div>${open && mine.length ? `<div class="loan-simple-records">${
         mine.slice().reverse().map(loanRecordRowHtml).join("")}</div>` : ""}`;
   }).join("");
@@ -13383,6 +13409,10 @@ function deleteLoanPerson(person) {
     if ((e.type === "loanDetail" || e.type === "loan") &&
         String(e.person || e.sub).toLowerCase() === me)
       months.add(e.month || monthKeyOf(e.date || Date.now()));
+  if (!months.size) {
+    toast(`${person} — no loan items to delete`);
+    return;
+  }
   return deleteLoanItems(person, [...months],
     "ALL open-month loan items");
 }
