@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v104";
+const APP_VERSION = "v105";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -1039,9 +1039,41 @@ function outboxPendingCount() {
 // own queue already holds the write, and replaying it queued a
 // duplicate on every load/online event, so family/products
 // stayed pending and the same write requeued forever.
-const outboxInFlight = new Set();
-function markOutboxInFlight(id) { if (id) outboxInFlight.add(id); }
+const outboxInFlight = new Map(); // id -> startedAt (v105)
+function markOutboxInFlight(id) {
+  if (id) outboxInFlight.set(id, Date.now());
+  scheduleOutboxRetry();
+}
 function unmarkOutboxInFlight(id) { if (id) outboxInFlight.delete(id); }
+// v105: a phone grocery add sat on Syncing… and never reached
+// PC. Causes: (1) replay SKIPPED any entry whose original
+// setDoc promise was still in flight — a hung Firestore write
+// (suspended iOS PWA / dead socket) therefore blocked replay
+// for the whole session; (2) failed entries backed off up to
+// 5min with NO timer to retry when the backoff expired;
+// (3) entries journaled under a different workspace were
+// counted as pending but silently never replayed. Now replay
+// runs on a timer while anything is pending, force-replay
+// ignores backoff and stale in-flight marks, entries replay
+// to their captured workspace, and the header shows the exact
+// journal entry + workspace + error with a Retry button.
+let outboxRetryTimer = null;
+function scheduleOutboxRetry(delay = 12000) {
+  if (outboxRetryTimer || DEMO_MODE) return;
+  outboxRetryTimer = setTimeout(() => {
+    outboxRetryTimer = null;
+    if (!outboxPendingCount()) return;
+    if (navigator.onLine) replayOutbox(true);
+    scheduleOutboxRetry(15000); // keep forcing until acked
+  }, delay);
+}
+function withSyncTimeout(promise, ms, label) {
+  return Promise.race([Promise.resolve(promise),
+    new Promise((_, reject) => setTimeout(() => {
+      const e = new Error(label + " timed out");
+      e.code = "deadline-exceeded"; reject(e);
+    }, ms))]);
+}
 // v103: one journal entry per document. Repeated edits (or a
 // replay racing the original) used to stack entries for the
 // same doc; coalescing keeps the newest intent only: a set or
@@ -1071,6 +1103,7 @@ function journalWrite(kind, collection, docId, data, fid) {
     collection, docId, kind, data: clean, at: Date.now(),
     attempts: 0, lastError: null, nextRetryAt: 0 };
   saveOutbox(coalesceOutboxEntry(loadOutbox(), entry));
+  scheduleOutboxRetry();
   renderNet();
   return entry.id;
 }
@@ -1087,66 +1120,99 @@ function outboxDetail() {
   return loadOutbox()
     .filter((e) => !e.uid || e.uid === state.user.uid)
     .slice(0, 3)
-    .map((e) => e.collection + "/" + e.docId +
+    .map((e) => e.collection + "/" + e.docId + " @" + e.fid +
+      (e.fid !== state.familyId ? " (not " + state.familyId + ")" : "") +
       (e.attempts ? "×" + e.attempts : "") +
       (e.lastError ? ":" + e.lastError : ""))
     .join(", ");
 }
 let outboxReplaying = false;
-async function replayOutbox() {
+async function replayOutbox(force = false) {
   if (DEMO_MODE || !fb || !state.user || !state.familyId ||
-      outboxReplaying || !navigator.onLine) return;
+      outboxReplaying) return;
+  if (!navigator.onLine) { renderNet(); return; }
   const now = Date.now();
-  const mine = loadOutbox().filter((e) =>
-    (!e.uid || e.uid === state.user.uid) &&
-    e.fid === state.familyId &&
-    !outboxInFlight.has(e.id) &&
-    !(e.nextRetryAt > now)); // v103: failed entries back off
-  if (!mine.length) return;
+  const mine = loadOutbox().filter((e) => {
+    if (e.uid && e.uid !== state.user.uid) return false;
+    if (!force && e.nextRetryAt > now) return false;
+    const started = outboxInFlight.get(e.id) || 0;
+    // v105: only skip a FRESH in-flight original (<10s, or
+    // <30s when not forcing). A hung original must not block
+    // replay forever — re-sending the same doc id is idempotent.
+    if (started && now - started < (force ? 10000 : 30000))
+      return false;
+    return true;
+  });
+  if (!mine.length) { scheduleOutboxRetry(); return; }
   outboxReplaying = true;
+  renderNet();
   try {
+    try { await withSyncTimeout(
+      fb.fsMod.enableNetwork?.(fb.db), 5000, "enableNetwork"); }
+    catch (e) { /* write attempt below surfaces the real error */ }
     for (const e of mine) {
+      // v105: replay to the CAPTURED workspace, even if the
+      // phone has since switched — never silently hold it.
       const ref = fb.fsMod.doc(fb.db, "families", e.fid,
         e.collection, e.docId);
       try {
-        // Skip if the server already has a NEWER version (the
-        // original write landed; only the journal ack was lost).
         if (fb.fsMod.getDocFromServer) {
-          const snap = await fb.fsMod.getDocFromServer(ref);
-          const serverAt = snap.exists()
-            ? Number(snap.data()?.updatedAt || 0) : 0;
-          const mineAt = Number(e.data?.updatedAt || e.at || 0);
-          if (serverAt > mineAt) { ackOutbox(e.id); continue; }
-          if (e.kind !== "delete" && snap.exists() &&
-              serverAt === mineAt && mineAt) {
-            ackOutbox(e.id); continue;
+          try {
+            const snap = await withSyncTimeout(
+              fb.fsMod.getDocFromServer(ref), 8000, "server check");
+            const serverAt = snap.exists()
+              ? Number(snap.data()?.updatedAt || 0) : 0;
+            const mineAt = Number(e.data?.updatedAt || e.at || 0);
+            if (serverAt > mineAt) { ackOutbox(e.id); continue; }
+            if (e.kind !== "delete" && snap.exists() &&
+                serverAt === mineAt && mineAt) {
+              ackOutbox(e.id); continue;
+            }
+          } catch (checkErr) {
+            if (checkErr?.code !== "deadline-exceeded") throw checkErr;
+            // Server check hung: still attempt the write itself.
           }
         }
-        if (e.kind === "delete") await fb.fsMod.deleteDoc(ref);
-        else if (e.kind === "update")
-          await fb.fsMod.setDoc(ref, e.data || {}, { merge: true });
-        else await fb.fsMod.setDoc(ref, e.data || {});
+        const write = e.kind === "delete"
+          ? fb.fsMod.deleteDoc(ref)
+          : e.kind === "update"
+            ? fb.fsMod.setDoc(ref, e.data || {}, { merge: true })
+            : fb.fsMod.setDoc(ref, e.data || {});
+        await withSyncTimeout(write, 15000,
+          "outbox " + e.collection + "/" + e.docId);
         ackOutbox(e.id);
       } catch (err) {
-        // v103: record the exact failure on the entry, back off
-        // (5s doubling, 5min cap) and surface it — the old code
-        // console.warned and requeued the identical failing
-        // write on every resume/online event.
         const list = loadOutbox();
         const cur = list.find((x) => x.id === e.id);
         if (cur) {
           cur.attempts = (Number(cur.attempts) || 0) + 1;
           cur.lastError = String((err && err.code) || "error");
-          cur.nextRetryAt = Date.now() + Math.min(300000,
-            5000 * Math.pow(2, Math.min(cur.attempts, 6)));
+          cur.nextRetryAt = Date.now() + Math.min(60000,
+            5000 * Math.pow(2, Math.min(cur.attempts, 4)));
           saveOutbox(list);
         }
-        noteSyncWriteError(
-          "outbox " + e.collection + "/" + e.docId, err);
-        break; // keep the rest journaled; retry after backoff
+        noteSyncWriteError("outbox " + e.collection + "/" +
+          e.docId + " @" + e.fid, err);
+        break;
       }
     }
-  } finally { outboxReplaying = false; renderNet(); }
+  } finally {
+    outboxReplaying = false;
+    if (outboxPendingCount()) scheduleOutboxRetry(15000);
+    renderNet();
+  }
+}
+// v105: manual force-sync (header Retry button).
+async function forceSyncNow() {
+  toast("Syncing now…");
+  try { await fb?.fsMod?.enableNetwork?.(fb.db); } catch (e) {}
+  await replayOutbox(true);
+  refreshSharedSyncIfStale(true);
+  renderNet();
+  if (!outboxPendingCount() && sharedSyncStatus() === "Live")
+    toast("✓ Live — synced");
+  else if (outboxPendingCount())
+    toast("⚠️ Still pending: " + outboxDetail());
 }
 window.addEventListener("beforeunload", (ev) => {
   if (outboxPendingCount() > 0 || savePending > 0) {
@@ -1167,6 +1233,21 @@ function renderNet() {
       status === "Syncing…" || status === "Connecting…");
   }
   if (t) t.textContent = status;
+  // v105: visible exact pending detail + Retry on the phone
+  // (badge title is invisible on touch).
+  const retryBtn = $("#sync-retry");
+  const detailEl = $("#net-detail");
+  const pendingN = outboxPendingCount();
+  if (retryBtn) retryBtn.hidden = !(pendingN > 0 ||
+    status === "Reconnecting…" || status === "Offline");
+  if (detailEl) {
+    const jd = outboxDetail();
+    const ed = syncWriteErrorDetail();
+    detailEl.textContent = pendingN
+      ? jd + (ed && !jd.includes(ed) ? " · " + ed : "")
+      : "";
+    detailEl.hidden = !detailEl.textContent;
+  }
   const badge = d?.closest?.(".net-badge");
   if (badge) {
     // v100 diagnosis: name the pending collection(s) + age and
@@ -1181,6 +1262,7 @@ function renderNet() {
     badge.title = status
       ? "All tabs sync: " + status +
         (pendingDetail ? " · metadata-pending: " + pendingDetail : "") +
+        " · workspace: " + (state.familyId || "—") +
         (journalDetail ? " · journal: " + journalDetail : "") +
         (errDetail ? " · error: " + errDetail : "") +
         (waiting.length ? " · waiting server: " + waiting.join(", ") : "")
@@ -1240,15 +1322,23 @@ function refreshSharedSyncIfStale(force = false) {
   render();
 }
 window.addEventListener("online", () => {
-  renderNet(); refreshSharedSyncIfStale(true); replayOutbox();
+  renderNet(); refreshSharedSyncIfStale(true); replayOutbox(true);
 });
 window.addEventListener("offline", renderNet);
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible")
-    refreshSharedSyncIfStale();
+document.addEventListener("click", (ev) => {
+  if (ev.target.closest?.("#sync-retry")) forceSyncNow();
 });
-window.addEventListener("focus", () => refreshSharedSyncIfStale());
-window.addEventListener("pageshow", () => refreshSharedSyncIfStale());
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    refreshSharedSyncIfStale(); replayOutbox(true);
+  }
+});
+window.addEventListener("focus", () => {
+  refreshSharedSyncIfStale(); replayOutbox(true);
+});
+window.addEventListener("pageshow", () => {
+  refreshSharedSyncIfStale(); replayOutbox(true);
+});
 
 // ============================================================
 //  Data layer — one interface, two backends
@@ -2811,7 +2901,7 @@ async function enterApp(user) {
   else { state.familyId = "demo"; state.role = "owner"; }
   subscribeAll();
   render();
-  replayOutbox(); // v101: un-acked phone writes reach PC/editor
+  replayOutbox(true); // v105 force: un-acked phone writes reach PC/editor
 }
 function makeInviteCode() {
   const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
