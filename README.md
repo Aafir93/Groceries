@@ -1,5 +1,7 @@
-# Our Family Basket — v218 (catalogue deletes blocked in rules + exact errors)
+# Our Family Basket — v219 (Groceries/Dine Out fixed bottom tabs)
 
+> **v219:** **Groceries | Dine Out tabs are now fixed at the bottom** — a modern floating pill tab bar, always visible while scrolling either inner tab (safe-area aware, light/dark). It shows only in the Groceries & Dine Out section, never on Petrol/Money/Loan/Bank. **Add | Shop | History stay under the grocery budget** as before; month/budget/freeze stay frozen at top; content gets bottom padding so nothing hides behind the bar. Entries/sync unchanged.
+>
 > **v218:** Catalogue still 301 / Electronics 0 — another old cached client was deleting products. **Firestore rules now deny ALL `products` deletes** (`allow delete: if false`; members keep read/create/update, so restore + price/shop edits work) — **publish `firestore.rules` in Firebase Console → Firestore → Rules** for this to take effect server-side; GitHub alone does not apply rules. Client also blocks catalogue deletes, restore retries until all **767 seed items (Electronics 48 incl. Cable)** are present, and every restore/import/delete failure now shows the **exact error code + message** on screen (no silent retry). Entries/Money/Bank unchanged.
 >
 > **v216:** Grocery section modernised (presentation only; entries/sync unchanged): clean segmented Groceries/Dine Out switch, compact budget card, small Add | Shop | History segmented tabs directly under the budget, one-input Add card with pill categories, and narrow rounded item boxes (3 across on a phone) with emoji tiles, circular ＋/stepper/check controls, in-Shop highlighting, and clear light/dark contrast.

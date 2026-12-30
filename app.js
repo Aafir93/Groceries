@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v218";
+const APP_VERSION = "v219";
 const SEED_VERSION = 8;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -5547,17 +5547,23 @@ function budgetCardHtml() {
       of ${money(overallBudget)} (${pct}%).<br>${breakdown}</p></div>`;
 }
 
+// v219: Groceries | Dine Out is a modern FIXED bottom tab bar
+// (floating pill, always visible while scrolling either inner
+// tab; style.css .food-bottom-nav). It renders inside the
+// budget slot only in the Groceries/Dine Out section, so it
+// never shows on Petrol/Money/Loan/Bank. Add | Shop | History
+// stay under the grocery budget (groceryTabsHtml below).
 function foodInnerSwitchHtml() {
   const inner = state.section === "dineout" ? "dineout" : "groceries";
-  return `<div class="food-inner-switch" role="tablist"
+  return `<nav class="food-inner-switch food-bottom-nav" role="tablist"
       aria-label="Groceries & Dine Out">
     <button type="button" role="tab" aria-selected="${inner === "groceries"}"
       class="${inner === "groceries" ? "active" : ""}"
-      data-food-inner="groceries">🛒 Groceries</button>
+      data-food-inner="groceries"><span class="food-bottom-icon">🛒</span>Groceries</button>
     <button type="button" role="tab" aria-selected="${inner === "dineout"}"
       class="${inner === "dineout" ? "active" : ""}"
-      data-food-inner="dineout">🍽️ Dine Out</button>
-  </div>`;
+      data-food-inner="dineout"><span class="food-bottom-icon">🍽️</span>Dine Out</button>
+  </nav>`;
 }
 // v210: Add | Shop | History tabs sit UNDER the grocery budget
 // (inside the frozen budget slot), not in a bottom bar. The bar
@@ -5653,10 +5659,13 @@ function render(opts) {
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
   // own End Balance hero; no duplicate budget card there.
-  // v54: inside Groceries & Dine Out the WHOLE top part is
+  // v54: inside Groceries & Dine Out the top part is
   // frozen/sticky under the app header while scrolling BOTH
-  // inner tabs: Groceries | Dine Out inner tabs + month
-  // selector + budget card + freeze pane. The sticky element
+  // inner tabs: month selector + budget card + Add/Shop/
+  // History (Groceries) + freeze pane. v219: the Groceries |
+  // Dine Out switch itself is fixed at the BOTTOM instead
+  // (position:fixed, so it adds nothing to the sticky height).
+  // The sticky element
   // is #budget-slot itself (a direct child of #app-screen, so
   // it can travel the full page height — a wrapper inside the
   // slot would stop at the slot's own height). Compact CSS
@@ -5664,10 +5673,11 @@ function render(opts) {
   const slotHtml = (state.section === "money" ||
       state.section === "petrol" || state.section === "bank" ||
       state.section === "loan") ? "" :
-    foodInnerSwitchHtml() + foodMonthSelectorHtml() +
+    foodMonthSelectorHtml() +
     foodPoolCardHtml() +
     (state.section === "groceries" ? groceryTabsHtml() : "") +
-    foodFreezeBarHtml(selectedFoodMonth());
+    foodFreezeBarHtml(selectedFoodMonth()) +
+    foodInnerSwitchHtml();
 
   // Compose the WHOLE view first, set innerHTML ONCE, then bind.
   // The old order bound handlers and THEN prepended the live

@@ -2758,3 +2758,57 @@ html[data-theme="dark"] .grocery-box .shop-delete{
   .grocery-box{transition:none}
   .grocery-box:hover,.grocery-box:active{transform:none}
 }
+
+/* v219: Groceries | Dine Out — modern FIXED bottom tab bar.
+   Floating pill, always visible while scrolling either inner
+   tab; Add | Shop | History stay under the grocery budget. */
+.budget-slot.food-sticky-slot .food-inner-switch.food-bottom-nav{
+  position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(10px + env(safe-area-inset-bottom));z-index:40;
+  width:min(520px,calc(100vw - 24px));
+  display:grid;grid-template-columns:1fr 1fr;gap:5px;
+  padding:6px;border-radius:999px;
+  background:rgba(255,255,255,.96);
+  -webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+  border:1px solid #d9e2dc;
+  box-shadow:0 14px 36px rgba(10,46,35,.28),0 3px 10px rgba(10,46,35,.16);
+}
+.budget-slot.food-sticky-slot .food-bottom-nav button{
+  display:flex;align-items:center;justify-content:center;gap:7px;
+  min-height:52px;padding:8px 10px;border:0;border-radius:999px;
+  background:transparent;color:#33463b;
+  font:inherit;font-size:.98rem;font-weight:800;cursor:pointer;
+  transition:background .16s ease,color .16s ease,transform .12s ease;
+}
+.budget-slot.food-sticky-slot .food-bottom-nav button:active{transform:scale(.97)}
+.budget-slot.food-sticky-slot .food-bottom-nav button.active{
+  background:linear-gradient(135deg,#1d9d63,#147a4d);color:#ffffff;
+  box-shadow:0 6px 16px rgba(20,122,77,.38);
+}
+.food-bottom-nav .food-bottom-icon{font-size:1.18rem;line-height:1}
+.food-bottom-nav button:focus-visible{
+  outline:3px solid rgba(34,160,107,.5);outline-offset:2px;
+}
+/* Nothing hides behind the fixed bar; toast sits above it. */
+body:has(.food-bottom-nav) .view{
+  padding-bottom:calc(104px + env(safe-area-inset-bottom));
+}
+body:has(.food-bottom-nav) .toast{
+  bottom:calc(92px + env(safe-area-inset-bottom));
+}
+/* Dark theme */
+html[data-theme="dark"] .budget-slot.food-sticky-slot .food-inner-switch.food-bottom-nav{
+  background:rgba(26,34,41,.96);border-color:#35414a;
+  box-shadow:0 14px 36px rgba(0,0,0,.55),0 3px 10px rgba(0,0,0,.4);
+}
+html[data-theme="dark"] .budget-slot.food-sticky-slot .food-bottom-nav button{
+  background:transparent;color:#dbe4de;
+}
+html[data-theme="dark"] .budget-slot.food-sticky-slot .food-bottom-nav button.active{
+  background:linear-gradient(135deg,#1d9d63,#147a4d);color:#ffffff;
+  box-shadow:0 6px 16px rgba(0,0,0,.45);
+}
+@media(prefers-reduced-motion:reduce){
+  .food-bottom-nav button{transition:none}
+  .food-bottom-nav button:active{transform:none}
+}
