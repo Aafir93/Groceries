@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v226";
+const APP_VERSION = "v227";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2934,6 +2934,7 @@ async function enterApp(user) {
   else { state.familyId = "demo"; state.role = "owner"; }
   subscribeAll();
   render();
+  setTimeout(() => maybeBackupReminder(), 1800);
 }
 function makeInviteCode() {
   const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -3165,6 +3166,676 @@ function bindSharePanel() {
 }
 
 
+// ---------- v227 Backup: JSON + Excel download, share, restore ----------
+// Aafir asked "time to time how can i back the things" + Excel
+// .xlsx + auto backup to Gmail/Drive if possible, else
+// share/save. Silent Gmail/Drive upload is NOT possible from
+// this PWA alone (no backend, no Google OAuth/Drive scope is
+// configured), so the honest equivalent is: one-tap Share
+// (phone share sheet -> Gmail / Drive / Files) + JSON and
+// Excel downloads + restore-from-JSON + an auto REMINDER
+// (weekly/monthly, per device) when a backup is due.
+// JSON is the restorable full backup (raw Firestore docs:
+// family fields + products/items/history/dineout/money incl.
+// month plans, accounts, templates, budgets). Excel is a
+// readable copy (sheets per section) — restore uses JSON.
+const BACKUP_COLLECTIONS = ["products", "items", "history",
+  "dineout", "money"];
+const BACKUP_LAST_KEY = "fgLastBackupAt";
+const BACKUP_REMINDER_KEY = "fgBackupReminder"; // off|weekly|monthly
+const BACKUP_SNOOZE_KEY = "fgBackupReminderSnoozeUntil";
+let backupBusy = false;
+let backupReminderShownFor = null;
+
+function downloadFile(filename, content, type = "application/json") {
+  const blob = content instanceof Blob ? content
+    : new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+const backupStamp = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" +
+    p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes());
+};
+function backupReminderChoice() {
+  try {
+    const v = localStorage.getItem(BACKUP_REMINDER_KEY);
+    return ["off", "weekly", "monthly"].includes(v) ? v : "weekly";
+  } catch (e) { return "weekly"; }
+}
+function lastBackupAt() {
+  try {
+    const v = Number(localStorage.getItem(BACKUP_LAST_KEY));
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  } catch (e) { return 0; }
+}
+function markBackupDone() {
+  try {
+    localStorage.setItem(BACKUP_LAST_KEY, String(Date.now()));
+    localStorage.removeItem(BACKUP_SNOOZE_KEY);
+  } catch (e) {}
+  updateBackupSettingsUi();
+}
+function backupDue() {
+  const choice = backupReminderChoice();
+  if (choice === "off" || !state.user || !isOwner()) return false;
+  try {
+    if (Date.now() < Number(localStorage.getItem(
+        BACKUP_SNOOZE_KEY) || 0)) return false;
+  } catch (e) {}
+  const last = lastBackupAt();
+  if (!last) return true;
+  const days = choice === "monthly" ? 30 : 7;
+  return Date.now() - last >= days * 24 * 3600 * 1000;
+}
+function updateBackupSettingsUi() {
+  const status = $("#backup-status");
+  if (status) {
+    const last = lastBackupAt();
+    status.textContent = !isOwner() && state.user
+      ? "Owner only (includes Money/Bank)"
+      : last ? "Last backup " +
+          new Date(last).toLocaleDateString(undefined,
+            { day: "numeric", month: "short", year: "numeric" }) +
+          (backupDue() ? " · due now" : "")
+        : "No backup yet on this device";
+  }
+  $$("[data-backup-reminder]").forEach((b) => {
+    const on = b.dataset.backupReminder === backupReminderChoice();
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  const dis = backupBusy || (!!state.user && !isOwner());
+  ["#backup-json-button", "#backup-excel-button",
+   "#backup-share-button", "#backup-restore-button"]
+    .forEach((sel) => { const el = $(sel); if (el) el.disabled = dis; });
+}
+async function maybeBackupReminder(attempt = 0) {
+  if (!state.user || backupBusy) return;
+  if (!state.familyId || !state.role) {
+    if (attempt < 6)
+      setTimeout(() => maybeBackupReminder(attempt + 1), 1500);
+    return;
+  }
+  if (!backupDue()) return;
+  const key = state.user.uid + ":" + state.familyId;
+  if (backupReminderShownFor === key) return;
+  backupReminderShownFor = key;
+  const ok = await confirmDialog(
+    "⏰ Backup due. Save a backup now? " +
+    "Share/save it to Gmail, Drive or Files — keep it private 🔒",
+    "Share / save backup");
+  if (ok) {
+    await shareBackup();
+  } else {
+    try {
+      localStorage.setItem(BACKUP_SNOOZE_KEY,
+        String(Date.now() + 24 * 3600 * 1000));
+    } catch (e) {}
+    toast("Backup reminder tomorrow ⏰");
+  }
+}
+function backupGuard() {
+  if (!state.user) { toast("Sign in first"); return false; }
+  if (!isOwner()) {
+    toast("Backup is owner only (includes Money/Bank)");
+    return false;
+  }
+  if (backupBusy) return false;
+  if (!DEMO_MODE && journalPendingCount()) {
+    toast("Syncing… wait for Live, then backup");
+    return false;
+  }
+  return true;
+}
+async function collectBackupData() {
+  const base = {
+    app: "Our Family Basket",
+    backupVersion: 1,
+    appVersion: APP_VERSION,
+    exportedAt: new Date().toISOString(),
+    familyId: state.familyId || null,
+    collections: {}
+  };
+  if (DEMO_MODE) {
+    const d = demoStore.load();
+    base.family = {
+      monthlyBudget: d.budget ?? null,
+      groceryBudget: d.groceryBudget ?? null,
+      dineoutBudget: d.dineoutBudget ?? null,
+      foodPool: d.foodPool || null,
+      categories: d.categories || null
+    };
+    const strip = (rows) => (rows || []).map((r) => {
+      const { id, ...data } = r || {};
+      return { id: String(id || uid()), data };
+    });
+    base.collections.products = strip(d.products);
+    base.collections.items = strip(d.items);
+    base.collections.history = strip(d.history);
+    base.collections.dineout = strip(d.dineout);
+    base.collections.money = strip(d.money);
+    for (const [ym, plan] of Object.entries(d.monthPlans || {}))
+      base.collections.money.push(
+        { id: PLAN_DOC_PREFIX + ym, data: { plan } });
+    if (d.budgets) base.collections.money.push(
+      { id: BUDGETS_MARKER_ID, data: { budgets: d.budgets } });
+    if (d.accounts) base.collections.money.push({
+      id: ACCOUNTS_DOC_ID,
+      data: { accounts: d.accounts, slBaseRate: d.slBaseRate || 80,
+        splitwiseRolloverMonth: d.splitwiseRolloverMonth || null } });
+    if (d.moneyTemplates) base.collections.money.push(
+      { id: TEMPLATES_DOC_ID,
+        data: { templates: d.moneyTemplates } });
+    if (Number(d.seedVersion) > 0) base.collections.products.push(
+      { id: SEED_MARKER_ID,
+        data: { seedVersion: Number(d.seedVersion) } });
+    return base;
+  }
+  if (!fb || !state.familyId)
+    throw new Error("Workspace not loaded yet");
+  const fid = state.familyId;
+  const famSnap = await fb.fsMod.getDoc(
+    fb.fsMod.doc(fb.db, "families", fid));
+  const fam = famSnap.exists() ? famSnap.data() : {};
+  base.family = {
+    monthlyBudget: fam.monthlyBudget ?? null,
+    groceryBudget: fam.groceryBudget ?? null,
+    dineoutBudget: fam.dineoutBudget ?? null,
+    foodPool: fam.foodPool || null,
+    categories: fam.categories || null,
+    members: fam.members || [],
+    memberProfiles: fam.memberProfiles || {},
+    ownerUid: fam.ownerUid || null
+  };
+  for (const name of BACKUP_COLLECTIONS) {
+    const snap = await fb.fsMod.getDocs(colRef(name, fid));
+    base.collections[name] = snap.docs.map((d) => ({
+      id: d.id,
+      data: JSON.parse(JSON.stringify(d.data() || {}))
+    }));
+  }
+  return base;
+}
+const backupCountsText = (b) => BACKUP_COLLECTIONS
+  .map((n) => n + " " + ((b.collections?.[n] || []).length))
+  .join(" · ");
+async function downloadBackupJson() {
+  if (!backupGuard()) return;
+  backupBusy = true; updateBackupSettingsUi();
+  try {
+    const data = await collectBackupData();
+    downloadFile("our-family-basket-backup-" + backupStamp() +
+      ".json", JSON.stringify(data, null, 2), "application/json");
+    markBackupDone();
+    toast("Backup downloaded — keep it private 🔒");
+  } catch (err) {
+    console.error(err);
+    toastExactError("Backup failed:", err);
+  } finally {
+    backupBusy = false; updateBackupSettingsUi();
+  }
+}
+// --- Excel .xlsx, generated natively (OOXML zip, stored) ---
+const xmlEsc = (s) => String(s ?? "")
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+  .replace(/'/g, "&apos;")
+  .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "");
+function xlsxColName(n) {
+  let s = "";
+  for (n++; n > 0; n = Math.floor((n - 1) / 26))
+    s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
+function xlsxSheetXml(rows) {
+  const body = rows.map((row, r) => {
+    const cells = (row || []).map((v, c) => {
+      if (v === null || v === undefined || v === "") return "";
+      const ref = xlsxColName(c) + (r + 1);
+      if (typeof v === "number" && Number.isFinite(v))
+        return `<c r="${ref}"><v>${v}</v></c>`;
+      if (typeof v === "boolean")
+        return `<c r="${ref}" t="b"><v>${v ? 1 : 0}</v></c>`;
+      return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+    }).join("");
+    return `<row r="${r + 1}">${cells}</row>`;
+  }).join("");
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${body}</sheetData></worksheet>`;
+}
+const CRC_TABLE = (() => {
+  const t = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++)
+      c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = -1;
+  for (let i = 0; i < bytes.length; i++)
+    c = (c >>> 8) ^ CRC_TABLE[(c ^ bytes[i]) & 0xFF];
+  return (c ^ -1) >>> 0;
+}
+function zipStoredBlob(files) {
+  // files: [{name, text}] — uncompressed ZIP (valid .xlsx).
+  const enc = new TextEncoder();
+  const chunks = [], central = [];
+  let offset = 0;
+  const u16 = (v) => [v & 255, (v >> 8) & 255];
+  const u32 = (v) => [v & 255, (v >> 8) & 255,
+    (v >> 16) & 255, (v >> 24) & 255];
+  for (const f of files) {
+    const name = enc.encode(f.name);
+    const data = typeof f.text === "string"
+      ? enc.encode(f.text) : f.text;
+    const crc = crc32(data);
+    const local = new Uint8Array([].concat(
+      u32(0x04034b50), u16(20), u16(0x0800), u16(0),
+      u16(0), u16(0x21), u32(crc), u32(data.length),
+      u32(data.length), u16(name.length), u16(0)));
+    chunks.push(local, name, data);
+    central.push(new Uint8Array([].concat(
+      u32(0x02014b50), u16(20), u16(20), u16(0x0800), u16(0),
+      u16(0), u16(0x21), u32(crc), u32(data.length),
+      u32(data.length), u16(name.length), u16(0), u16(0),
+      u16(0), u16(0), u32(0), u32(offset))), name);
+    offset += local.length + name.length + data.length;
+  }
+  let centralSize = 0;
+  central.forEach((c) => { centralSize += c.length; });
+  const end = new Uint8Array([].concat(
+    u32(0x06054b50), u16(0), u16(0), u16(files.length),
+    u16(files.length), u32(centralSize), u32(offset), u16(0)));
+  return new Blob([...chunks, ...central, end],
+    { type: "application/vnd.openxmlformats-officedocument." +
+      "spreadsheetml.sheet" });
+}
+function buildBackupXlsx(backup) {
+  const docs = (name) => (backup.collections?.[name] || [])
+    .map((d) => ({ id: d.id, ...(d.data || {}) }));
+  const money = docs("money");
+  const plans = money.filter((d) =>
+    String(d.id).startsWith(PLAN_DOC_PREFIX) && d.plan);
+  const entries = money.filter((d) =>
+    !SYSTEM_DOC_IDS.has(d.id) &&
+    !String(d.id).startsWith(PLAN_DOC_PREFIX));
+  const accountsDoc = money.find((d) => d.id === ACCOUNTS_DOC_ID) ||
+    money.find((d) => d.id === LEGACY_ACCOUNTS_DOC_ID);
+  const templatesDoc = money.find((d) => d.id === TEMPLATES_DOC_ID) ||
+    money.find((d) => d.id === LEGACY_TEMPLATES_DOC_ID);
+  const dateText = (v) => {
+    const n = Number(v);
+    if (Number.isFinite(n) && n > 0)
+      return new Date(n).toISOString().slice(0, 10);
+    return v == null ? "" : String(v);
+  };
+  const flatRows = (rows, skip = []) => {
+    const keys = [];
+    for (const r of rows)
+      for (const k of Object.keys(r || {}))
+        if (!skip.includes(k) && !keys.includes(k) &&
+            keys.length < 40) keys.push(k);
+    return [keys].concat(rows.map((r) => keys.map((k) => {
+      const v = r?.[k];
+      if (v === null || v === undefined) return "";
+      if (typeof v === "object") return JSON.stringify(v);
+      return v;
+    })));
+  };
+  const planRows = [["Month", "Label", "Row", "Item", "Group",
+    "Type", "Budget", "Actual", "Bal"]];
+  for (const d of plans.slice().sort((a, b) =>
+      String(a.plan.month).localeCompare(String(b.plan.month))))
+    for (const l of (d.plan.lines || []))
+      planRows.push([d.plan.month, d.plan.label || "", l.row ?? "",
+        l.sub || "", l.groupName || l.group || "", l.type || "",
+        Number(l.budget) || 0, Number(l.actual) || 0,
+        (Number(l.budget) || 0) - (Number(l.actual) || 0)]);
+  const templateRows = [["Template", "Item", "Amount"]];
+  const tpl = templatesDoc?.templates || {};
+  for (const [which, obj] of Object.entries(tpl))
+    if (obj && typeof obj === "object")
+      for (const [label, v] of Object.entries(obj))
+        templateRows.push([which, label,
+          typeof v === "object" ? JSON.stringify(v) : v]);
+  const sheets = [
+    ["Summary", [
+      ["Our Family Basket backup"],
+      ["Exported", backup.exportedAt],
+      ["App version", backup.appVersion],
+      ["Workspace", backup.familyId || ""],
+      ["Note", "Readable Excel copy. Restore uses the JSON backup."],
+      [],
+      ["Collection", "Records"],
+      ...BACKUP_COLLECTIONS.map((n) =>
+        [n, (backup.collections?.[n] || []).length])
+    ]],
+    ["Money Plans", planRows],
+    ["Money Entries", flatRows(entries)],
+    ["Bank Accounts", flatRows(
+      (accountsDoc?.accounts || []).map((a) => ({ ...a })))],
+    ["Templates", templateRows],
+    ["Groceries Shop", flatRows(docs("items"))],
+    ["History", flatRows(docs("history"))],
+    ["Dine Out", flatRows(docs("dineout"))],
+    ["Products", flatRows(docs("products").filter((d) =>
+      d.id !== SEED_MARKER_ID && d.id !== LEGACY_SEED_MARKER_ID))]
+  ].map(([name, rows]) => ({
+    name: String(name).replace(/[\\/?*[\]:]/g, " ").slice(0, 31),
+    rows: rows.length ? rows : [["(empty)"]]
+  }));
+  const files = [
+    { name: "[Content_Types].xml", text:
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>` },
+    { name: "_rels/.rels", text:
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+    { name: "xl/workbook.xml", text:
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${xmlEsc(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>` },
+    { name: "xl/_rels/workbook.xml.rels", text:
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>` },
+    ...sheets.map((s, i) => ({
+      name: `xl/worksheets/sheet${i + 1}.xml`,
+      text: xlsxSheetXml(s.rows)
+    }))
+  ];
+  void dateText;
+  return zipStoredBlob(files);
+}
+async function downloadBackupExcel() {
+  if (!backupGuard()) return;
+  backupBusy = true; updateBackupSettingsUi();
+  try {
+    const data = await collectBackupData();
+    downloadFile("our-family-basket-backup-" + backupStamp() +
+      ".xlsx", buildBackupXlsx(data));
+    markBackupDone();
+    toast("Excel backup downloaded — keep it private 🔒");
+  } catch (err) {
+    console.error(err);
+    toastExactError("Excel backup failed:", err);
+  } finally {
+    backupBusy = false; updateBackupSettingsUi();
+  }
+}
+async function shareBackup() {
+  if (!backupGuard()) return;
+  backupBusy = true; updateBackupSettingsUi();
+  try {
+    const data = await collectBackupData();
+    const stamp = backupStamp();
+    const jsonFile = new File(
+      [JSON.stringify(data, null, 2)],
+      "our-family-basket-backup-" + stamp + ".json",
+      { type: "application/json" });
+    const xlsxFile = new File([buildBackupXlsx(data)],
+      "our-family-basket-backup-" + stamp + ".xlsx",
+      { type: "application/vnd.openxmlformats-officedocument." +
+        "spreadsheetml.sheet" });
+    const shareData = {
+      title: "Our Family Basket backup",
+      text: "Our Family Basket backup " + stamp +
+        " — keep private 🔒",
+      files: [jsonFile, xlsxFile]
+    };
+    if (navigator.share && navigator.canShare &&
+        navigator.canShare(shareData)) {
+      await navigator.share(shareData);
+      markBackupDone();
+      toast("Backup shared ✓");
+    } else if (navigator.share && navigator.canShare &&
+        navigator.canShare({ files: [jsonFile] })) {
+      await navigator.share({ ...shareData, files: [jsonFile] });
+      markBackupDone();
+      toast("Backup shared ✓");
+    } else {
+      // No file-share here (most PC browsers): save both files;
+      // user can attach/move them to Gmail/Drive.
+      downloadFile(jsonFile.name, jsonFile);
+      setTimeout(() => downloadFile(xlsxFile.name, xlsxFile), 600);
+      markBackupDone();
+      toast("Share not available here — JSON + Excel saved. " +
+        "Move them to Gmail/Drive 🔒");
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      toast("Backup share cancelled");
+    } else {
+      console.error(err);
+      toastExactError("Backup share failed:", err);
+    }
+  } finally {
+    backupBusy = false; updateBackupSettingsUi();
+  }
+}
+function normalizeBackup(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.collections && typeof raw.collections === "object") {
+    const out = { ...raw, collections: {} };
+    let total = 0;
+    for (const name of BACKUP_COLLECTIONS) {
+      const rows = raw.collections[name];
+      if (!Array.isArray(rows)) return null;
+      out.collections[name] = rows.map((r) => {
+        if (!r || typeof r !== "object") return null;
+        const id = String(r.id || "");
+        const data = r.data;
+        if (!id || id.includes("/") || id.length > 200 ||
+            isFirestoreReservedId(id) ||
+            !data || typeof data !== "object" ||
+            Array.isArray(data)) return null;
+        const clean = { ...data };
+        if (clean.id === id) delete clean.id;
+        return { id, data: clean };
+      });
+      if (out.collections[name].some((r) => !r)) return null;
+      // Duplicate ids: last wins.
+      out.collections[name] = [...new Map(
+        out.collections[name].map((r) => [r.id, r])).values()];
+      total += out.collections[name].length;
+    }
+    if (total > 30000) return null;
+    return out;
+  }
+  // Legacy Money "Backup (JSON)" export shape.
+  if (raw.monthPlans || raw.money || raw.products) {
+    const strip = (rows) => (rows || []).map((r) => {
+      const { id, ...data } = r || {};
+      return { id: String(id || uid()), data };
+    });
+    const collections = {
+      products: strip(raw.products), items: strip(raw.items),
+      history: strip(raw.history), dineout: strip(raw.dineout),
+      money: strip(raw.money)
+    };
+    for (const [ym, plan] of Object.entries(raw.monthPlans || {}))
+      collections.money.push(
+        { id: PLAN_DOC_PREFIX + ym, data: { plan } });
+    if (raw.budgets) collections.money.push(
+      { id: BUDGETS_MARKER_ID, data: { budgets: raw.budgets } });
+    if (raw.accounts) collections.money.push(
+      { id: ACCOUNTS_DOC_ID, data: { accounts: raw.accounts } });
+    if (raw.moneyTemplates) collections.money.push(
+      { id: TEMPLATES_DOC_ID,
+        data: { templates: raw.moneyTemplates } });
+    return normalizeBackup({
+      app: "Our Family Basket", backupVersion: 0,
+      exportedAt: raw.exportedAt || null,
+      familyId: null, family: null, collections
+    });
+  }
+  return null;
+}
+async function restoreBackupFile(file) {
+  if (!file || !backupGuard()) return;
+  if (file.size > 25 * 1024 * 1024) {
+    toast("Backup file too large (max 25 MB)");
+    return;
+  }
+  let backup = null;
+  try {
+    backup = normalizeBackup(JSON.parse(await file.text()));
+  } catch (e) { backup = null; }
+  if (!backup) {
+    toast("Not a valid Our Family Basket JSON backup");
+    return;
+  }
+  const when = backup.exportedAt
+    ? new Date(backup.exportedAt).toLocaleString() : "unknown date";
+  const ok = await confirmDialog(
+    "Restore backup from " + when + "?\n" +
+    backupCountsText(backup) + "\n\n" +
+    "This REPLACES current Groceries, Dine Out, Petrol, " +
+    "Money, Loan and Bank data in this workspace. " +
+    "Members/sharing stay as they are. Extra catalogue " +
+    "products cannot be deleted, so they stay. " +
+    "A safety backup of current data downloads first.",
+    "Restore backup");
+  if (!ok) return;
+  backupBusy = true; updateBackupSettingsUi();
+  try {
+    // Safety copy of CURRENT data before replacing anything.
+    const current = await collectBackupData();
+    downloadFile("our-family-basket-before-restore-" +
+      backupStamp() + ".json",
+      JSON.stringify(current, null, 2), "application/json");
+    markBackupDone();
+    if (DEMO_MODE) {
+      const docs = (name) => backup.collections[name]
+        .map((d) => ({ id: d.id, ...(d.data || {}) }));
+      const money = docs("money");
+      const byId = (id) => money.find((d) => d.id === id);
+      const demo = {
+        products: docs("products").filter((d) =>
+          d.id !== SEED_MARKER_ID &&
+          d.id !== LEGACY_SEED_MARKER_ID),
+        items: docs("items"), history: docs("history"),
+        dineout: docs("dineout"),
+        money: money.filter((d) => !SYSTEM_DOC_IDS.has(d.id) &&
+          !String(d.id).startsWith(PLAN_DOC_PREFIX)),
+        budgets: byId(BUDGETS_MARKER_ID)?.budgets ||
+          byId(LEGACY_BUDGETS_MARKER_ID)?.budgets || {},
+        monthPlans: Object.fromEntries(money
+          .filter((d) => String(d.id).startsWith(PLAN_DOC_PREFIX) &&
+            d.plan?.month)
+          .map((d) => [d.plan.month, d.plan])),
+        moneyTemplates: byId(TEMPLATES_DOC_ID)?.templates ||
+          byId(LEGACY_TEMPLATES_DOC_ID)?.templates || null,
+        accounts: byId(ACCOUNTS_DOC_ID)?.accounts ||
+          byId(LEGACY_ACCOUNTS_DOC_ID)?.accounts || null,
+        slBaseRate: byId(ACCOUNTS_DOC_ID)?.slBaseRate || 80,
+        splitwiseRolloverMonth:
+          byId(ACCOUNTS_DOC_ID)?.splitwiseRolloverMonth || null,
+        categories: backup.family?.categories || null,
+        budget: backup.family?.monthlyBudget ?? null,
+        groceryBudget: backup.family?.groceryBudget ?? null,
+        dineoutBudget: backup.family?.dineoutBudget ?? null,
+        foodPool: backup.family?.foodPool || null,
+        seedVersion: docs("products")
+          .find((d) => d.id === SEED_MARKER_ID)?.seedVersion || 0
+      };
+      localStorage.setItem(demoStore.key, JSON.stringify(demo));
+      subscribeAll(); render();
+      toast("Backup restored ✓");
+      return;
+    }
+    if (!navigator.onLine) {
+      toast("Restore needs internet — connect, then try again");
+      return;
+    }
+    const fid = state.familyId;
+    // Explicit online restore: write directly (not through the
+    // sync journal — thousands of journaled ops would overflow
+    // localStorage). Batches of 400 are atomic each.
+    const rawBatch = journalRaw?.writeBatch || fb.fsMod.writeBatch;
+    const ops = [];
+    for (const name of BACKUP_COLLECTIONS) {
+      const keep = new Set(backup.collections[name]
+        .map((d) => d.id));
+      const snap = await fb.fsMod.getDocs(colRef(name, fid));
+      for (const d of snap.docs)
+        if (!keep.has(d.id) && name !== "products")
+          ops.push(["delete", d.ref, null]);
+      for (const d of backup.collections[name])
+        ops.push(["set",
+          fb.fsMod.doc(fb.db, "families", fid, name, d.id),
+          d.data]);
+    }
+    let done = 0;
+    for (let i = 0; i < ops.length; i += 400) {
+      const batch = rawBatch(fb.db);
+      for (const [kind, ref, data] of ops.slice(i, i + 400)) {
+        if (kind === "delete") batch.delete(ref);
+        else batch.set(ref, data);
+      }
+      await batch.commit();
+      done += Math.min(400, ops.length - i);
+      toast("Restoring… " + done + "/" + ops.length);
+    }
+    // Family fields the owner may change; members/owner stay.
+    if (backup.family && typeof backup.family === "object") {
+      const patch = {};
+      for (const k of ["monthlyBudget", "groceryBudget",
+          "dineoutBudget", "foodPool", "categories"])
+        if (k in backup.family) patch[k] = backup.family[k];
+      if (Object.keys(patch).length) {
+        const rawUpdate = journalRaw?.updateDoc ||
+          fb.fsMod.updateDoc;
+        await rawUpdate(familyDocRef(), patch);
+      }
+    }
+    toast("Backup restored ✓ — live sync will refresh all devices");
+    render();
+  } catch (err) {
+    console.error(err);
+    toastExactError("Restore failed (safety backup was " +
+      "downloaded first):", err);
+  } finally {
+    backupBusy = false; updateBackupSettingsUi();
+  }
+}
+function bindBackupSettings() {
+  $("#backup-json-button")?.addEventListener("click",
+    downloadBackupJson);
+  $("#backup-excel-button")?.addEventListener("click",
+    downloadBackupExcel);
+  $("#backup-share-button")?.addEventListener("click",
+    shareBackup);
+  const restoreBtn = $("#backup-restore-button");
+  const restoreFile = $("#backup-restore-file");
+  restoreBtn?.addEventListener("click", () =>
+    restoreFile?.click());
+  restoreFile?.addEventListener("change", async () => {
+    const file = restoreFile.files?.[0];
+    restoreFile.value = "";
+    $("#settings-dialog")?.close();
+    await restoreBackupFile(file);
+  });
+  $$("[data-backup-reminder]").forEach((b) =>
+    b.addEventListener("click", () => {
+      try {
+        localStorage.setItem(BACKUP_REMINDER_KEY,
+          b.dataset.backupReminder);
+        localStorage.removeItem(BACKUP_SNOOZE_KEY);
+      } catch (e) {}
+      backupReminderShownFor = null;
+      updateBackupSettingsUi();
+      toast(b.dataset.backupReminder === "off"
+        ? "Backup reminder off"
+        : "Backup reminder " + b.dataset.backupReminder + " ✓");
+    }));
+  updateBackupSettingsUi();
+}
+
 // ---------- v87 Settings: theme, display, start tab, password ----------
 const THEME_KEY = "fgTheme";
 function themeChoice() {
@@ -3277,6 +3948,7 @@ function setChangePasswordOpen(open) {
 }
 function bindSettings() {
   applySettingsChoices();
+  bindBackupSettings();
   try {
     window.matchMedia("(prefers-color-scheme: dark)")
       .addEventListener("change", () => {
@@ -3334,6 +4006,7 @@ function bindSettings() {
         " · " + (state.role || "—") + " · " + APP_VERSION
       : "Not signed in · " + APP_VERSION;
     setChangePasswordOpen(false);
+    updateBackupSettingsUi();
     const d = $("#settings-dialog");
     if (d && !d.open) d.showModal();
   });
@@ -14559,16 +15232,7 @@ function bindMoney() {
     });
   });
   const expJson = $("[data-export-json]");
-  if (expJson) expJson.onclick = () => {
-    downloadFile("our-family-basket-backup.json", JSON.stringify({
-      exportedAt: new Date().toISOString(),
-      monthPlans: state.monthPlans, money: state.money,
-      budgets: state.budgets, accounts: state.accounts,
-      moneyTemplates: state.moneyTemplates, products: state.products,
-      items: state.items, history: state.history,
-      dineout: state.dineout }, null, 2), "application/json");
-    toast("Backup downloaded — keep it private 🔒");
-  };
+  if (expJson) expJson.onclick = () => downloadBackupJson();
   const expCsv = $("[data-export-csv]");
   if (expCsv) expCsv.onclick = () => {
     const s = moneySummary(ymNow);
