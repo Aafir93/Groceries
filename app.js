@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v234";
+const APP_VERSION = "v235";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -422,12 +422,61 @@ const exactErr = (err) =>
   String(err?.message || err || "unknown error").slice(0, 220);
 let lastExactErrAt = 0, lastExactErrText = "";
 function toastExactError(prefix, err) {
+  if (noteQuotaError(err)) return; // clear quota message shown
   const text = prefix + " " + exactErr(err);
   const now = Date.now();
   if (text === lastExactErrText && now - lastExactErrAt < 30000)
     return;
   lastExactErrText = text; lastExactErrAt = now;
   toast(text);
+}
+// v235 QUOTA CIRCUIT BREAKER: Spark free tier = 50k reads +
+// 20k writes/day. Live usage hit writes 20,004 / reads 177k —
+// every retry/probe/listener-restart after that only made it
+// worse and entries silently reverted. On ANY quota error we
+// STOP all Firestore retries until the daily reset (midnight
+// Pacific ≈ 08:00 UTC), keep entries journaled on device, and
+// say so clearly. Manual green-dot tap tests ONE entry only.
+const QUOTA_KEY = "fgQuotaBlockedUntil";
+let quotaToastAt = 0;
+function isQuotaError(err) {
+  return err?.httpStatus === 429 ||
+    /resource-exhausted|quota|RESOURCE_EXHAUSTED/i.test(
+      String(err?.code || "") + " " + String(err?.message || "") +
+      " " + String(err?.firestoreStatus || ""));
+}
+function quotaBlockedUntil() {
+  try { return Number(localStorage.getItem(QUOTA_KEY) || 0); }
+  catch (e) { return 0; }
+}
+function quotaBlocked() { return Date.now() < quotaBlockedUntil(); }
+function quotaMessage() {
+  const until = quotaBlockedUntil();
+  return "⛔ Firestore daily quota full — sync paused" +
+    (until ? " until " + new Date(until).toLocaleString(
+      undefined, { day: "numeric", month: "short",
+        hour: "numeric", minute: "2-digit" }) : "") +
+    ". Entries kept safe on this device — do not re-enter.";
+}
+function noteQuotaError(err) {
+  if (!isQuotaError(err)) return false;
+  const now = new Date();
+  let reset = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(),
+    now.getUTCDate(), 8, 0, 0);
+  if (reset <= Date.now()) reset += 24 * 3600 * 1000;
+  try { localStorage.setItem(QUOTA_KEY, String(reset)); }
+  catch (e) {}
+  if (Date.now() - quotaToastAt > 3600000) {
+    quotaToastAt = Date.now();
+    toast(quotaMessage(), 12000);
+  }
+  try { renderNet(); } catch (e) {}
+  return true;
+}
+function quotaError() {
+  const e = new Error(quotaMessage());
+  e.code = "resource-exhausted"; e.httpStatus = 429;
+  return e;
 }
 function confirmDialog(message, okLabel = "Yes, do it") {
   return new Promise((resolve) => {
@@ -805,7 +854,7 @@ function bindAutoSaveForm(form, collect, save) {
   };
   const schedule = () => {
     clearTimeout(timer);
-    timer = setTimeout(flush, 250);
+    timer = setTimeout(flush, 1200); // v235: fewer writes while typing
   };
   form.addEventListener("input", schedule);
   form.addEventListener("change", flush);
@@ -826,6 +875,9 @@ function renderNet() {
     const d = $(dot), t = $(text);
     if (d) d.classList.toggle("offline", !online);
     if (t) t.textContent = !online ? "Offline"
+      : quotaBlocked() ? "⛔ Quota full" +
+          (journalPendingCount()
+            ? " (" + journalPendingCount() + " safe)" : "")
       : journalPendingCount()
         ? "Syncing… (" + journalPendingCount() + ")" +
           (lastSyncErrorText ? " ⚠️" : "")
@@ -1039,25 +1091,13 @@ function journalAck(id) {
 // doc exists with _syncAt >= entry time, delete doc is gone.
 // Until then it stays journaled (overlay keeps it on screen
 // across refresh) and the UI says Syncing, never Saved.
-async function journalVerify(entry) {
-  if (!entry) return true;
-  if (!fb?.fsMod?.getDocFromServer) return false;
-  const ref = fb.fsMod.doc(fb.db, ...entry.path);
-  const snap = await journalTimeout(
-    fb.fsMod.getDocFromServer(ref), 8000, "server verify");
-  if (entry.kind === "delete") return !snap.exists();
-  if (!snap.exists()) return false;
-  return Number(snap.data()?._syncAt || 0) >= entry.at;
-}
+// v235: NO server read-back per write (that doubled read
+// quota). An SDK write promise resolving IS the server ack;
+// a REST write response carries the stored doc/_syncAt.
 async function journalAckVerified(entry) {
   if (!entry) return true;
-  try {
-    if (await journalVerify(entry)) {
-      journalAck(entry.id);
-      return true;
-    }
-  } catch (e) { /* unverified: stays journaled, replay retries */ }
-  return false;
+  journalAck(entry.id);
+  return true;
 }
 
 // v234 ROOT FIX (Syncing never clears, writes never reach
@@ -1160,13 +1200,17 @@ function journalSuperseded(entry) {
     (!e.uid || e.uid === entry.uid));
 }
 function journalMarkRetry(entry, err) {
-  lastSyncErrorText = exactErr(err);
+  noteQuotaError(err);
+  lastSyncErrorText = isQuotaError(err)
+    ? quotaMessage() : exactErr(err);
   const list = journalLoad();
   const cur = list.find((x) => x.id === entry.id);
   if (cur) {
     cur.attempts = (Number(cur.attempts) || 0) + 1;
-    cur.nextRetryAt = Date.now() + Math.min(60000,
-      5000 * Math.pow(2, Math.min(cur.attempts, 4)));
+    // v235: slow backoff 30s→2m→10m→30m→1h, never a storm.
+    cur.nextRetryAt = Date.now() +
+      [30000, 120000, 600000, 1800000, 3600000]
+        [Math.min(cur.attempts - 1, 4)];
     cur.lastError = lastSyncErrorText.slice(0, 300);
     journalSave(list);
   }
@@ -1239,109 +1283,84 @@ async function journalWrite(kind, ref, data, opts) {
     ? journalAdd(kind, path, kind === "delete" ? null : data,
         kind === "update" || !!opts?.merge) : null;
   const sendData = entry?.data ?? data;
-  if (entry) journalInFlight.set(entry.id, Date.now());
+  if (quotaBlocked()) {
+    // v235: do not burn quota / hang. Journaled entry stays
+    // safe on device; unjournaled derived writes just stop.
+    if (entry) { journalMarkRetry(entry, quotaError());
+      throw quotaError(); }
+    throw quotaError();
+  }
+  if (entry) {
+    // v235: ONE direct REST write only. Before: SDK write +
+    // verify read + REST fallback = up to 2 writes + 1 read
+    // per entry, and a wedged SDK queue hung silently.
+    journalInFlight.set(entry.id, Date.now());
+    try {
+      await journalDirectWrite(entry);
+      return undefined;
+    } catch (restErr) {
+      journalInFlight.delete(entry.id);
+      journalMarkRetry(entry, restErr);
+      toastExactError("⚠️ Sync failed:", restErr);
+      throw restErr;
+    }
+  }
+  // Unjournaled (family/users top docs, seed, sentinels): SDK.
   try {
-    const write = kind === "delete" ? journalRaw.deleteDoc(ref)
+    return await (kind === "delete" ? journalRaw.deleteDoc(ref)
       : kind === "update" ? journalRaw.updateDoc(ref, sendData)
       : opts ? journalRaw.setDoc(ref, sendData, opts)
-             : journalRaw.setDoc(ref, sendData);
-    // v231/v233: a timed-out write may still land later; ack
-    // then ONLY after server read-back proves it landed.
-    Promise.resolve(write).then(
-      () => { void journalAckVerified(entry); }, () => {});
-    const out = await journalTimeout(write, 10000, path.join("/"));
-    if (entry && !await journalAckVerified(entry)) {
-      const err = new Error("write not confirmed on server: " +
-        path.join("/"));
-      err.code = "sync-verify-failed";
-      throw err; // direct-write fallback below
-    }
-    return out;
-  } catch (err) {
-    if (entry) {
-      // v234: SDK write hung / failed / unverified — land it
-      // DIRECTLY via REST (bypasses the wedged SDK queue) or
-      // surface the exact server error. Never silent-hang.
-      try {
-        await journalDirectWrite(entry);
-        return undefined;
-      } catch (restErr) {
-        journalInFlight.delete(entry.id);
-        journalMarkRetry(entry, restErr);
-        toastExactError("⚠️ Sync failed:", restErr);
-        throw restErr; // entry stays journaled; replay retries
-      }
-    }
-    throw err;
-  }
+             : journalRaw.setDoc(ref, sendData));
+  } catch (err) { noteQuotaError(err); throw err; }
 }
 async function journalReplay(force = false) {
+  // v235: replay ONLY on subscribe / online / manual tap.
+  // No interval, no focus/pageshow/visibility storm, respect
+  // backoff, sequential, stop immediately on quota. Manual
+  // force while quota-blocked tests exactly ONE entry.
   if (DEMO_MODE || !fb || !journalRaw || !state.user ||
       journalReplaying || !navigator.onLine) return;
+  const blocked = quotaBlocked();
+  if (blocked && !force) return;
   const now = Date.now();
-  const mine = journalLoad().filter((e) =>
+  let mine = journalLoad().filter((e) =>
     (!e.uid || e.uid === state.user.uid) &&
     (force || !(e.nextRetryAt > now)) &&
     !(journalInFlight.get(e.id) &&
       now - journalInFlight.get(e.id) < 45000));
   if (!mine.length) return;
+  if (blocked) mine = mine.slice(0, 1); // one quota test only
   journalReplaying = true; renderNet();
-  const replayOne = async (e) => {
-    journalInFlight.set(e.id, Date.now());
-    try {
-      const ref = fb.fsMod.doc(fb.db, ...e.path);
-      const isSystemDoc = e.path[e.path.length-2] === "money" &&
-        (String(e.path[e.path.length-1]).startsWith("sys-") ||
-         String(e.path[e.path.length-1]).startsWith(PLAN_DOC_PREFIX));
-      // v232: server stale-check ONLY for whole-doc system docs.
-      // User entries replay directly (idempotent client-id set /
-      // merge / delete) — the old per-entry getDocFromServer
-      // (8s) + write (20s), sequential, meant a refresh showed
-      // entries reverted for minutes and they looked lost.
-      if (isSystemDoc && fb.fsMod.getDocFromServer) {
-        const snap = await journalTimeout(
-          fb.fsMod.getDocFromServer(ref), 8000, "server check")
-          .catch((err) => {
-            if (err?.code === "deadline-exceeded") return null;
-            throw err;
-          });
-        const sd = snap?.exists() ? snap.data() : null;
-        const serverAt = Number(sd?._syncAt || sd?.updatedAt || 0);
-        if (serverAt > e.at) { journalAck(e.id); return; }
-        if (e.kind !== "delete" && sd && serverAt === e.at) {
-          journalAck(e.id); return; // already landed
-        }
-      }
-      void ref;
-      // v234: replay goes DIRECT (REST) first — these entries
-      // are already stuck, and re-sending into a wedged SDK
-      // mutation queue only stacks duplicates behind the hang.
-      // REST lands it verified, or throws the exact error.
-      await journalDirectWrite(e);
-    } catch (err) {
-      const code = String(err?.code || err?.message || "");
-      if (/already-exists/.test(code) ||
-          (e.kind === "delete" && /not-found/.test(code))) {
-        journalAck(e.id); return;
-      }
-      journalMarkRetry(e, err);
-      console.warn("journal replay", e.path.join("/"), err);
-      // Exact error, throttled — never silent "not recording".
-      if (Date.now() - journalErrorToastAt > 60000) {
-        journalErrorToastAt = Date.now();
-        toast("⚠️ Sync failed " + exactErr(err) + " " +
-          e.path.slice(2).join("/") + " — kept safe, retrying." +
-          syncErrorHint(err) + " Do not re-enter.", 10000);
-      }
-    } finally {
-      journalInFlight.delete(e.id);
-    }
-  };
   try {
-    // Parallel (6 at a time): one hung write cannot block the
-    // rest of the entries behind it.
-    for (let i = 0; i < mine.length; i += 6)
-      await Promise.all(mine.slice(i, i + 6).map(replayOne));
+    for (const e of mine) {
+      journalInFlight.set(e.id, Date.now());
+      try {
+        await journalDirectWrite(e);
+        if (blocked) { // quota reset: clear breaker, continue
+          try { localStorage.removeItem(QUOTA_KEY); } catch (x) {}
+          toast("✅ Quota reset — syncing again");
+          void journalReplay(true);
+          return;
+        }
+      } catch (err) {
+        const code = String(err?.code || err?.message || "");
+        if (/already-exists/.test(code) ||
+            (e.kind === "delete" && /not-found/.test(code))) {
+          journalAck(e.id); continue;
+        }
+        journalMarkRetry(e, err);
+        console.warn("journal replay", e.path.join("/"), err);
+        if (isQuotaError(err)) return; // STOP: no storm
+        if (Date.now() - journalErrorToastAt > 600000) {
+          journalErrorToastAt = Date.now();
+          toast("⚠️ Sync failed " + exactErr(err) + " " +
+            e.path.slice(2).join("/") +
+            " — kept safe. Do not re-enter.", 10000);
+        }
+      } finally {
+        journalInFlight.delete(e.id);
+      }
+    }
   } finally { journalReplaying = false; renderNet(); }
 }
 function installJournalWrappers() {
@@ -1393,61 +1412,51 @@ function installJournalWrappers() {
           else if (o.opts) batch.set(o.ref, o.data, o.opts);
           else batch.set(o.ref, o.data);
         }
-        const commitPromise = batch.commit();
-        // v232/v233: late-landing batch acks its journal
-        // entries only after server read-back proves each op.
-        Promise.resolve(commitPromise).then(() =>
-          entries.forEach((o) => { void journalAckVerified(o.entry); }),
-          () => {});
-        try {
-          const out = await journalTimeout(commitPromise, 15000,
-            "batch");
-          const verified = await Promise.all(entries.map(
-            (o) => journalAckVerified(o.entry)));
-          if (verified.some((v) => !v)) {
-            const err = new Error(
-              "batch not confirmed on server");
-            err.code = "sync-verify-failed";
-            throw err;
+        const journaled = entries.filter((o) => o.entry);
+        if (quotaBlocked()) {
+          journaled.forEach((o) => {
+            journalInFlight.delete(o.entry.id);
+            journalMarkRetry(o.entry, quotaError());
+          });
+          throw quotaError();
+        }
+        if (journaled.length === entries.length &&
+            journaled.length) {
+          // v235: direct REST per op, no SDK batch + verify
+          // reads + REST rescue triple-cost.
+          try {
+            for (const o of journaled)
+              await journalDirectWrite(o.entry);
+            return undefined;
+          } catch (restErr) {
+            journaled.forEach((o) => {
+              journalInFlight.delete(o.entry.id);
+              journalMarkRetry(o.entry, restErr);
+            });
+            toastExactError("⚠️ Sync failed:", restErr);
+            throw restErr;
           }
+        }
+        try {
+          const out = await journalTimeout(batch.commit(), 15000,
+            "batch");
+          journaled.forEach((o) => journalAck(o.entry.id));
           return out;
         } catch (err) {
-          // v234: batch hung/failed — land every journaled op
-          // DIRECTLY via REST, or throw the exact server error.
-          const journaled = entries.filter((o) => o.entry);
-          if (journaled.length === entries.length &&
-              journaled.length) {
-            try {
-              for (const o of journaled)
-                await journalDirectWrite(o.entry);
-              return undefined;
-            } catch (restErr) {
-              journaled.forEach((o) => {
-                journalInFlight.delete(o.entry.id);
-                journalMarkRetry(o.entry, restErr);
-              });
-              toastExactError("⚠️ Sync failed:", restErr);
-              throw restErr;
-            }
-          }
-          entries.forEach((o) =>
-            o.entry && journalInFlight.delete(o.entry.id));
+          noteQuotaError(err);
+          journaled.forEach((o) => {
+            journalInFlight.delete(o.entry.id);
+            journalMarkRetry(o.entry, err);
+          });
           throw err;
         }
       }
     };
   };
-  window.addEventListener("online", () => journalReplay(true));
-  window.addEventListener("focus", () => journalReplay());
-  window.addEventListener("pageshow", () => journalReplay(true));
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) journalReplay();
-  });
-  // v234: respect per-entry backoff — force-replaying every
-  // 5s stacked duplicate mutations into a wedged SDK queue
-  // (and burned write quota). Manual/online/subscribe force.
-  setInterval(() => { if (journalPendingCount()) journalReplay(); },
-    5000);
+  // v235: NO replay interval / focus / pageshow triggers —
+  // they stormed quota. Subscribe + online + manual only,
+  // always respecting backoff + quota breaker.
+  window.addEventListener("online", () => journalReplay(false));
 }
 
 // ============================================================
@@ -1776,7 +1785,7 @@ function noteServerSnapshot(name) {
 // live listener masked dead Grocery/Dine Out/Money listeners
 // and PC updates never appeared on the phone.
 function expectedSyncNames() {
-  const names = ["family", "products", "items", "history", "dineout"];
+  const names = ["family", "items", "history", "dineout"]; // v235 products cached
   if (isOwner()) names.push("money");
   return names;
 }
@@ -1789,10 +1798,13 @@ function syncStaleNames(maxAgeMs = 45000) {
 }
 function scheduleListenerRetry(name, err) {
   if (DEMO_MODE || !state.user || authSessionRevoked) return;
-  if (listenerRetryTimer) return;
+  if (noteQuotaError(err) || quotaBlocked()) return; // v235
+  if (listenerRetryTimer || listenerRetryAttempts >= 3) return;
   const fid = state.familyId, uid = state.user.uid;
-  const delay = Math.min(30000,
-    2000 * Math.pow(2, listenerRetryAttempts++));
+  // v235: max 3 restarts (30s/2m/5m). Each restart re-reads
+  // every collection — the old 2s-doubling loop burned reads.
+  const delay = [30000, 120000, 300000]
+    [Math.min(listenerRetryAttempts++, 2)];
   console.warn("listener retry", name,
     (err && err.code) || err, "in", delay, "ms");
   listenerRetryTimer = setTimeout(async () => {
@@ -1801,7 +1813,7 @@ function scheduleListenerRetry(name, err) {
         state.familyId !== fid || authSessionRevoked) return;
     await ensureAuthReady(state.user, true);
     if (!state.user || state.familyId !== fid) return;
-    subscribeAll();
+    subscribeAll(true);
     render();
   }, delay);
 }
@@ -1826,6 +1838,11 @@ let syncRefreshPromise = null;
 let lastSyncRefreshAt = 0;
 let syncProbeTimer = null;
 async function forceSyncRefresh(reason = "resume", opts = {}) {
+  // v235 QUOTA: listeners are live — restarting them re-reads
+  // EVERY doc in every collection (products alone ~968).
+  // That + 30s probe + watchdog retry = 177k reads/day.
+  // Now: manual tap restarts once; resume only if no server
+  // snapshot for 10+ min; tab switch never; no probe/watchdog.
   if (DEMO_MODE || !fb || !state.user || document.hidden ||
       authSessionRevoked) return false;
   if (!state.familyId || !state.role || state.workspaceError)
@@ -1833,56 +1850,24 @@ async function forceSyncRefresh(reason = "resume", opts = {}) {
   if (!navigator.onLine) { renderNet(); return false; }
   if (syncRefreshPromise) return syncRefreshPromise;
   const now = Date.now();
-  if (!opts.force && now - lastSyncRefreshAt < 12000)
-    return false;
+  const manual = reason === "manual" || opts.force;
+  if (!manual && now - lastSyncRefreshAt < 300000) return false;
+  if (!manual && !syncStaleNames(600000).length) {
+    void journalReplay(false); // backoff/quota respected
+    return true;
+  }
   lastSyncRefreshAt = now;
   const fid = state.familyId, uid = state.user.uid;
   syncRefreshPromise = (async () => {
     syncRefreshing = true; renderNet();
     try {
-      await ensureAuthReady(state.user, true);
+      await ensureAuthReady(state.user, manual);
       if (!state.user || state.user.uid !== uid ||
           state.familyId !== fid || authSessionRevoked)
         return false;
-      // Kill the zombie socket: disable+enable forces a fresh
-      // Firestore connection; queued journal writes resume on
-      // enable, nothing is discarded.
-      // v231: replay pending writes FIRST and never cycle the
-      // network while journal writes are pending/in flight —
-      // cycling stranded PC writes until they timed out and
-      // were dropped as stale, so phone never saw them.
-      if (typeof journalReplay === "function")
-        await Promise.race([journalReplay(true),
-          new Promise((r) => setTimeout(r, 6000))]);
-      // v233: NEVER disableNetwork/enableNetwork here. Cycling
-      // the network stranded in-flight writes (promise never
-      // acked, journal acked/emptied around it, "Saved" shown,
-      // hard refresh reverted to the fixed old server value).
-      // Listener restart + server probe + journal replay with
-      // read-back verification is the refresh; nothing is
-      // taken offline.
-      if (!state.user || state.familyId !== fid) return false;
-      subscribeAll();
+      subscribeAll(true);
       render();
-      if (typeof journalReplay === "function")
-        void journalReplay(true);
-      // Watchdog: server snapshots must land for every tab.
-      const startedAt = Date.now();
-      setTimeout(() => {
-        if (!state.user || state.familyId !== fid ||
-            document.hidden || !navigator.onLine) return;
-        const missing = expectedSyncNames().filter((name) =>
-          Number(state.sync[name]?.serverAt || 0) < startedAt);
-        if (!missing.length) return;
-        console.warn("sync watchdog", reason, missing.join(","));
-        if (!opts.retried) {
-          void forceSyncRefresh(reason + "-watchdog",
-            { force: true, retried: true });
-        } else {
-          toast("⚠️ Sync still reconnecting (" +
-            missing.join(", ") + ") — tap the green dot to retry.");
-        }
-      }, 12000);
+      void journalReplay(manual);
       return true;
     } finally {
       syncRefreshing = false; renderNet();
@@ -1891,41 +1876,15 @@ async function forceSyncRefresh(reason = "resume", opts = {}) {
   })();
   return syncRefreshPromise;
 }
-// Returning to the app always refreshes (gap-deduped inside);
-// no stale gate, no 60s throttle hiding PC updates.
 async function resumeSyncCheck(force = false, reason = "resume") {
   if (DEMO_MODE || !fb || !state.user || document.hidden) return;
   lastSessionCheckAt = Date.now();
-  // Tab switch: only when some tab's server snapshot is stale
-  // (avoid a network cycle on every tap while sync is healthy).
-  // Resume/online/manual: always — the socket may have died
-  // while suspended even though stamps look fresh.
-  if (reason === "tab" && !syncStaleNames(30000).length) return;
-  await forceSyncRefresh(force ? "online" : reason,
-    { force: !!force });
+  if (reason === "tab") return; // v235: tab taps cost nothing
+  await forceSyncRefresh(force ? "online" : reason, {});
 }
-// While the app stays open, probe the server every 30s (one
-// family-doc read). A failed/timed-out probe means the socket
-// died mid-session: force-refresh instead of silently showing
-// old Grocery/Dine Out/Money until a manual reload.
-function startSyncProbe() {
-  if (syncProbeTimer || DEMO_MODE) return;
-  syncProbeTimer = setInterval(async () => {
-    if (!fb || !state.user || document.hidden ||
-        !navigator.onLine || !state.familyId || !state.role ||
-        state.workspaceError || syncRefreshPromise) return;
-    if (Date.now() - lastSyncRefreshAt < 25000) return;
-    try {
-      if (!fb.fsMod.getDocFromServer) return;
-      await withTimeout(fb.fsMod.getDocFromServer(
-        fb.fsMod.doc(fb.db, "families", state.familyId)),
-        8000, "sync probe");
-    } catch (e) {
-      console.warn("sync probe failed", e?.code || e);
-      void forceSyncRefresh("probe", { force: true });
-    }
-  }, 30000);
-}
+// v235: 30s server probe REMOVED (2,880 reads/day/device +
+// force-refresh restarts on failure). Live listeners only.
+function startSyncProbe() { /* no-op v235 */ }
 // v91: owner workspace fid, remembered per user once confirmed.
 // On load the owner goes DIRECTLY to that fid (normal family +
 // money snapshots confirm) instead of racing parallel probes
@@ -2029,7 +1988,71 @@ function scheduleRender() {
   renderTimer = setTimeout(() => { renderTimer = null; render(); }, 60);
 }
 
-function subscribeAll() {
+// v235: catalogue (~968 docs) is NOT a live listener anymore
+// — every listener restart re-read all of it. Cache on device
+// 24h; one getDocs when stale/missing; own edits update cache.
+const PRODUCTS_CACHE_MS = 24 * 3600 * 1000;
+let productsLoadingFor = null;
+function productsCacheKey(fid) { return "fgProductsCache:" + fid; }
+function saveProductsCache(fid) {
+  try {
+    const docs = state.products.map((d) => ({ ...d }));
+    if (state.seedVersion > 0) docs.push(
+      { id: SEED_MARKER_ID, seedVersion: state.seedVersion });
+    localStorage.setItem(productsCacheKey(fid),
+      JSON.stringify({ at: Date.now(), docs }));
+  } catch (e) { /* cache is best-effort */ }
+}
+function applyProductsDocs(fid, docs, fromServer) {
+  const withOverlay = journalOverlayDocs("products", fid, docs);
+  const marker = withOverlay.find((d) => d.id === SEED_MARKER_ID) ||
+    withOverlay.find((d) => d.id === LEGACY_SEED_MARKER_ID);
+  state.seedVersion = marker ? (Number(marker.seedVersion) || 0) : 0;
+  state.products = dedupeProducts(withOverlay.filter((d) =>
+    d.id !== SEED_MARKER_ID && d.id !== LEGACY_SEED_MARKER_ID));
+  state.productsLoaded = true;
+  if (fromServer) state.productsFromServer = true;
+  segregateGroceries();
+  scheduleRender();
+}
+async function loadProducts(fid) {
+  if (DEMO_MODE || !fb || !fid || productsLoadingFor === fid)
+    return;
+  let cached = null;
+  try {
+    cached = JSON.parse(localStorage.getItem(
+      productsCacheKey(fid)) || "null");
+  } catch (e) {}
+  if (cached?.docs?.length &&
+      Date.now() - Number(cached.at || 0) < PRODUCTS_CACHE_MS) {
+    applyProductsDocs(fid, cached.docs, false);
+    return; // zero reads
+  }
+  if (quotaBlocked()) {
+    if (cached?.docs?.length)
+      applyProductsDocs(fid, cached.docs, false);
+    return;
+  }
+  productsLoadingFor = fid;
+  try {
+    const snap = await fb.fsMod.getDocs(colRef("products", fid));
+    if (fid !== state.familyId) return;
+    const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    noteServerSnapshot("products");
+    applyProductsDocs(fid, docs, true);
+    saveProductsCache(fid);
+    maybeMergeSeed(); // only after a real server fetch
+  } catch (err) {
+    console.error("products", err);
+    if (!noteQuotaError(err))
+      toastExactError("Catalogue load failed:", err);
+    if (cached?.docs?.length)
+      applyProductsDocs(fid, cached.docs, false);
+  } finally {
+    if (productsLoadingFor === fid) productsLoadingFor = null;
+  }
+}
+function subscribeAll(force = false) {
   loadUndoStacks();
   if (DEMO_MODE) {
     const data = demoStore.load();
@@ -2066,6 +2089,14 @@ function subscribeAll() {
     return;
   }
   if (!state.familyId) return; // no workspace resolved yet
+  // v235: already subscribed to this workspace = ZERO new
+  // reads. Only manual/stale/error restart passes force.
+  if (!force && state.subscribedFamilyId === state.familyId &&
+      unsubscribers.length) {
+    ensureMoneySubscription();
+    void loadProducts(state.familyId);
+    return;
+  }
   stopSubscriptions(); // never stack duplicate listeners
   const fid = state.familyId;
   state.subscribedFamilyId = fid;
@@ -2082,7 +2113,7 @@ function subscribeAll() {
   };
   const watch = (name, key, sortFn) => {
     unsubscribers.push(onSnapshot(colRef(name, fid),
-      { includeMetadataChanges: true }, (snap) => {
+      (snap) => {
       if (stale()) return;
       stampSync(name, snap);
       const docs = journalOverlayDocs(name, fid,
@@ -2107,7 +2138,7 @@ function subscribeAll() {
   // pending copy on this phone wins until it syncs.
   unsubscribers.push(onSnapshot(
     fb.fsMod.doc(fb.db, "families", fid),
-    { includeMetadataChanges: true }, (snap) => {
+    (snap) => {
     if (stale()) return;
     stampSync("family", snap);
     // Role-flip guard: a cached/empty family snapshot (doc not in
@@ -2195,42 +2226,14 @@ function subscribeAll() {
       failUnconfirmedWorkspace(fid);
     else scheduleListenerRetry("family", err);
   }));
-  // Products carry a hidden seed-version marker doc (not a real
-  // product) so catalogue auto-merge runs once per seed version
-  // for the whole family without needing a family-doc field.
-  unsubscribers.push(onSnapshot(colRef("products", fid),
-    { includeMetadataChanges: true }, (snap) => {
-    if (stale()) return;
-    stampSync("products", snap);
-    if (!snap.metadata?.fromCache) state.productsFromServer = true;
-    const docs = journalOverlayDocs("products", fid,
-      snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-    if (!snapChanged("products", docs) && state.productsLoaded) {
-      maybeMergeSeed(); // server confirmation may arrive metadata-only
-      return;
-    }
-    const marker = docs.find((d) => d.id === SEED_MARKER_ID) ||
-      docs.find((d) => d.id === LEGACY_SEED_MARKER_ID);
-    state.seedVersion = marker ? (Number(marker.seedVersion) || 0) : 0;
-    state.products = dedupeProducts(docs.filter((d) =>
-      d.id !== SEED_MARKER_ID && d.id !== LEGACY_SEED_MARKER_ID));
-    state.productsLoaded = true;
-    segregateGroceries();
-    maybeMergeSeed();
-    scheduleRender();
-  }, (err) => {
-    console.error("products", err);
-    if (!listenerRetryAttempts)
-      toast("Reconnecting products…");
-    scheduleListenerRetry("products", err);
-  }));
+  void loadProducts(fid); // v235 cached catalogue, no listener
   watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
   watch("dineout", "dineout", (a, b) => (b.date || 0) - (a.date || 0));
   ensureMoneySubscription();
   // v232: replay pending entries as soon as workspace+auth are
   // known (pageshow/focus fired before login and did nothing).
-  void journalReplay(true);
+  void journalReplay(false); // v235 backoff/quota respected
   void query; void orderBy;
 }
 // Money is OWNER-ONLY (Firestore rules enforce it too): invited
@@ -2322,30 +2325,11 @@ async function loadAccounts(fid, attempt = 0) {
     }
     scheduleRender();
   }, 9000);
-  try {
-    // Normal getDoc (cache, then server) — never server-only.
-    // Only an anchors answer is applied; a cached "missing" is
-    // not definitive, the live snapshot decides that.
-    const snap = await withTimeout(fb.fsMod.getDoc(
-      fb.fsMod.doc(fb.db, "families", fid, "money",
-        ACCOUNTS_DOC_ID)), 9000, "accounts load");
-    if (gen !== accountsLoadGen || fid !== state.familyId ||
-        !isOwner()) return;
-    if (snap.exists() && hasAccountAnchors(snap.data().accounts))
-      applyAccountsData(snap.data(), fid,
-        !snap.metadata?.fromCache);
-  } catch (e) {
-    // Record the code for the small owner-only error line; the
-    // snapshot may still deliver, so do not settle yet.
-    lastAccountsErrorCode = (e && e.code) || "accounts-load";
-    console.warn("accounts load", e);
-  } finally {
-    if (gen === accountsLoadGen &&
-        accountsFetchInFlightFor === fid)
-      accountsFetchInFlightFor = null;
-  }
+  // v235: NO extra accounts getDoc — the money listener
+  // already delivers sys-accounts. Watchdog above settles.
+  if (accountsFetchInFlightFor === fid)
+    accountsFetchInFlightFor = null;
 }
-
 // v222: one-time migration of reserved-ID system docs to
 // sys-* IDs. Runs only on a SERVER money snapshot, owner-only.
 // Accounts: if sys-accounts has no anchors on the server but
@@ -2441,7 +2425,7 @@ function ensureMoneySubscription() {
   moneyFamilyId = fid;
   const { onSnapshot } = fb.fsMod;
   moneyUnsub = onSnapshot(colRef("money", fid),
-    { includeMetadataChanges: true }, (snap) => {
+    (snap) => {
     if (fid !== state.familyId) return;
     state.sync.money = { at: Date.now(),
       fromCache: !!snap.metadata?.fromCache,
@@ -2656,7 +2640,12 @@ async function createDoc(collection, data) {
       return doc;
     }
     const ref = await fb.fsMod.addDoc(colRef(collection), data);
-    return { id: ref.id, ...data };
+    const doc = { id: ref.id, ...data };
+    if (collection === "products") { // v235 no listener
+      state.products = dedupeProducts([...state.products, doc]);
+      saveProductsCache(state.familyId);
+    }
+    return doc;
   });
 }
 // Optimistic create (v29): the doc appears locally with a
@@ -2719,6 +2708,11 @@ async function updateDocById(collection, id, patch) {
       return;
     }
     await fb.fsMod.updateDoc(docRef(collection, id), patch);
+    if (collection === "products") { // v235 no listener
+      const doc = state.products.find((d) => d.id === id);
+      if (doc) Object.assign(doc, patch);
+      saveProductsCache(state.familyId);
+    }
   });
 }
 async function deleteDocById(collection, id) {
@@ -2928,6 +2922,7 @@ function failUnconfirmedWorkspace(fid) {
 async function persistUserPointer(user, options = {}) {
   const attempt = options.attempt ?? null;
   if (attempt !== null && attempt !== workspaceResolveAttempt) return;
+  if (quotaBlocked()) return; // v235
   const payload = { familyId: state.familyId,
     email: user.email || "", username: user.username,
     updatedAt: Date.now() };
@@ -2936,11 +2931,19 @@ async function persistUserPointer(user, options = {}) {
   // side instead of overwriting them with a partial local list.
   if (options.memberships !== false)
     payload.memberships = state.memberships;
+  // v235: write pointer only when it actually changed
+  // (was: every adopt/family snapshot = write burn).
+  const sig = JSON.stringify({ ...payload, updatedAt: 0 });
+  const sigKey = "fgPointerSig:" + user.uid;
+  try {
+    if (localStorage.getItem(sigKey) === sig) return;
+  } catch (e) {}
   try {
     await withTimeout(fb.fsMod.setDoc(
       fb.fsMod.doc(fb.db, "users", user.uid), payload,
       { merge: true }), WORKSPACE_WRITE_TIMEOUT_MS, "users doc");
-  } catch (e) { console.warn("users doc", e); }
+    try { localStorage.setItem(sigKey, sig); } catch (e) {}
+  } catch (e) { noteQuotaError(e); console.warn("users doc", e); }
 }
 async function adoptFamily(familyId, data, user, options = {}) {
   const attempt = options.attempt ?? null;
@@ -3819,29 +3822,50 @@ async function collectBackupData() {
         data: { seedVersion: Number(d.seedVersion) } });
     return base;
   }
-  if (!fb || !state.familyId)
+  if (!state.familyId)
     throw new Error("Workspace not loaded yet");
-  const fid = state.familyId;
-  const famSnap = await fb.fsMod.getDoc(
-    fb.fsMod.doc(fb.db, "families", fid));
-  const fam = famSnap.exists() ? famSnap.data() : {};
+  // v235: backup from already-loaded state — ZERO Firestore
+  // reads (was getDoc + getDocs every collection incl. ~968
+  // products). Money system docs rebuilt from state.
   base.family = {
-    monthlyBudget: fam.monthlyBudget ?? null,
-    groceryBudget: fam.groceryBudget ?? null,
-    dineoutBudget: fam.dineoutBudget ?? null,
-    foodPool: fam.foodPool || null,
-    categories: fam.categories || null,
-    members: fam.members || [],
-    memberProfiles: fam.memberProfiles || {},
-    ownerUid: fam.ownerUid || null
+    monthlyBudget: state.budget ?? null,
+    groceryBudget: state.groceryBudget ?? null,
+    dineoutBudget: state.dineoutBudget ?? null,
+    foodPool: state.foodPool || null,
+    categories: state.categories || null,
+    members: state.members || [],
+    memberProfiles: state.memberProfiles || {},
+    ownerUid: state.ownerUid || null
   };
-  for (const name of BACKUP_COLLECTIONS) {
-    const snap = await fb.fsMod.getDocs(colRef(name, fid));
-    base.collections[name] = snap.docs.map((d) => ({
-      id: d.id,
-      data: JSON.parse(JSON.stringify(d.data() || {}))
-    }));
-  }
+  const strip = (rows) => (rows || []).map((r) => {
+    const { id, ...data } = r || {};
+    return { id: String(id || uid()),
+      data: JSON.parse(JSON.stringify(data)) };
+  });
+  base.collections.products = strip(state.products);
+  base.collections.items = strip(state.items);
+  base.collections.history = strip(state.history);
+  base.collections.dineout = strip(state.dineout);
+  base.collections.money = strip(state.money);
+  for (const [ym, plan] of Object.entries(state.monthPlans || {}))
+    base.collections.money.push(
+      { id: PLAN_DOC_PREFIX + ym, data: { plan } });
+  if (state.budgets && Object.keys(state.budgets).length)
+    base.collections.money.push(
+      { id: BUDGETS_MARKER_ID, data: { budgets: state.budgets } });
+  if (state.accounts) base.collections.money.push({
+    id: ACCOUNTS_DOC_ID,
+    data: { accounts: state.accounts,
+      slBaseRate: state.slBaseRate || 80,
+      splitwiseRolloverMonth:
+        state.splitwiseRolloverMonth || null } });
+  if (state.moneyTemplates) base.collections.money.push(
+    { id: TEMPLATES_DOC_ID,
+      data: { templates: state.moneyTemplates } });
+  if (Number(state.seedVersion) > 0)
+    base.collections.products.push(
+      { id: SEED_MARKER_ID,
+        data: { seedVersion: Number(state.seedVersion) } });
   return base;
 }
 const backupCountsText = (b) => BACKUP_COLLECTIONS
@@ -4678,6 +4702,8 @@ async function restoreBackupFile(file) {
         await rawUpdate(familyDocRef(), patch);
       }
     }
+    try { localStorage.removeItem(productsCacheKey(fid)); }
+    catch (e) {} // v235 restored catalogue re-fetches once
     toast("Backup restored ✓ — live sync will refresh all devices");
     render();
   } catch (err) {
@@ -5479,7 +5505,9 @@ let segregationQueued = false;
 // combined Produce or a generic category into their proper
 // category by name, persist the changes, and update the shared
 // category list. Idempotent; safe to call on every snapshot.
+const segregatedAttempted = new Set(); // v235
 async function segregateGroceries() {
+  if (!DEMO_MODE && quotaBlocked()) return; // v235
   if (!state.user || !state.familyDocLoaded) return;
   if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
   if (segregating) { segregationQueued = true; return; }
@@ -5493,6 +5521,9 @@ async function segregateGroceries() {
       const target = resolveCategoryKey(guessed);
       if (catKey(doc.category) === target) return;
       doc.category = target; // optimistic; snapshot confirms
+      const k = collection + "/" + doc.id;
+      if (segregatedAttempted.has(k)) return; // v235 once
+      segregatedAttempted.add(k);
       updates.push([collection, doc.id, { category: target }]);
     };
     for (const p of state.products) plan(p, "products");
@@ -5509,7 +5540,10 @@ async function segregateGroceries() {
           changed = true;
         }
       }
-      if (changed) updates.push(["history", trip.id, { items: trip.items }]);
+      if (changed && !segregatedAttempted.has("history/" + trip.id)) {
+        segregatedAttempted.add("history/" + trip.id);
+        updates.push(["history", trip.id, { items: trip.items }]);
+      }
     }
 
     // Produce stays only if something unrecognized still sits in it.
@@ -5543,6 +5577,7 @@ async function segregateGroceries() {
     if (listChanged) await saveCategories(newList);
     if (updates.length) render();
   } catch (err) {
+    noteQuotaError(err);
     console.error("segregateGroceries", err);
   } finally {
     segregating = false;
@@ -7008,8 +7043,10 @@ function maybeFoodBaselineAndMirror() {
   }
   syncFoodPoolMirror();
 }
+let lastFoodMirrorSig = "";
 function syncFoodPoolMirror() {
   if ((!isOwner() && !DEMO_MODE) || foodMirrorWriting) return;
+  if (!DEMO_MODE && quotaBlocked()) return; // v235
   if (!state.moneyLoaded || !state.historyLoaded ||
       !state.dineoutLoaded) return;
   // v231: a stale device must not overwrite the shared mirror
@@ -7056,8 +7093,10 @@ function syncFoodPoolMirror() {
     groceriesBaseline: cur.groceriesBaseline,
     dineoutBaseline: cur.dineoutBaseline, manual: cur.manual,
     months };
-  if (JSON.stringify(state.foodPool) === JSON.stringify(mirror))
-    return;
+  const mirrorSig = JSON.stringify(mirror);
+  if (mirrorSig === JSON.stringify(state.foodPool) ||
+      mirrorSig === lastFoodMirrorSig) return; // v235 no loop
+  lastFoodMirrorSig = mirrorSig;
   state.foodPool = mirror;
   // Legacy fields double as a fallback mirror for older app
   // versions / un-published rules: groceryBudget = pool budget.
@@ -7070,7 +7109,7 @@ function syncFoodPoolMirror() {
       dineoutBudget: 0 })
     .catch(() => fb.fsMod.updateDoc(familyDocRef(), {
       groceryBudget: mirror.budget || 0, dineoutBudget: 0 }))
-    .catch((e) => console.warn("food pool mirror", e))
+    .catch((e) => { noteQuotaError(e); console.warn("food pool mirror", e); })
     .finally(() => { foodMirrorWriting = false; });
 }
 async function editFoodPoolBudget() {
@@ -8352,12 +8391,9 @@ async function finishShopping() {
       // one missing product doc rejected the WHOLE batch, so
       // the trip (cable/chicken/bread) never recorded. It is
       // best-effort only, after the trip itself is sent.
-      for (const i of bought) {
-        if (i.productId) {
-          fb.fsMod.updateDoc(docRef("products", i.productId),
-            { boughtCount: increment(1) }).catch(() => {});
-        }
-      }
+      // v235: boughtCount increment writes REMOVED (one
+      // write per item per trip, pure quota burn).
+      void bought; void increment;
       // v233: await the commit (journal verifies on server
       // read-back). Toast below says Saved only when this
       // actually landed; otherwise Syncing, entry kept safe.
@@ -8366,7 +8402,7 @@ async function finishShopping() {
         console.warn("finish shopping sync", err);
         toast("🛒 Syncing… not confirmed on server yet — " +
           "kept safe, do not re-enter.");
-        void journalReplay(true);
+        void journalReplay(false);
         state.tab = "history";
         state.foodMonth = null;
         render();
@@ -8708,18 +8744,9 @@ async function addMissingSeed(markVersion, minSeedVersion = 0) {
         batch.set(docRef("products", d.id), d.data);
       await batch.commit();
     } catch (batchErr) {
-      console.warn("seed batch, per-doc fallback", batchErr);
-      const results = await Promise.allSettled(chunk.map((d) =>
-        fb.fsMod.setDoc(docRef("products", d.id), d.data)));
-      const failed = results.filter((r) => r.status === "rejected");
-      if (failed.length) {
-        const first = failed[0].reason;
-        throw Object.assign(new Error(
-          failed.length + "/" + chunk.length +
-          " catalogue writes failed; first: " +
-          (first?.message || first)),
-          { code: first?.code || "catalogue-restore-failed" });
-      }
+      // v235: NO per-doc fallback storm on failure/quota.
+      noteQuotaError(batchErr);
+      throw batchErr;
     }
     for (const d of chunk)
       if (!state.products.some((x) => x.id === d.id ||
@@ -8758,7 +8785,9 @@ let seedRetryAt = 0;
 // deterministic ids, retrying until the snapshot shows none
 // missing. Custom items are untouched; existing seed rows keep
 // the family's price/shop edits (matched by normalized name).
+let seedMergeDone235 = false;
 async function maybeMergeSeed() {
+  if (seedMergeDone235 || quotaBlocked()) return; // v235 once
   if (!state.user || !state.familyDocLoaded || !state.productsLoaded)
     return;
   if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
@@ -8788,17 +8817,12 @@ async function maybeMergeSeed() {
         : "Daily essentials catalogue ready (" + added + " items)");
       render();
     }
-    // Verify against local optimistic rows; the next server
-    // snapshot re-checks authoritatively and retries if short.
-    if (missingSeedProducts(0).length) {
-      seedRetryAt = Date.now() + 5000;
-      setTimeout(() => maybeMergeSeed(), 5100);
-    }
+    seedMergeDone235 = true; // v235: no 5s retry loop
+    saveProductsCache(state.familyId);
   } catch (err) {
     console.error("maybeMergeSeed", err);
     toastExactError("Catalogue restore failed:", err);
-    seedRetryAt = Date.now() + 5000;
-    setTimeout(() => maybeMergeSeed(), 5100);
+    seedMergeDone235 = true; // v235: stop, quota/error shown
   } finally {
     seedMerging = false;
     seedMergeAttempted = false;
@@ -17163,7 +17187,7 @@ async function boot() {
       let lastUpdateCheck = 0;
       const checkForUpdate = () => {
         const now = Date.now();
-        if (now - lastUpdateCheck < 15000) return; // v229
+        if (now - lastUpdateCheck < 3600000) return; // v235 hourly
         lastUpdateCheck = now;
         reg.update().then(() => {
           if (reg.waiting &&
@@ -17181,7 +17205,7 @@ async function boot() {
       });
       window.addEventListener("focus", checkForUpdate);
       window.addEventListener("online", checkForUpdate);
-      setInterval(checkForUpdate, 5 * 60 * 1000);
+      setInterval(checkForUpdate, 60 * 60 * 1000); // v235
     }).catch((e) =>
       console.warn("Service worker registration failed", e));
   }
@@ -17235,7 +17259,8 @@ async function boot() {
     const ok = await forceSyncRefresh("manual", { force: true });
     if (journalPendingCount()) await journalReplay(true);
     const pending = journalPendingCount();
-    toast(!ok ? "Sync refresh unavailable — check connection/sign-in."
+    toast(quotaBlocked() ? quotaMessage()
+      : !ok ? "Sync refresh unavailable — check connection/sign-in."
       : pending ? "↻ Syncing… (" + pending +
           " not confirmed on server yet — kept safe, retrying)" +
           (lastSyncErrorText ? " " + lastSyncErrorText : "")
