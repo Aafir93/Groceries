@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v96";
+const APP_VERSION = "v98";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -136,6 +136,10 @@ const state = {
   productsLoaded: false,   // products snapshot has arrived
   seedVersion: 0,          // catalogue seed version already merged
   sync: {},                // collection -> {at, fromCache, pending}
+  sharedServerAt: {},      // v97 shared collection -> last SERVER snap
+  sharedSyncError: null,   // v97 last shared listener error code
+  moneyServerAt: 0,        // v98 owner money -> last SERVER snap
+  moneySyncError: null,    // v98 last money listener error code
   memberships: [],         // [{familyId,label,role}] known workspaces
   workspaceError: null,    // set when workspace setup truly fails
   workspaceLoading: false, // bounded by the resolve watchdog
@@ -474,13 +478,20 @@ function beginSave() {
   // minutes: after the timeout the change is on this phone and
   // syncing in the background — say so and clear the pill.
   clearTimeout(saveStuckTimer);
+  // v97: never claim "Saved" while the write is still pending —
+  // that hid phone->PC sync failures. Header shows Syncing…
+  // until Firestore acks (snapshot hasPendingWrites clears).
   saveStuckTimer = setTimeout(() => {
-    if (savePending)
-      setSaveIndicator("✓ Saved", "saved", 3200);
+    if (savePending) {
+      setSaveIndicator("Syncing…", "saving");
+      renderNet();
+    }
   }, SAVE_INDICATOR_TIMEOUT_MS);
+  renderNet();
 }
 function endSave(ok = true) {
   savePending = Math.max(0, savePending - 1);
+  renderNet();
   if (savePending) return;
   clearTimeout(saveStuckTimer);
   if (ok) setSaveIndicator("✓ Saved", "saved", 1800);
@@ -769,18 +780,100 @@ function bindAutoSaveForm(form, collect, save) {
 }
 const autoSaveHintHtml = "";
 
-// ---------- online / offline indicator ----------
+// ---------- v98: all-tabs live-sync status + reconnect ----------
+// Groceries & Dine Out (family doc, products, items, history,
+// dineout) must update BOTH ways live: owner -> editor and
+// editor -> owner. Firestore listeners do that, but a listener
+// that errors is DEAD (no more snapshots) and an iOS PWA
+// suspended in the background can return with a stale stream —
+// both looked like "phone and PC not syncing". So: (1) a short
+// header status (Live / Syncing… / Connecting… / Offline),
+// (2) shared listener errors resubscribe with backoff, and
+// (3) returning to the app / coming online resubscribes when
+// the last server snapshot is stale. Memory-only cache (v96)
+// stays: no stale phone data can mask the server.
+const SHARED_SYNC_COLLECTIONS =
+  ["family", "products", "items", "history", "dineout"];
+let sharedRetryTimer = null;
+let sharedRetryAttempt = 0;
+let lastSharedResubscribeAt = 0;
+function sharedSyncStatus() {
+  if (DEMO_MODE || !state.user || !state.familyId) return "";
+  if (!navigator.onLine) return "Offline";
+  if (state.sharedSyncError ||
+      (state.role === "owner" && state.moneySyncError))
+    return "Reconnecting…";
+  const pending = savePending > 0 || SHARED_SYNC_COLLECTIONS
+    .some((n) => state.sync[n]?.pending) ||
+    (state.role === "owner" && !!state.sync.money?.pending);
+  if (pending) return "Syncing…";
+  const live = SHARED_SYNC_COLLECTIONS
+      .every((n) => state.sharedServerAt[n]) &&
+    (state.role !== "owner" || !!state.moneyServerAt);
+  return live ? "Live" : "Connecting…";
+}
 function renderNet() {
   const online = navigator.onLine;
-  for (const [dot, text] of [["#net-dot", "#net-text"],
-                             ["#login-net-dot", "#login-net-text"]]) {
-    const d = $(dot), t = $(text);
-    if (d) d.classList.toggle("offline", !online);
-    if (t) t.textContent = online ? "" : "Offline";
+  const ld = $("#login-net-dot"), lt = $("#login-net-text");
+  if (ld) ld.classList.toggle("offline", !online);
+  if (lt) lt.textContent = online ? "" : "Offline";
+  const d = $("#net-dot"), t = $("#net-text");
+  const status = sharedSyncStatus();
+  if (d) {
+    d.classList.toggle("offline",
+      status === "Offline" || status === "Reconnecting…");
+    d.classList.toggle("syncing",
+      status === "Syncing…" || status === "Connecting…");
   }
+  if (t) t.textContent = status;
+  const badge = d?.closest?.(".net-badge");
+  if (badge) badge.title = status
+    ? "All tabs sync: " + status : "Connection";
 }
-window.addEventListener("online", renderNet);
+function scheduleSharedResubscribe(fid, reason) {
+  if (DEMO_MODE || !fid || fid !== state.familyId || !state.user)
+    return;
+  state.sharedSyncError = reason || "listener-error";
+  renderNet();
+  if (sharedRetryTimer) return;
+  const delay = Math.min(30000,
+    2000 * Math.pow(2, sharedRetryAttempt++));
+  sharedRetryTimer = setTimeout(() => {
+    sharedRetryTimer = null;
+    if (fid !== state.familyId || !state.user) return;
+    lastSharedResubscribeAt = Date.now();
+    subscribeAll(); // fresh listeners; server snapshots confirm
+    render();
+  }, delay);
+}
+function refreshSharedSyncIfStale(force = false) {
+  if (DEMO_MODE || !state.user || !state.familyId || !fb) return;
+  if (!navigator.onLine) { renderNet(); return; }
+  const now = Date.now();
+  const stamps = SHARED_SYNC_COLLECTIONS
+    .map((n) => state.sharedServerAt[n] || 0);
+  if (state.role === "owner") stamps.push(state.moneyServerAt || 0);
+  const lastServer = Math.min(...stamps);
+  const stale = !lastServer || now - lastServer > 20000;
+  if (!force && !stale && !state.sharedSyncError &&
+      !state.moneySyncError) return;
+  if (now - lastSharedResubscribeAt < 8000) return;
+  lastSharedResubscribeAt = now;
+  try { fb.fsMod.enableNetwork?.(fb.db)?.catch?.(() => {}); }
+  catch (e) {}
+  subscribeAll(); // shared + owner money (all tabs)
+  render();
+}
+window.addEventListener("online", () => {
+  renderNet(); refreshSharedSyncIfStale(true);
+});
 window.addEventListener("offline", renderNet);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible")
+    refreshSharedSyncIfStale();
+});
+window.addEventListener("focus", () => refreshSharedSyncIfStale());
+window.addEventListener("pageshow", () => refreshSharedSyncIfStale());
 
 // ============================================================
 //  Data layer — one interface, two backends
@@ -1063,6 +1156,15 @@ function subscribeAll() {
   if (!state.familyId) return; // no workspace resolved yet
   stopSubscriptions(); // never stack duplicate listeners
   const fid = state.familyId;
+  // v97: fresh workspace = fresh sync proof. Server stamps from
+  // another workspace must never make this one look "Live".
+  state.sharedServerAt = {};
+  state.sharedSyncError = null;
+  state.moneyServerAt = 0;
+  state.moneySyncError = null;
+  for (const n of SHARED_SYNC_COLLECTIONS) delete state.sync[n];
+  delete state.sync.money;
+  renderNet();
   state.subscribedFamilyId = fid;
   const stale = () => fid !== state.familyId;
   const { onSnapshot, query, orderBy } = fb.fsMod;
@@ -1070,7 +1172,20 @@ function subscribeAll() {
     state.sync[name] = { at: Date.now(),
       fromCache: !!snap.metadata?.fromCache,
       pending: !!snap.metadata?.hasPendingWrites };
-    if (!snap.metadata?.fromCache) state.lastSyncAt = Date.now();
+    if (!snap.metadata?.fromCache) {
+      state.lastSyncAt = Date.now();
+      if (SHARED_SYNC_COLLECTIONS.includes(name)) {
+        state.sharedServerAt[name] = Date.now();
+        // All shared collections confirmed by the server again:
+        // clear the error/backoff so status can return to Live.
+        if (SHARED_SYNC_COLLECTIONS
+            .every((n) => state.sharedServerAt[n])) {
+          state.sharedSyncError = null;
+          sharedRetryAttempt = 0;
+        }
+      }
+    }
+    renderNet();
   };
   const watch = (name, key, sortFn) => {
     unsubscribers.push(onSnapshot(colRef(name, fid),
@@ -1088,7 +1203,8 @@ function subscribeAll() {
       scheduleRender();
     }, (err) => {
       console.error(name, err);
-      toast("Could not load " + name + " — check family membership & rules.");
+      if (!stale())
+        scheduleSharedResubscribe(fid, (err && err.code) || name);
     }));
   };
   // Monthly budget lives on the family document (shared by everyone).
@@ -1179,8 +1295,11 @@ function subscribeAll() {
     if (familyChanged) scheduleRender();
   }, (err) => {
     console.error("family doc", err);
-    if (!stale() && state.workspaceUnconfirmed)
+    if (stale()) return;
+    if (state.workspaceUnconfirmed)
       failUnconfirmedWorkspace(fid);
+    else scheduleSharedResubscribe(fid,
+      (err && err.code) || "family");
   }));
   // Products carry a hidden seed-version marker doc (not a real
   // product) so catalogue auto-merge runs once per seed version
@@ -1201,7 +1320,8 @@ function subscribeAll() {
     scheduleRender();
   }, (err) => {
     console.error("products", err);
-    toast("Could not load products — check family membership & rules.");
+    if (!stale())
+      scheduleSharedResubscribe(fid, (err && err.code) || "products");
   }));
   watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
@@ -1230,6 +1350,8 @@ let accountsFetchTimer = null;
 let accountsLoadGen = 0;
 let moneyServerSnapshotFor = null; // fid with a server money snap
 let lastAccountsErrorCode = null;
+let moneyRetryTimer = null;
+let moneyRetryAttempt = 0;
 function applyAccountsData(data, fid, fromServer) {
   if (!data || !hasAccountAnchors(data.accounts)) return false;
   const merged = mergeAccountsWithBackup(data.accounts,
@@ -1341,7 +1463,11 @@ function ensureMoneySubscription() {
     if (!snap.metadata?.fromCache) {
       state.lastSyncAt = Date.now();
       moneyServerSnapshotFor = fid; // normal snapshot reached server
+      state.moneyServerAt = Date.now();
+      state.moneySyncError = null;
+      moneyRetryAttempt = 0;
     }
+    renderNet(); // pending writes visible in header, all tabs
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     // A server snapshot with no __accounts__ anchors and no
     // backup is a definitive "missing" (Set balance), even if
@@ -1443,18 +1569,27 @@ function ensureMoneySubscription() {
     // permission-denied) instead of a misleading toast; painted
     // balances stay, and the subscription retries by itself.
     lastAccountsErrorCode = (err && err.code) || "money-snapshot";
+    state.moneySyncError = lastAccountsErrorCode;
+    renderNet();
     if (!hasAccountAnchors(state.accounts)) {
       state.accountsLoadError = lastAccountsErrorCode;
       state.accountsLoaded = true;
     }
     scheduleRender();
-    setTimeout(() => ensureMoneySubscription(), 5000);
+    clearTimeout(moneyRetryTimer);
+    moneyRetryTimer = setTimeout(() => {
+      moneyRetryTimer = null;
+      if (fid === state.familyId && isOwner())
+        ensureMoneySubscription();
+    }, Math.min(30000, 2000 * Math.pow(2, moneyRetryAttempt++)));
   });
   // v91: backup paint + normal getDoc; snapshot is authority.
   void loadAccounts(fid);
 }
 
 function stopSubscriptions() {
+  clearTimeout(sharedRetryTimer); sharedRetryTimer = null;
+  clearTimeout(moneyRetryTimer); moneyRetryTimer = null;
   for (const k of Object.keys(snapSigs)) delete snapSigs[k];
   unsubscribers.forEach((u) => { try { u(); } catch (e) {} });
   unsubscribers = [];
@@ -1528,8 +1663,14 @@ async function createDoc(collection, data) {
       demoStore.save(); render();
       return doc;
     }
-    const ref = await fb.fsMod.addDoc(colRef(collection), data);
-    return { id: ref.id, ...data };
+    // v97: client-generated id + setDoc (not addDoc). The pending
+    // doc appears in local snapshots immediately (latency
+    // compensation) and hasPendingWrites tracks it until the
+    // server acks — the shared editor sees it as soon as it
+    // lands, and it can never vanish behind a temp id.
+    const id = uid();
+    await fb.fsMod.setDoc(docRef(collection, id), data);
+    return { id, ...data };
   });
 }
 // Optimistic create (v29): the doc appears locally with a
@@ -4910,6 +5051,7 @@ function bindBudget() {
 // ============================================================
 function render(opts) {
   syncVersionVisibility(); // owner sees the version, editors never
+  renderNet(); // v97: Live / Syncing… / Offline header status
   if (!state.user) return;
   // Don't yank an in-place editor out from under the user's fingers
   // when a sync snapshot arrives; re-render when editing finishes.
@@ -5368,26 +5510,20 @@ async function addPreset(product, delta = 1) {
     toast(product.name + " added to Shop");
     return;
   }
-  const temp = { id: "tmp-" + uid(), productId: product.id,
+  // v97: optimistic client-id doc (same id locally, in the
+  // pending snapshot, and on the server). The old tmp- row was
+  // wiped by the next snapshot before addDoc acked, so an item
+  // added on one phone could disappear / never reach the other.
+  const { doc: temp, promise } = createDocOptimistic("items", {
+    productId: product.id,
     name: product.name, emoji: product.emoji || "🛒",
     category: product.category || "other", quantity: 1,
     unit: product.unit || "pcs", shop: product.shop || "",
     price: product.price ?? "", note: "", checked: false,
     createdAt: Date.now(),
-    createdBy: state.user ? state.user.username : "" };
-  state.items.push(temp);
+    createdBy: state.user ? state.user.username : "" });
   toast(product.name + " added to Shop"); render();
-  try {
-    const { id: _tempId, ...tempData } = temp;
-    const saved = await createDoc("items", tempData);
-    const row = state.items.find((i) => i.id === temp.id);
-    if (row) row.id = saved.id;
-  } catch (err) {
-    console.error(err);
-    state.items = state.items.filter((i) => i.id !== temp.id);
-    toast("Could not add — check connection, then tap again.");
-    render();
-  }
+  void promise; void temp;
 }
 
 function bindAddResults() {

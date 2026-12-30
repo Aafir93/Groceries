@@ -2317,3 +2317,9 @@ html[data-text-size="large"]{font-size:18px}
 .section-switcher.dragging{cursor:grabbing;scroll-snap-type:none}
 .section-switcher.dragging button{cursor:grabbing}
 @media(max-width:480px){.section-switcher button{min-width:96px}.section-switcher button[data-section="food"]{min-width:184px}}
+
+/* v97 shared live-sync status (header, short) */
+#net-text{display:inline!important;font-weight:700;white-space:nowrap}
+.net-dot.syncing{background:#f5a623}
+.net-badge{flex:none}
+@media(max-width:420px){.net-badge{font-size:.68rem}}

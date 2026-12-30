@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v97:** Shared Groceries & Dine Out live sync hardened both ways (owner ↔ editor): short header status (Live / Syncing… / Connecting… / Offline, Live only after server snapshots for family/products/items/history/dineout), shared listener errors resubscribe with backoff, returning to the app/coming online refreshes a stale stream, grocery adds use client-id optimistic docs so they cannot vanish before ack, and "Saved" is never claimed while a write is still pending. Firestore stays memory-only (v96); Money/Petrol/Loan/Bank remain owner-only.
+>
 > **v96:** Firestore IndexedDB persistence disabled entirely (memory-only cache) after the owner phone kept showing Bank balances "missing" from a stuck persistent cache; old Firestore persistence databases are deleted once on first v96 load (Firebase Auth login preserved), and owner balances load from the server snapshot on each cold start. Trade-off: Firestore data no longer loads offline.
 >
 > **v95:** Owner Bank balances still "missing" on one phone while loaded on the server: auto-clear corrupt Firestore persistence once (terminate + clearIndexedDbPersistence + reload, online + known owner + our-family only), preserving Firebase Auth login; one-time marker prevents reload loops.
@@ -1170,3 +1172,6 @@ Confirm & Freeze optimistic + delegated handler; Groceries/Dine Out inner freeze
 ## v87
 - Settings: Theme Dark / White / System inside Settings; Change password collapsed until tapped. Added working Text size (Normal/Large), Amounts (2 decimals/Whole), Start tab (Last used/Groceries/Money), and Notifications enable/test.
 - Top tabs: one horizontal row, drag with mouse or swipe left/right on touch; a drag/swipe does not select a tab on release.
+
+## v98
+- All tabs (Groceries, Dine Out, Petrol, Money, Loan, Bank) share one Live/Syncing/Reconnecting/Offline header status. Owner Money listener errors resubscribe with backoff; returning to the app/coming online resubscribes shared + Money when stale. Pending writes stay visible as Syncing until the server confirms.
