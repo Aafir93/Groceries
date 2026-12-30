@@ -2812,3 +2812,97 @@ html[data-theme="dark"] .budget-slot.food-sticky-slot .food-bottom-nav button.ac
   .food-bottom-nav button{transition:none}
   .food-bottom-nav button:active{transform:none}
 }
+
+
+/* v220: FIXED reduced grocery box height + Add item input in
+   the frozen pane. Every Add/Shop box is exactly the same
+   height; long names (2 lines max) and meta (1 line) clip
+   inside instead of stretching the row, so more items fit. */
+.grocery-grid{grid-auto-rows:86px;gap:6px}
+.grocery-box{
+  position:relative;height:86px;min-height:86px;max-height:86px;
+  padding:6px;gap:3px;overflow:hidden;box-sizing:border-box;
+}
+html[data-text-size="large"] .grocery-grid{grid-auto-rows:94px}
+html[data-text-size="large"] .grocery-box{
+  height:94px;min-height:94px;max-height:94px}
+.grocery-box .row-tap{
+  height:100%;min-height:0;gap:2px;justify-content:flex-start}
+.grocery-box .main{min-width:0;max-width:100%}
+.grocery-box .emoji{width:24px;height:24px;border-radius:8px;
+  font-size:.92rem;flex:none}
+.grocery-box .name{
+  font-size:.78rem;line-height:1.12;max-height:2.24em;
+  display:-webkit-box;overflow:hidden;
+  -webkit-box-orient:vertical;-webkit-line-clamp:2}
+.grocery-box .meta{
+  display:block;max-width:calc(100% - 32px);
+  font-size:.64rem;line-height:1.2;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.grocery-box:has(.stepper) .meta{max-width:calc(100% - 78px)}
+.grocery-box .add-btn{
+  position:absolute;right:6px;bottom:6px;
+  width:28px;height:28px;font-size:.95rem}
+.grocery-box .stepper{
+  position:absolute;right:5px;bottom:5px}
+.grocery-box .stepper button{width:22px;height:22px;font-size:.85rem}
+.grocery-box .stepper .qty{min-width:20px;font-size:.76rem}
+/* Shop boxes: same fixed height, controls pinned in corners. */
+.grocery-box.shop-row{flex-direction:row;flex-wrap:wrap;
+  align-content:flex-start;gap:3px 5px}
+.grocery-box.shop-row .check{width:22px;height:22px;font-size:.78rem}
+.grocery-box.shop-row .shop-delete{
+  position:absolute;top:5px;right:5px;width:26px;height:26px;
+  font-size:.78rem}
+.grocery-box.shop-row .main{flex:1 1 100%;min-width:0}
+.grocery-box.shop-row .meta{max-width:100%}
+/* Add item input fixed inside the frozen top pane. */
+.food-sticky-slot .add-freeze-input{
+  padding:7px;border:1px solid #d5ded8;border-radius:16px;
+  background:#fff;color:#14201a;
+  box-shadow:0 6px 18px rgba(20,55,40,.07)}
+.food-sticky-slot .add-freeze-input .add-input-row{gap:7px}
+.food-sticky-slot .add-freeze-input input{
+  min-height:38px;padding:7px 12px;border:1.5px solid #bfcec5;
+  border-radius:999px;background:#f7faf7;color:#14201a;font-size:.96rem}
+.food-sticky-slot .add-freeze-input input::placeholder{color:#66766d}
+.food-sticky-slot .add-freeze-input input:focus{
+  border-color:#178a58;background:#fff;
+  outline:3px solid rgba(34,160,107,.2)}
+.food-sticky-slot .add-freeze-input .add-input-btn{
+  min-height:38px;padding:0 14px}
+html[data-theme="dark"] .food-sticky-slot .add-freeze-input{
+  border-color:#35414a;background:#1c2329;color:#f2f5f3;
+  box-shadow:0 6px 18px rgba(0,0,0,.3)}
+html[data-theme="dark"] .food-sticky-slot .add-freeze-input input{
+  border-color:#46545f;background:#12181d;color:#f2f5f3}
+html[data-theme="dark"] .food-sticky-slot .add-freeze-input input::placeholder{
+  color:#aebbb3}
+html[data-theme="dark"] .food-sticky-slot .add-freeze-input input:focus{
+  border-color:#2fbf71;background:#12181d;
+  outline-color:rgba(47,191,113,.28)}
+
+/* Category tabs are a direct view child so sticky can travel
+   the full list, sticking below the frozen pane. */
+.view>.cat-tabs{
+  flex:none;z-index:16;gap:6px;margin:0 -2px;padding:6px 2px;
+  border:0;border-radius:14px;background:rgba(247,250,247,.94);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.view>.cat-tabs .cat-tab{
+  padding:6px 10px;border:1px solid #cbd8cf;border-radius:999px;
+  background:#f2f6f3;color:#24352c;box-shadow:none;
+  font-size:.78rem;font-weight:800;min-height:32px}
+.view>.cat-tabs .cat-tab.selected{
+  border-color:#0f6b43;background:#0f6b43;color:#fff;
+  box-shadow:0 4px 11px rgba(15,107,67,.24)}
+.view>.cat-tabs .cat-count{background:#dfe9e2;color:#33463b}
+.view>.cat-tabs .cat-tab.selected .cat-count{
+  background:rgba(255,255,255,.24);color:#fff}
+html[data-theme="dark"] .view>.cat-tabs{
+  background:rgba(18,24,29,.94)}
+html[data-theme="dark"] .view>.cat-tabs .cat-tab{
+  border-color:#46545f;background:#242e35;color:#f2f5f3}
+html[data-theme="dark"] .view>.cat-tabs .cat-tab.selected{
+  border-color:#2fbf71;background:#147a4d;color:#fff}
+html[data-theme="dark"] .view>.cat-tabs .cat-count{
+  background:#35414a;color:#f2f5f3}

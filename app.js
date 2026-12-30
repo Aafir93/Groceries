@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v219";
+const APP_VERSION = "v220";
 const SEED_VERSION = 8;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -5582,6 +5582,23 @@ function groceryTabsHtml() {
       tab("shop", "🛒", "Shop", open)}${
       tab("history", "🧾", "History", 0)}</nav>`;
 }
+// v220: Add item input lives INSIDE the frozen top pane
+// (#budget-slot.food-sticky-slot) on the Groceries Add tab, so
+// it stays visible while scrolling the item boxes. Category
+// tabs remain in the view and stick below the frozen pane.
+function groceryAddInputHtml() {
+  return `<div class="add-freeze-input">
+      <label class="sr-only" for="add-search">Add item</label>
+      <span class="add-input-row">
+        <input id="add-search" aria-label="Add item"
+               placeholder="Add item — e.g. Cable"
+               value="${esc(state.addSearch)}" autocomplete="off"
+               enterkeyhint="done">
+        <button type="button" class="btn btn-primary add-input-btn"
+                id="add-input-btn">＋ Add</button>
+      </span>
+    </div>`;
+}
 function bindBudget() {
   $$("[data-food-inner]").forEach((b) => b.onclick = () => {
     state.section = b.dataset.foodInner;
@@ -5676,6 +5693,8 @@ function render(opts) {
     foodMonthSelectorHtml() +
     foodPoolCardHtml() +
     (state.section === "groceries" ? groceryTabsHtml() : "") +
+    (state.section === "groceries" && state.tab === "add"
+      ? groceryAddInputHtml() : "") +
     foodFreezeBarHtml(selectedFoodMonth()) +
     foodInnerSwitchHtml();
 
@@ -5745,7 +5764,8 @@ function render(opts) {
   const scrollY = targetScrollY;
   const active = document.activeElement;
   const activeId = active && active.id &&
-    $("#view").contains(active) ? active.id : null;
+    ($("#view").contains(active) ||
+     $("#budget-slot")?.contains(active)) ? active.id : null;
   const activeForm = !activeId && active?.closest
     ? active.closest("form") : null;
   const activeFormKey = activeForm
@@ -6019,20 +6039,11 @@ function addView() {
   // v213: ONE clear input. Type an item (e.g. Cable) -> tap ＋ Add
   // or Enter: existing item goes to Shop, new name is saved and
   // added in its guessed/selected category. No second form.
+  // v220: the Add item input itself is in the frozen pane
+  // (groceryAddInputHtml in render's slot); only the category
+  // tabs + results scroll here, tabs sticking below the pane.
   return `
-    <div class="card form-grid add-compact">
-      <label class="field"><span class="add-input-label">Add item</span>
-        <span class="add-input-row">
-          <input id="add-search" aria-label="Add item"
-                 placeholder="Type item — e.g. Cable"
-                 value="${esc(state.addSearch)}" autocomplete="off"
-                 enterkeyhint="done">
-          <button type="button" class="btn btn-primary add-input-btn"
-                  id="add-input-btn">＋ Add</button>
-        </span>
-      </label>
-      ${categoryTabsHtml(state.addCategory, "add-cat")}
-    </div>
+    ${categoryTabsHtml(state.addCategory, "add-cat")}
     <div id="add-results">${addResultsHtml()}</div>`;
 }
 
