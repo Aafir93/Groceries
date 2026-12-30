@@ -32,6 +32,8 @@ free on **GitHub Pages**, and the shared data/login live in your own free
 
 ---
 
+> **v103:** Family/products pending requeue stopped — exact sync write errors are surfaced (toast once per label+code, header badge title, owner Bank diagnostic: pending collections, journal entries, last error) instead of swallowed into console. Outbox journal coalesces to one entry per document, replay skips writes still in flight and backs off failures (attempts/error recorded on the entry); food-pool mirror, seed merge/marker, category segregation and pending categories/budget writes back off instead of requeueing the identical failing write every load.
+>
 > **v102:** No more unchanged writes on load — food-pool mirror and category list compare canonically (Firestore key order made JSON.stringify mismatch every load, rewriting the family doc and pinning "pending family/products"); seed marker writes only when the seed version advances, seed items use deterministic ids, and unchanged generic edits write nothing. Pending now means a real edit only.
 >
 > **v97:** Shared Groceries & Dine Out live sync hardened both ways (owner ↔ editor): short header status (Live / Syncing… / Connecting… / Offline, Live only after server snapshots for family/products/items/history/dineout), shared listener errors resubscribe with backoff, returning to the app/coming online refreshes a stale stream, grocery adds use client-id optimistic docs so they cannot vanish before ack, and "Saved" is never claimed while a write is still pending. Firestore stays memory-only (v96); Money/Petrol/Loan/Bank remain owner-only.

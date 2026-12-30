@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v102";
+const APP_VERSION = "v103";
 const SEED_VERSION = 4;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
@@ -88,6 +88,8 @@ const state = {
                fromAccount: "sab", toAccount: "sl-bank" },
   expandedMoneyId: null,
   categories: null,        // [{name, emoji}] custom list, or null = defaults
+  serverCategories: null,  // v103: categories as stored on family doc
+  serverBudget: null,      // v103: monthlyBudget as stored on family doc
   expandedItemId: null,    // list row with inline details open
   expandedProductId: null, // product row with inline details open
   expandedDineoutId: null, // dine-out row with inline details open
@@ -841,6 +843,34 @@ let pendingWritesCheckGen = 0;
 let pendingWritesChecking = false;
 const PENDING_SYNC_WINDOW_MS = 10000; // v100: recent-write window
 let pendingSyncExpiryTimer = null;
+// v103: exact write errors, surfaced — never swallowed. Auto
+// writes (food-pool mirror, category list, seed merge, category
+// segregation, outbox replay) used to fail into console.warn
+// only, then requeue on the next load/snapshot, pinning
+// "pending family/products" with no visible cause. Every such
+// failure now records label + Firestore error code, toasts once
+// per label+code, and shows in the header badge title and the
+// owner Bank diagnostic line; each auto-write also backs off
+// instead of requeueing the identical failing write.
+let lastSyncWriteError = null; // {label, code, at}
+const syncWriteErrorToasted = new Set();
+function noteSyncWriteError(label, err) {
+  const code = (err && (err.code || err.message)) || "error";
+  lastSyncWriteError = { label, code: String(code), at: Date.now() };
+  console.error("sync write failed:", label, err);
+  const key = label + "|" + code;
+  if (!syncWriteErrorToasted.has(key)) {
+    syncWriteErrorToasted.add(key);
+    toast("⚠️ Sync failed: " + label + " (" + code +
+          ") — kept safe, will retry");
+  }
+  renderNet();
+  return lastSyncWriteError;
+}
+function syncWriteErrorDetail() {
+  return lastSyncWriteError
+    ? lastSyncWriteError.label + ":" + lastSyncWriteError.code : "";
+}
 // v99: single stamp writer for every collection. A server
 // snapshot (fromCache=false) proves Live for that collection;
 // a pending stamp records when the oldest un-acked write was
@@ -965,7 +995,10 @@ function checkPendingWritesSettled() {
       setSaveIndicator("✓ Saved", "saved", 1800);
     }
     renderNet();
-  }).catch(() => { pendingWritesChecking = false; });
+  }).catch((err) => {
+    pendingWritesChecking = false;
+    noteSyncWriteError("pending-writes check", err);
+  });
 }
 function sharedSyncStatus() {
   if (DEMO_MODE || !state.user || !state.familyId) return "";
@@ -1011,29 +1044,74 @@ function outboxPendingCount() {
   return loadOutbox().filter((e) =>
     !e.uid || e.uid === state.user.uid).length;
 }
+// v103: journal ids whose ORIGINAL Firestore write is still
+// in flight this session. Replay must skip those — Firestore's
+// own queue already holds the write, and replaying it queued a
+// duplicate on every load/online event, so family/products
+// stayed pending and the same write requeued forever.
+const outboxInFlight = new Set();
+function markOutboxInFlight(id) { if (id) outboxInFlight.add(id); }
+function unmarkOutboxInFlight(id) { if (id) outboxInFlight.delete(id); }
+// v103: one journal entry per document. Repeated edits (or a
+// replay racing the original) used to stack entries for the
+// same doc; coalescing keeps the newest intent only: a set or
+// delete supersedes everything before it, an update merges
+// into a pending set/update so no field is lost.
+function coalesceOutboxEntry(list, entry) {
+  const same = (e) => e.fid === entry.fid &&
+    e.collection === entry.collection && e.docId === entry.docId &&
+    (!e.uid || !entry.uid || e.uid === entry.uid);
+  const prior = list.filter(same);
+  const rest = list.filter((e) => !same(e));
+  if (!prior.length) return [...rest, entry];
+  const last = prior[prior.length - 1];
+  if (entry.kind === "update" &&
+      (last.kind === "set" || last.kind === "update")) {
+    entry = { ...entry, kind: last.kind,
+      data: { ...(last.data || {}), ...(entry.data || {}) } };
+  }
+  return [...rest, entry];
+}
 function journalWrite(kind, collection, docId, data, fid) {
   if (DEMO_MODE || !state.user || !fid) return null;
   let clean = null;
   try { clean = data == null ? null
     : JSON.parse(JSON.stringify(data)); } catch (e) { return null; }
   const entry = { id: uid(), uid: state.user.uid, fid,
-    collection, docId, kind, data: clean, at: Date.now() };
-  const list = loadOutbox(); list.push(entry); saveOutbox(list);
+    collection, docId, kind, data: clean, at: Date.now(),
+    attempts: 0, lastError: null, nextRetryAt: 0 };
+  saveOutbox(coalesceOutboxEntry(loadOutbox(), entry));
   renderNet();
   return entry.id;
 }
 function ackOutbox(id) {
   if (!id) return;
+  unmarkOutboxInFlight(id);
   saveOutbox(loadOutbox().filter((e) => e.id !== id));
   renderNet();
+}
+// v103: exact pending journal writes for diagnosis, e.g.
+// "products/seed_cable×2:permission-denied".
+function outboxDetail() {
+  if (DEMO_MODE || !state.user) return "";
+  return loadOutbox()
+    .filter((e) => !e.uid || e.uid === state.user.uid)
+    .slice(0, 3)
+    .map((e) => e.collection + "/" + e.docId +
+      (e.attempts ? "×" + e.attempts : "") +
+      (e.lastError ? ":" + e.lastError : ""))
+    .join(", ");
 }
 let outboxReplaying = false;
 async function replayOutbox() {
   if (DEMO_MODE || !fb || !state.user || !state.familyId ||
       outboxReplaying || !navigator.onLine) return;
+  const now = Date.now();
   const mine = loadOutbox().filter((e) =>
     (!e.uid || e.uid === state.user.uid) &&
-    e.fid === state.familyId);
+    e.fid === state.familyId &&
+    !outboxInFlight.has(e.id) &&
+    !(e.nextRetryAt > now)); // v103: failed entries back off
   if (!mine.length) return;
   outboxReplaying = true;
   try {
@@ -1060,8 +1138,22 @@ async function replayOutbox() {
         else await fb.fsMod.setDoc(ref, e.data || {});
         ackOutbox(e.id);
       } catch (err) {
-        console.warn("outbox replay", e.collection, e.docId, err);
-        break; // keep the rest journaled; retry on next resume
+        // v103: record the exact failure on the entry, back off
+        // (5s doubling, 5min cap) and surface it — the old code
+        // console.warned and requeued the identical failing
+        // write on every resume/online event.
+        const list = loadOutbox();
+        const cur = list.find((x) => x.id === e.id);
+        if (cur) {
+          cur.attempts = (Number(cur.attempts) || 0) + 1;
+          cur.lastError = String((err && err.code) || "error");
+          cur.nextRetryAt = Date.now() + Math.min(300000,
+            5000 * Math.pow(2, Math.min(cur.attempts, 6)));
+          saveOutbox(list);
+        }
+        noteSyncWriteError(
+          "outbox " + e.collection + "/" + e.docId, err);
+        break; // keep the rest journaled; retry after backoff
       }
     }
   } finally { outboxReplaying = false; renderNet(); }
@@ -1094,13 +1186,18 @@ function renderNet() {
       (n !== "money" || state.role === "owner") &&
       !(n === "money" ? state.moneyServerAt
                       : state.sharedServerAt[n]));
+    const errDetail = syncWriteErrorDetail();
+    const journalDetail = outboxDetail();
     badge.title = status
       ? "All tabs sync: " + status +
         (pendingDetail ? " · pending: " + pendingDetail : "") +
+        (journalDetail ? " · journal: " + journalDetail : "") +
+        (errDetail ? " · error: " + errDetail : "") +
         (waiting.length ? " · waiting server: " + waiting.join(", ") : "")
       : "Connection";
     badge.dataset.pendingCollections =
       pendingSyncCollections().join(",");
+    badge.dataset.syncError = errDetail;
   }
 }
 function scheduleSharedResubscribe(fid, reason) {
@@ -1465,9 +1562,10 @@ function subscribeAll() {
       maybeFoodBaselineAndMirror();
       scheduleRender();
     }, (err) => {
-      console.error(name, err);
-      if (!stale())
+      if (!stale()) {
+        noteSyncWriteError(name + " listener", err);
         scheduleSharedResubscribe(fid, (err && err.code) || name);
+      }
     }));
   };
   // Monthly budget lives on the family document (shared by everyone).
@@ -1529,14 +1627,26 @@ function subscribeAll() {
       state.foodPool = data.foodPool;
     // Custom category list lives on the family doc too; a pending
     // on-phone copy (old rules) wins until it can sync.
+    state.serverCategories = Array.isArray(data.categories)
+      ? data.categories : null;
+    state.serverBudget = data.monthlyBudget != null
+      ? Number(data.monthlyBudget) || 0 : null;
     const pendingCats = localStorage.getItem("fgCategoriesPending");
     if (pendingCats !== null) {
       try { state.categories = JSON.parse(pendingCats); } catch (e) {}
+      // v103: pending copy already landed / matches server: clear
+      // it instead of overriding the family doc forever.
+      if (sameData(state.categories, state.serverCategories))
+        localStorage.removeItem("fgCategoriesPending");
     } else if (Array.isArray(data.categories)) {
       state.categories = data.categories;
     }
     const pending = localStorage.getItem("fgBudgetPending");
-    if (pending !== null) {
+    if (pending !== null &&
+        (Number(pending) || 0) === (state.serverBudget || 0)) {
+      localStorage.removeItem("fgBudgetPending");
+      state.budget = state.serverBudget || null;
+    } else if (pending !== null) {
       state.budget = Number(pending) || null;
     } else if (data.monthlyBudget != null) {
       state.budget = Number(data.monthlyBudget) || null;
@@ -1552,13 +1662,14 @@ function subscribeAll() {
     state.workspaceError = null;
     clearWorkspaceWatchdog();
     ensureMoneySubscription();
+    retryPendingFamilyWrites();
     segregateGroceries();
     maybeMergeSeed();
     maybeFoodBaselineAndMirror();
     if (familyChanged) scheduleRender();
   }, (err) => {
-    console.error("family doc", err);
     if (stale()) return;
+    noteSyncWriteError("family listener", err);
     if (state.workspaceUnconfirmed)
       failUnconfirmedWorkspace(fid);
     else scheduleSharedResubscribe(fid,
@@ -1582,9 +1693,10 @@ function subscribeAll() {
     maybeMergeSeed();
     scheduleRender();
   }, (err) => {
-    console.error("products", err);
-    if (!stale())
+    if (!stale()) {
+      noteSyncWriteError("products listener", err);
       scheduleSharedResubscribe(fid, (err && err.code) || "products");
+    }
   }));
   watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
@@ -1932,11 +2044,16 @@ async function createDoc(collection, data) {
     const id = uid();
     const fid = activeFamilyId();
     const jid = journalWrite("set", collection, id, data, fid);
+    markOutboxInFlight(jid);
     try {
       await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "families",
         fid, collection, id), data);
       ackOutbox(jid);
-    } catch (err) { renderNet(); throw err; }
+    } catch (err) {
+      unmarkOutboxInFlight(jid);
+      noteSyncWriteError(collection + "/" + id, err);
+      throw err;
+    }
     return { id, ...data };
   });
 }
@@ -1965,6 +2082,7 @@ function createDocOptimistic(collection, data) {
   const { id: _id, ...rest } = doc;
   const fid = activeFamilyId();
   const jid = journalWrite("set", collection, doc.id, rest, fid);
+  markOutboxInFlight(jid);
   const promise = withSaveIndicator(async () => {
     await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "families",
       fid, collection, doc.id), rest);
@@ -1976,9 +2094,8 @@ function createDocOptimistic(collection, data) {
     }
     return doc;
   }).catch((err) => {
-    console.error(err);
-    if (!rec.cancelled)
-      toast("⚠️ Not synced yet — kept safe, will retry.");
+    unmarkOutboxInFlight(jid);
+    noteSyncWriteError(collection + "/" + doc.id, err);
     renderNet();
     return doc;
   }).finally(() => pendingDocWrites.delete(key));
@@ -2013,11 +2130,16 @@ async function updateDocById(collection, id, patch) {
     }
     const fid = activeFamilyId();
     const jid = journalWrite("update", collection, id, patch, fid);
+    markOutboxInFlight(jid);
     try {
       await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db, "families",
         fid, collection, id), patch);
       ackOutbox(jid);
-    } catch (err) { renderNet(); throw err; }
+    } catch (err) {
+      unmarkOutboxInFlight(jid);
+      noteSyncWriteError(collection + "/" + id, err);
+      throw err;
+    }
   });
 }
 async function deleteDocById(collection, id) {
@@ -2031,11 +2153,16 @@ async function deleteDocById(collection, id) {
     }
     const fid = activeFamilyId();
     const jid = journalWrite("delete", collection, id, null, fid);
+    markOutboxInFlight(jid);
     try {
       await fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db, "families",
         fid, collection, id));
       ackOutbox(jid);
-    } catch (err) { renderNet(); throw err; }
+    } catch (err) {
+      unmarkOutboxInFlight(jid);
+      noteSyncWriteError(collection + "/" + id, err);
+      throw err;
+    }
   });
 }
 
@@ -2076,6 +2203,7 @@ function resetWorkspaceData() {
   state.dineout = []; state.money = []; state.budgets = {};
   state.monthPlans = {}; state.moneyMonth = null; state.foodMonth = null;
   state.categories = null; state.budget = null;
+  state.serverCategories = null; state.serverBudget = null;
   state.groceryBudget = null; state.dineoutBudget = null;
   state.foodPool = null;
   state.historyLoaded = false; state.dineoutLoaded = false;
@@ -2280,7 +2408,7 @@ async function adoptFamily(familyId, data, user, options = {}) {
         if (state.familyId === familyId &&
             (attempt === null || attempt === workspaceResolveAttempt))
           state.ownerUid = user.uid;
-      } catch (e) { console.warn("owner claim", e); }
+      } catch (e) { noteSyncWriteError("family owner claim", e); }
     }
     if (state.familyId !== familyId) return;
     if (attempt !== null && attempt !== workspaceResolveAttempt) return;
@@ -3266,15 +3394,79 @@ function groupTitleHtml(key, extra = "") {
       aria-label="Rename category ${esc(categoryLabel(key))}">✏️</button>${extra}</div>`;
 }
 
+// v103: pending family-doc writes (categories / monthly
+// budget) retry with backoff and surface their exact error.
+// Before, a failed write sat in fgCategoriesPending /
+// fgBudgetPending overriding the family doc on every load and
+// was NEVER retried, while saveCategories compared against the
+// pending local list and reported "unchanged" — family pending
+// forever with the cause hidden.
+let pendingFamilyRetryAt = 0;
+function retryPendingFamilyWrites() {
+  if (DEMO_MODE || !fb || !state.familyDocLoaded ||
+      !state.user || !state.members.includes(state.user.uid))
+    return;
+  const now = Date.now();
+  if (now < pendingFamilyRetryAt) return;
+  const pendingCats = localStorage.getItem("fgCategoriesPending");
+  const pendingBudget = localStorage.getItem("fgBudgetPending");
+  if (pendingCats === null && pendingBudget === null) return;
+  // Back off BEFORE writing so snapshot churn cannot requeue
+  // the identical failing write in a loop.
+  pendingFamilyRetryAt = now + 300000; // 5 min
+  (async () => {
+    if (pendingCats !== null) {
+      let list = null;
+      try { list = JSON.parse(pendingCats); } catch (e) {}
+      if (Array.isArray(list) &&
+          !sameData(list, state.serverCategories)) {
+        try {
+          await fb.fsMod.updateDoc(familyDocRef(),
+            { categories: list });
+          localStorage.removeItem("fgCategoriesPending");
+          state.serverCategories = list;
+        } catch (err) {
+          noteSyncWriteError("family categories", err);
+          return;
+        }
+      } else {
+        localStorage.removeItem("fgCategoriesPending");
+      }
+    }
+    if (pendingBudget !== null &&
+        !isMonthFrozen(currentMonthKey())) {
+      const value = Number(pendingBudget) || 0;
+      if (value !== (state.serverBudget || 0)) {
+        try {
+          await fb.fsMod.updateDoc(familyDocRef(),
+            { monthlyBudget: value });
+          localStorage.removeItem("fgBudgetPending");
+          state.serverBudget = value;
+        } catch (err) {
+          noteSyncWriteError("family monthlyBudget", err);
+        }
+      } else {
+        localStorage.removeItem("fgBudgetPending");
+      }
+    }
+  })();
+}
 async function saveCategories(list) {
   // v102: unchanged category list = no family-doc write.
-  const storedCats = (Array.isArray(state.categories) &&
-                      state.categories.length)
-    ? state.categories.map((c) => typeof c === "string"
+  // v103: compare against the SERVER list, not the pending
+  // local copy — comparing locally hid a failed write forever.
+  const normalizeCats = (cats) => (Array.isArray(cats) && cats.length)
+    ? cats.map((c) => typeof c === "string"
         ? { name: c, emoji: CATEGORY_EMOJI[catKey(c)] || "🛒" }
         : { name: c.name, emoji: c.emoji || "🛒" })
     : null;
-  if (storedCats && sameData(storedCats, list)) return true;
+  const storedCats = normalizeCats(state.serverCategories) ||
+    (localStorage.getItem("fgCategoriesPending") === null
+      ? normalizeCats(state.categories) : null);
+  if (storedCats && sameData(storedCats, list)) {
+    localStorage.removeItem("fgCategoriesPending");
+    return true;
+  }
   state.categories = list;
   render();
   if (DEMO_MODE) { demoStore.save(); setSaveIndicator("✓ Saved", "saved", 1800); return true; }
@@ -3282,15 +3474,14 @@ async function saveCategories(list) {
   try {
     await fb.fsMod.updateDoc(familyDocRef(), { categories: list });
     endSave(true);
+    state.serverCategories = list;
     localStorage.removeItem("fgCategoriesPending");
     return true;
   } catch (err) {
     endSave(false);
-    // Old published rules don't allow the categories field yet.
-    console.error(err);
     localStorage.setItem("fgCategoriesPending", JSON.stringify(list));
-    toast("Category saved on this phone only — publish the updated " +
-          "Firestore rules to share it with the family.");
+    pendingFamilyRetryAt = Date.now() + 300000;
+    noteSyncWriteError("family categories", err);
     return false;
   }
 }
@@ -3649,6 +3840,13 @@ function segregatedCategoryList(keepProduce) {
 
 let segregating = false;
 let segregationQueued = false;
+// v103: segregation writes that already failed this session
+// (key -> retry-after). One bad doc (deleted / permission)
+// used to poison the whole batch, fail into console only, and
+// requeue the identical batch on every load — products pending
+// forever. Failures now land individually, surface their exact
+// error, and back off for an hour.
+const segregationFailedUntil = new Map();
 
 // Re-sort existing products/items/history that sit in the old
 // combined Produce or a generic category into their proper
@@ -3660,15 +3858,20 @@ async function segregateGroceries() {
   if (segregating) { segregationQueued = true; return; }
   segregating = true;
   try {
-    const updates = []; // [collection, id, patch]
+    const updates = []; // [collection, id, patch, revert]
     const plan = (doc, collection) => {
       if (!isAutoSegregatable(doc.category)) return;
       const guessed = guessCategory(doc.name);
       if (!guessed) return;
       const target = resolveCategoryKey(guessed);
       if (catKey(doc.category) === target) return;
+      const failKey = collection + "/" + doc.id + "->" + target;
+      if ((segregationFailedUntil.get(failKey) || 0) > Date.now())
+        return; // v103: identical failing write backs off
+      const original = doc.category;
       doc.category = target; // optimistic; snapshot confirms
-      updates.push([collection, doc.id, { category: target }]);
+      updates.push([collection, doc.id, { category: target },
+        () => { doc.category = original; }]);
     };
     for (const p of state.products) plan(p, "products");
     for (const i of state.items) plan(i, "items");
@@ -3684,7 +3887,16 @@ async function segregateGroceries() {
           changed = true;
         }
       }
-      if (changed) updates.push(["history", trip.id, { items: trip.items }]);
+      if (changed) {
+        const failKey = "history/" + trip.id + "->segregate";
+        if ((segregationFailedUntil.get(failKey) || 0) > Date.now()) {
+          // v103: identical failing write backs off; the next
+          // server snapshot restores the true categories.
+        } else {
+          updates.push(["history", trip.id, { items: trip.items },
+            () => {}]);
+        }
+      }
     }
 
     // Produce stays only if something unrecognized still sits in it.
@@ -3709,16 +3921,29 @@ async function segregateGroceries() {
       render();
       return;
     }
-    for (let n = 0; n < updates.length; n += 400) {
-      const batch = fb.fsMod.writeBatch(fb.db);
-      for (const [col, id, patch] of updates.slice(n, n + 400))
-        batch.update(docRef(col, id), patch);
-      await batch.commit();
+    // v103: individual writes, not one batch — a single
+    // deleted/denied doc must not fail (and requeue) them all.
+    for (let n = 0; n < updates.length; n += 50) {
+      const chunk = updates.slice(n, n + 50);
+      const results = await Promise.allSettled(chunk.map(
+        ([col, id, patch]) =>
+          fb.fsMod.updateDoc(docRef(col, id), patch)));
+      results.forEach((r, i) => {
+        if (r.status !== "rejected") return;
+        const [col, id, patch, revert] = chunk[i];
+        if (revert) revert();
+        const failKey = col + "/" + id + "->" +
+          (patch.category || "segregate");
+        segregationFailedUntil.set(failKey,
+          Date.now() + 3600000);
+        noteSyncWriteError(
+          "segregate " + col + "/" + id, r.reason);
+      });
     }
     if (listChanged) await saveCategories(newList);
     if (updates.length) render();
   } catch (err) {
-    console.error("segregateGroceries", err);
+    noteSyncWriteError("segregateGroceries", err);
   } finally {
     segregating = false;
     if (segregationQueued) {
@@ -4089,7 +4314,7 @@ async function setMonthFreeze(ym, action){
   if (DEMO_MODE) demoStore.save();
   else {
     fb.fsMod.updateDoc(familyDocRef(), { foodPool: pool })
-      .catch((e)=>{ console.warn("freeze mirror", e); });
+      .catch((e)=>noteSyncWriteError("family freeze mirror", e));
   }
   await planSave;
   toast(action === "unfreeze"
@@ -4994,6 +5219,7 @@ async function saveBudget(value) {
     await fb.fsMod.updateDoc(familyDocRef(),
       { monthlyBudget: value === null ? 0 : value });
     endSave(true);
+    state.serverBudget = value === null ? 0 : value;
     localStorage.removeItem("fgBudgetPending");
     toast(value === null ? "Budget cleared" : "Monthly budget saved");
   } catch (err) {
@@ -5001,11 +5227,10 @@ async function saveBudget(value) {
     // Most likely the published Firestore rules predate budget support.
     // Keep it on this phone so it still works; it syncs once the
     // updated firestore.rules are published and the budget is re-saved.
-    console.error(err);
     localStorage.setItem("fgBudgetPending",
       value === null ? "" : String(value));
-    toast("Budget saved on this phone only — publish the updated " +
-          "Firestore rules to share it with the family.");
+    pendingFamilyRetryAt = Date.now() + 300000;
+    noteSyncWriteError("family monthlyBudget", err);
   }
   render();
 }
@@ -5153,6 +5378,22 @@ function syncFoodPoolMirror() {
   const mirrorSig = JSON.stringify(mirror);
   if (mirrorSig === lastFoodMirrorAttemptSig &&
       Date.now() - lastFoodMirrorAttemptAt < 60000) return;
+  // v103: a mirror write that already failed (e.g. rules reject
+  // the foodPool field while the legacy fallback lands) must
+  // not requeue on every load — that pinned "pending family"
+  // with the error swallowed. Same signature backs off 24h
+  // (a changed mirror retries immediately); error is surfaced.
+  try {
+    const failed = JSON.parse(
+      localStorage.getItem("fgFoodMirrorFailed") || "null");
+    if (failed && failed.sig === mirrorSig &&
+        Date.now() - (failed.at || 0) < 86400000) {
+      state.foodPool = mirror;
+      state.groceryBudget = mirror.budget || null;
+      state.dineoutBudget = null;
+      return;
+    }
+  } catch (e) {}
   lastFoodMirrorAttemptSig = mirrorSig;
   lastFoodMirrorAttemptAt = Date.now();
   state.foodPool = mirror;
@@ -5165,9 +5406,22 @@ function syncFoodPoolMirror() {
   fb.fsMod.updateDoc(familyDocRef(), {
       foodPool: mirror, groceryBudget: mirror.budget || 0,
       dineoutBudget: 0 })
-    .catch(() => fb.fsMod.updateDoc(familyDocRef(), {
-      groceryBudget: mirror.budget || 0, dineoutBudget: 0 }))
-    .catch((e) => console.warn("food pool mirror", e))
+    .then(() => {
+      try { localStorage.removeItem("fgFoodMirrorFailed"); }
+      catch (e) {}
+    })
+    .catch((err) => {
+      try {
+        localStorage.setItem("fgFoodMirrorFailed", JSON.stringify({
+          sig: mirrorSig, at: Date.now(),
+          code: (err && err.code) || "error" }));
+      } catch (e) {}
+      noteSyncWriteError("family foodPool mirror", err);
+      return fb.fsMod.updateDoc(familyDocRef(), {
+        groceryBudget: mirror.budget || 0, dineoutBudget: 0 });
+    })
+    .catch((e) =>
+      noteSyncWriteError("family groceryBudget mirror", e))
     .finally(() => { foodMirrorWriting = false; });
 }
 async function editFoodPoolBudget() {
@@ -6657,7 +6911,18 @@ async function addMissingSeed(markVersion, minSeedVersion = 0) {
       await fb.fsMod.setDoc(docRef("products", SEED_MARKER_ID),
         { seedVersion: SEED_VERSION, hidden: true });
       state.seedVersion = SEED_VERSION;
-    } catch (e) { console.warn("seed marker", e); }
+      try { localStorage.removeItem("fgSeedMergeFailed"); }
+      catch (e) {}
+    } catch (e) {
+      // v103: surface + back off — a failing marker write
+      // requeued on every load, pinning "pending products".
+      try {
+        localStorage.setItem("fgSeedMergeFailed", JSON.stringify({
+          at: Date.now(), seedVersion: SEED_VERSION,
+          code: (e && e.code) || "error" }));
+      } catch (e2) {}
+      noteSyncWriteError("products seed marker", e);
+    }
   }
   return fresh.length;
 }
@@ -6675,6 +6940,14 @@ async function maybeMergeSeed() {
   if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
   if (seedMerging || seedMergeAttempted) return;
   if (state.seedVersion >= SEED_VERSION) return;
+  // v103: identical failing merge backs off 1h across loads
+  // (manual import still retries immediately).
+  try {
+    const failed = JSON.parse(
+      localStorage.getItem("fgSeedMergeFailed") || "null");
+    if (failed && failed.seedVersion === SEED_VERSION &&
+        Date.now() - (failed.at || 0) < 3600000) return;
+  } catch (e) {}
   seedMerging = true;
   seedMergeAttempted = true;
   try {
@@ -6695,9 +6968,14 @@ async function maybeMergeSeed() {
       render();
     }
   } catch (err) {
-    // Leave seedVersion unstamped; next sign-in retries. The
+    // Leave seedVersion unstamped; retry after backoff. The
     // manual import button in Products/Add still works.
-    console.error("maybeMergeSeed", err);
+    try {
+      localStorage.setItem("fgSeedMergeFailed", JSON.stringify({
+        at: Date.now(), seedVersion: SEED_VERSION,
+        code: (err && err.code) || "error" }));
+    } catch (e) {}
+    noteSyncWriteError("products seed merge", err);
   } finally {
     seedMerging = false;
   }
@@ -9787,6 +10065,11 @@ function accountsDiagnosticHtml() {
     `${esc(state.role || "—")} · ${esc(state.user?.username || "—")} · ` +
     `accounts ${esc(acctState)} · sync ${esc(syncState || "—")}` +
     (syncDetail ? ` · pending ${esc(syncDetail)}` : "") +
+    (typeof outboxDetail === "function" && outboxDetail()
+      ? ` · journal ${esc(outboxDetail())}` : "") +
+    (typeof syncWriteErrorDetail === "function" &&
+        syncWriteErrorDetail()
+      ? ` · error ${esc(syncWriteErrorDetail())}` : "") +
     `</small></p>`;
 }
 function restoreBalancesButtonHtml() {
