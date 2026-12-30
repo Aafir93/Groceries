@@ -2581,7 +2581,7 @@ body:has(.grocery-tabs) .group-count{color:#66766d;font-size:.74rem}
   .grocery-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
 .grocery-box{
-  min-height:92px;padding:8px;gap:6px;
+  min-height:64px;padding:7px;gap:4px;
   border:1px solid #d9e2dc;border-radius:16px;
   background:#fff;color:#14201a;
   box-shadow:0 3px 10px rgba(20,55,40,.06);
@@ -2599,10 +2599,10 @@ body:has(.grocery-tabs) .group-count{color:#66766d;font-size:.74rem}
   }
 }
 .grocery-box:active{transform:scale(.985)}
-.grocery-box .row-tap{gap:5px;color:#14201a}
+.grocery-box .row-tap{gap:3px;color:#14201a}
 .grocery-box .emoji{
-  display:grid;place-items:center;width:34px;height:34px;
-  border-radius:11px;background:#eaf5ee;font-size:1.12rem;line-height:1;
+  display:grid;place-items:center;width:28px;height:28px;
+  border-radius:9px;background:#eaf5ee;font-size:1rem;line-height:1;
 }
 .grocery-box .name{
   display:-webkit-box;overflow:hidden;color:#14201a;
@@ -2614,17 +2614,18 @@ body:has(.grocery-tabs) .group-count{color:#66766d;font-size:.74rem}
 }
 .grocery-box .meta strong{color:#0f6b43}
 .grocery-box .add-btn{
-  width:31px;height:31px;border:0;border-radius:50%;
-  background:linear-gradient(135deg,#22a06b,#0f6b43);color:#fff;
-  box-shadow:0 4px 11px rgba(15,107,67,.28);font-size:.86rem;
+  width:29px;height:29px;border:0;border-radius:50%;
+  background:linear-gradient(135deg,#22a06b,#0f6b43);color:#ffffff;
+  box-shadow:0 4px 11px rgba(15,107,67,.28);
+  font-size:1rem;font-weight:900;line-height:1;
 }
 .grocery-box .stepper{
   gap:2px;padding:2px;border:1px solid #b9d8c5;border-radius:999px;
   background:#fff;
 }
 .grocery-box .stepper button{
-  width:25px;height:25px;border:0;border-radius:50%;
-  background:#eaf5ee;color:#0f6b43;font-weight:900;
+  width:24px;height:24px;border:0;border-radius:50%;
+  background:#178a58;color:#ffffff;font-weight:900;line-height:1;
 }
 .grocery-box .stepper .qty{
   min-width:23px;color:#14201a;font-size:.8rem;font-weight:900;
@@ -2740,8 +2741,9 @@ html[data-theme="dark"] .grocery-box .stepper{
   border-color:#2fbf71;background:#12181d;
 }
 html[data-theme="dark"] .grocery-box .stepper button{
-  background:#26343b;color:#7ee2a8;
+  background:#147a4d;color:#ffffff;
 }
+html[data-theme="dark"] .grocery-box .add-btn{color:#ffffff}
 html[data-theme="dark"] .grocery-box.shop-row .check{
   border-color:#718078;background:#12181d;
 }

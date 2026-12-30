@@ -54,8 +54,8 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v216";
-const SEED_VERSION = 6;
+const APP_VERSION = "v217";
+const SEED_VERSION = 7;
 const SEED_MARKER_ID = "__seed_version__";
 const BUDGETS_MARKER_ID = "__budgets__";
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
@@ -134,6 +134,7 @@ const state = {
   newProductName: "",
   familyDocLoaded: false,  // categories/budget snapshot has arrived
   productsLoaded: false,   // products snapshot has arrived
+  productsFromServer: false, // v217: server (not cache) catalogue seen
   seedVersion: 0,          // catalogue seed version already merged
   sync: {},                // collection -> {at, fromCache, pending}
   memberships: [],         // [{familyId,label,role}] known workspaces
@@ -620,6 +621,7 @@ async function applyUndoPatch(patch) {
   }
   if (patch.docs) for (const [col, docs] of Object.entries(patch.docs)) {
     for (const [id, doc] of Object.entries(docs)) {
+      if (col === "products" && !doc) continue; // v217 anti-shrink
       state[col] = (state[col] || []).filter((d) => d.id !== id);
       if (doc) state[col].push(cloneData(doc));
     }
@@ -650,6 +652,7 @@ async function applyUndoPatch(patch) {
       : ["delete", docRef("money", PLAN_DOC_PREFIX + ym)]);
   if (patch.docs) for (const [col, docs] of Object.entries(patch.docs))
     for (const [id, doc] of Object.entries(docs)) {
+      if (col === "products" && !doc) continue; // v217 anti-shrink
       if (!doc) {
         const pending = pendingDocWrites.get(col + "/" + id);
         if (pending) pending.cancelled = true;
@@ -811,7 +814,10 @@ function journalLoad() {
       Array.isArray(e.path) && e.path.length % 2 === 0 &&
       e.path.every((s) => typeof s === "string" && s &&
         s !== "null" && s !== "undefined") &&
-      ["set","update","delete"].includes(e.kind)) : [];
+      ["set","update","delete"].includes(e.kind) &&
+      // v217 anti-shrink: a stale journaled catalogue delete must
+      // never replay and shrink Products (551 -> 301 live).
+      !(e.kind === "delete" && e.path[e.path.length - 2] === "products")) : [];
   } catch (e) { return []; }
 }
 function journalSave(list) {
@@ -846,6 +852,7 @@ function journalSalvageOld() {
             .includes(col)) continue;
         if (id.startsWith("__") || id.startsWith("seed_")) continue;
         if (!["set","update","delete"].includes(e.kind)) continue;
+        if (col === "products" && e.kind === "delete") continue;
         if (e.kind !== "delete" &&
             (!e.data || typeof e.data !== "object")) continue;
         kept.push({ id: uid(), path, kind: e.kind,
@@ -879,6 +886,9 @@ function journalHasSentinel(v, depth = 0) {
     journalHasSentinel(x, depth + 1));
 }
 function journalAdd(kind, path, data, merge) {
+  // v217: catalogue deletes are never journaled for replay.
+  if (kind === "delete" && path[path.length - 2] === "products")
+    return null;
   if (DEMO_MODE || !state.user || journalSkipPath(path) ||
       journalHasSentinel(data)) return null;
   let clean = null;
@@ -1692,8 +1702,12 @@ function subscribeAll() {
     { includeMetadataChanges: true }, (snap) => {
     if (stale()) return;
     stampSync("products", snap);
+    if (!snap.metadata?.fromCache) state.productsFromServer = true;
     const docs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    if (!snapChanged("products", docs) && state.productsLoaded) return;
+    if (!snapChanged("products", docs) && state.productsLoaded) {
+      maybeMergeSeed(); // server confirmation may arrive metadata-only
+      return;
+    }
     const marker = docs.find((d) => d.id === SEED_MARKER_ID);
     state.seedVersion = marker ? (Number(marker.seedVersion) || 0) : 0;
     state.products = docs.filter((d) => d.id !== SEED_MARKER_ID)
@@ -2177,6 +2191,7 @@ function resetWorkspaceData() {
   state.accounts = null; state.moneyTemplates = null;
   state.slBaseRate = 80; state.splitwiseRolloverMonth = null;
   state.familyDocLoaded = false; state.productsLoaded = false;
+  state.productsFromServer = false;
   state.seedVersion = 0; seedMergeAttempted = false;
   state.inviteCode = "";
   state.newItemDraft = null;
@@ -3310,7 +3325,8 @@ async function handleLogout() {
   state.workspaceLoading = false; state.workspaceUnconfirmed = false;
   workspaceMembershipsUid = null; lastKnownWorkspacePointer = null;
   state.familyDocLoaded = false;
-  state.productsLoaded = false; state.seedVersion = 0;
+  state.productsLoaded = false; state.productsFromServer = false;
+  state.seedVersion = 0;
   seedMergeAttempted = false;
   if (DEMO_MODE) {
     localStorage.removeItem("familyGroceriesDemoUser");
@@ -5831,7 +5847,7 @@ function productRowHtml(prod, freq) {
       <button type="button" data-preset-inc="${esc(prod.id)}" aria-label="More">+</button>
     </div>` : `<button type="button" class="icon-btn add-btn"
       data-add-preset="${esc(prod.id)}"
-      aria-label="Add ${esc(prod.name)} to Shop">➕</button>`}
+      aria-label="Add ${esc(prod.name)} to Shop">＋</button>`}
   </div>`;
 }
 function addResultsHtml() {
@@ -5866,7 +5882,7 @@ function addResultsHtml() {
           <span class="meta">bought before ×${s.count}</span></span>
         </button>
         <button type="button" class="icon-btn add-btn"
-          data-add-history="${esc(s.name)}" aria-label="Add ${esc(s.name)}">➕</button>
+          data-add-history="${esc(s.name)}" aria-label="Add ${esc(s.name)}">＋</button>
       </div>`).join("") + `</div>`;
     } else {
       html += `<div class="card empty"><span class="big">🔍</span>
@@ -6705,7 +6721,7 @@ function productsView() {
           </div>
           <div class="row-actions">
             <button type="button" class="icon-btn" data-add-prod="${esc(p.id)}"
-                    aria-label="Add to list" title="Add to list">➕</button>
+                    aria-label="Add to list" title="Add to list">＋</button>
             <button type="button" class="icon-btn" data-edit-prod="${esc(p.id)}"
                     aria-label="More details" aria-expanded="${expanded}">✏️</button>
             <button type="button" class="icon-btn" data-del-prod="${esc(p.id)}"
@@ -6919,62 +6935,61 @@ async function addMissingSeed(markVersion, minSeedVersion = 0) {
 
 let seedMerging = false;
 let seedMergeAttempted = false;
+let seedRetryAt = 0;
 
-// One-time auto-merge per seed version: when the catalogue grows
-// (e.g. the LuLu-style daily essentials incl. Baby & Kids), the
-// new items appear in Products/Add by themselves, once, for the
-// whole family. Deleted items do not come back.
+// v217 catalogue restore — audit of 551 -> 301 shrink:
+//  * the old broken check only fired when a WHOLE category was 0,
+//    so a catalogue missing hundreds of items (but >=1 per
+//    category) never restored;
+//  * seedMergeAttempted latched true after one "successful" run
+//    even if the server snapshot then showed items still missing;
+//  * merge could run off a partial CACHE snapshot;
+//  * stale journaled/undo product deletes could replay.
+// Now: on every SERVER products snapshot, any missing seed item
+// (767 total, Electronics 48 incl. Cable) is restored with
+// deterministic ids, retrying until the snapshot shows none
+// missing. Custom items are untouched; existing seed rows keep
+// the family's price/shop edits (matched by normalized name).
 async function maybeMergeSeed() {
   if (!state.user || !state.familyDocLoaded || !state.productsLoaded)
     return;
   if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
-  if (seedMerging || seedMergeAttempted) return;
-  // v215: broken-catalogue check BEFORE the version gate. Live
-  // All 551 / Electronics 0 proved the marker can already be
-  // stamped while items are missing; the old gate returned
-  // first and restore never ran.
-  const brokenNow = state.products.length > 0 &&
-    DEFAULT_CATEGORIES.some((key) =>
-      (window.SEED_PRODUCTS || []).some((p) => p.category === key) &&
-      !state.products.some((p) =>
-        catKey(p.category) === resolveCategoryKey(key)));
-  if (!brokenNow && state.seedVersion >= SEED_VERSION) return;
+  if (!DEMO_MODE && !state.productsFromServer) return;
+  if (seedMerging || Date.now() < seedRetryAt) return;
+  const missing = missingSeedProducts(0);
+  if (!missing.length) {
+    if (state.seedVersion < SEED_VERSION && !DEMO_MODE) {
+      seedMerging = true;
+      try { await addMissingSeed(true, 0); }
+      catch (e) { console.warn("seed marker", e); }
+      finally { seedMerging = false; }
+    }
+    return;
+  }
   seedMerging = true;
   seedMergeAttempted = true;
   try {
     const hadCatalogue = state.products.length > 0;
-    // A family with products but no marker predates the marker:
-    // treat them as already on seed v2 (the last pre-marker
-    // catalogue — a FIXED baseline, not SEED_VERSION - 1, or a
-    // family that skipped v80 would never receive its seed-v3
-    // items once v81 raised SEED_VERSION to 4). So v80 + v81
-    // items merge for them, and anything deleted from the old
-    // catalogue stays deleted.
-    // v213 restore: a catalogue with a whole seed category at 0
-    // (Electronics 0 / Other 0 after the 30 Dec overwrite, marker
-    // already stamped) is a broken partial import, not deletions.
-    // Restore every missing seed item once (incl. Cable); a normal
-    // catalogue keeps the baseline so deleted items stay deleted.
-    const brokenCatalogue = brokenNow;
-    const baseline = brokenCatalogue ? 0
-      : (state.seedVersion || (hadCatalogue ? 2 : 0));
-    const added = await addMissingSeed(true, baseline);
+    const added = await addMissingSeed(true, 0);
     if (added > 0) {
       toast(hadCatalogue
         ? added + " catalogue items restored 🛒"
         : "Daily essentials catalogue ready (" + added + " items)");
       render();
     }
+    // Verify against local optimistic rows; the next server
+    // snapshot re-checks authoritatively and retries if short.
+    if (missingSeedProducts(0).length) {
+      seedRetryAt = Date.now() + 5000;
+      setTimeout(() => maybeMergeSeed(), 5100);
+    }
   } catch (err) {
-    // v215: never give up for the session (old code set
-    // seedMergeAttempted forever, so one failed batch meant
-    // Electronics stayed 0 until re-login). Retry shortly;
-    // deterministic IDs make retries idempotent.
     console.error("maybeMergeSeed", err);
-    seedMergeAttempted = false;
-    setTimeout(() => maybeMergeSeed(), 5000);
+    seedRetryAt = Date.now() + 5000;
+    setTimeout(() => maybeMergeSeed(), 5100);
   } finally {
     seedMerging = false;
+    seedMergeAttempted = false;
   }
 }
 
