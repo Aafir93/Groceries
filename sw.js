@@ -1,6 +1,6 @@
-// v200 fresh: network-first shell, never cache Firebase APIs.
-const CACHE="family-groceries-v200";
-const SHELL=["./","./index.html","./style.css?v=200","./app.js?v=200","./config.js?v=200","./seed.js?v=200","./manifest.json","./icons/icon-192.png","./icons/icon-512.png"];
+// v201 fresh: network-first shell, never cache Firebase APIs.
+const CACHE="family-groceries-v201";
+const SHELL=["./","./index.html","./style.css?v=201","./app.js?v=201","./config.js?v=201","./seed.js?v=201","./manifest.json","./icons/icon-192.png","./icons/icon-512.png"];
 self.addEventListener("install",e=>{e.waitUntil(caches.open(CACHE)
   .then(c=>Promise.all(SHELL.map(u=>fetch(new Request(u,{cache:"reload"}))
     .then(r=>{if(r.ok)return c.put(u,r)})))).then(()=>self.skipWaiting()))});

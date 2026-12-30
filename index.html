@@ -5,13 +5,13 @@
 <script>(function(){try{var t=localStorage.getItem("fgTheme")||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";}catch(e){}})();</script>
 <link rel="manifest" href="manifest.json"><link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Family Basket">
-<link rel="stylesheet" href="style.css?v=200"></head>
+<link rel="stylesheet" href="style.css?v=201"></head>
 <body>
 <main id="login" class="login" hidden><div class="card login-card">
 <img src="icons/icon-192.png" width="84" height="84" alt=""><h1>Our Family Basket</h1>
 <form id="login-form"><label>Username or email<input id="li-user" autocomplete="username" autocapitalize="none" required></label>
 <label>Password<input id="li-pass" type="password" autocomplete="current-password" required></label>
-<label id="li-confirm-wrap" hidden>Confirm password<input id="li-confirm" type="password" autocomplete="new-password"></label>
+<label id="li-confirm-wrap" hidden>Confirm password<input id="li-confirm" type="password" autocomplete="new-password" disabled></label>
 <p id="li-error" class="err" hidden></p><button class="btn primary block" id="li-btn">Sign in</button></form>
 <button class="btn ghost block" id="li-toggle">Sign up</button></div></main>
 <div id="app" hidden>
@@ -24,5 +24,5 @@
 </div>
 <div id="modal" hidden><div class="modal-card" id="modal-card"></div></div>
 <div id="toast" hidden></div>
-<script src="config.js?v=200"></script><script src="seed.js?v=200"></script><script src="app.js?v=200"></script>
+<script src="config.js?v=201"></script><script src="seed.js?v=201"></script><script src="app.js?v=201"></script>
 </body></html>

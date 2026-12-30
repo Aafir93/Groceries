@@ -1,4 +1,4 @@
-# Our Family Basket — v200 (fresh rebuild)
+# Our Family Basket — v201 (fresh rebuild)
 
 Clean rewrite, same appearance, same Firebase project and same
 Firestore data — existing groceries, dine out, money plans, loan,
@@ -9,6 +9,9 @@ Tabs: Groceries & Dine Out (shared), Petrol, Money, Loan, Bank
 (owner-only). One Groceries+Dine Out budget pool (Money row 57),
 petrol row 69, Confirm & Freeze in Money, invite-code sharing,
 theme Dark/White/System + change password in Settings.
+Password fields are type=password with autocomplete
+(current-password to sign in / previous, new-password to
+sign up / confirm / change); sign-in shows no confirm field.
 
 Sync: Firestore memory cache only (no IndexedDB layer to corrupt).
 Every write is journaled in localStorage before sending and removed

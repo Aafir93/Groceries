@@ -1,5 +1,5 @@
 "use strict";
-/* Our Family Basket v200 — fresh clean rebuild.
+/* Our Family Basket v201 — fresh clean rebuild.
    Same Firebase project + same Firestore data model as before:
    families/{fid} doc; subcollections products/items/history/dineout
    (shared) and money (owner-only: entries + __plan_YYYY-MM +
@@ -13,7 +13,7 @@
      closing the app; phone, PC and shared editor all read/write
      the same server documents, so updates appear live everywhere.
    - "Live" shows only after server snapshots for all collections. */
-const VERSION = "v200";
+const VERSION = "v201";
 const CFG = window.FAMILY_GROCERIES_CONFIG || {};
 const $ = (s, r=document) => r.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -56,10 +56,10 @@ const docRef = (name, id, fid=S.fid) => fb.fsM.doc(fb.db,"families",fid,name,id)
 const famRef = (fid=S.fid) => fb.fsM.doc(fb.db,"families",fid);
 
 /* ---------- Outbox journal: no write is ever lost ---------- */
-const OUTBOX_KEY = "fgOutbox:v200";
+const OUTBOX_KEY = "fgOutbox:v201";
 const outbox = () => { try { let list=JSON.parse(localStorage.getItem(OUTBOX_KEY))||[];
     // Migrate stuck writes journaled by the old app so they resend.
-    for (const k of ["fgOutbox:v101","fgOutbox:v101:backup:v106"]){
+    for (const k of ["fgOutbox:v200","fgOutbox:v101","fgOutbox:v101:backup:v106"]){
       const old=JSON.parse(localStorage.getItem(k)||"[]");
       for (const o of old) if(o&&o.col&&o.id&&!list.some(x=>x.col===o.col&&x.id===o.id))
         list.push({fid:o.fid||"our-family",col:o.col,id:o.id,
@@ -120,7 +120,13 @@ addEventListener("focus", replay);
 function showLogin(){ $("#login").hidden=false; $("#app").hidden=true; }
 function emailFor(u){ u=u.trim(); return u.includes("@") ? u : u+"@family.local"; }
 $("#li-toggle").onclick = () => { S.signup=!S.signup;
+  const pass=$("#li-pass"), confirm=$("#li-confirm");
+  pass.type="password"; confirm.type="password";
+  pass.autocomplete=S.signup?"new-password":"current-password";
+  confirm.autocomplete="new-password";
   $("#li-confirm-wrap").hidden=!S.signup;
+  confirm.disabled=!S.signup; confirm.required=S.signup;
+  if(!S.signup) confirm.value="";
   $("#li-btn").textContent=S.signup?"Sign up":"Sign in";
   $("#li-toggle").textContent=S.signup?"Sign in":"Sign up"; };
 $("#login-form").onsubmit = async e => { e.preventDefault();
@@ -593,9 +599,9 @@ $("#settings-btn").onclick=()=>{
    </select></label>
    <button class="btn block" id="set-pass-toggle">Change password</button>
    <div id="set-pass" hidden>
-    <label>Previous password<input id="pw-old" type="password"></label>
-    <label>New password<input id="pw-new" type="password"></label>
-    <label>Repeat new password<input id="pw-new2" type="password"></label>
+    <label>Previous password<input id="pw-old" type="password" autocomplete="current-password"></label>
+    <label>New password<input id="pw-new" type="password" autocomplete="new-password"></label>
+    <label>Repeat new password<input id="pw-new2" type="password" autocomplete="new-password"></label>
     <button class="btn primary block" id="pw-save">Save password</button></div>
    <div class="small">${isOwner()?VERSION+" · ":""}workspace ${esc(S.fid)} · ${esc(S.role||"")}</div>
    <button class="btn block" onclick="document.getElementById('modal').hidden=true">Close</button>`;
@@ -618,7 +624,7 @@ $("#modal").addEventListener("click",e=>{ if(e.target.id==="modal") e.target.hid
 
 /* ---------- Boot ---------- */
 if("serviceWorker" in navigator)
-  navigator.serviceWorker.register("sw.js?v=200").catch(()=>{});
+  navigator.serviceWorker.register("sw.js?v=201").catch(()=>{});
 initFirebase().catch(e=>{ console.error(e); showLogin();
   $("#li-error").textContent="Could not load — check connection";
   $("#li-error").hidden=false; });
