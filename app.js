@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v245";
+const APP_VERSION = "v246";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -338,34 +338,48 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 let amountDecimals = (() => { try {
   return localStorage.getItem("fgAmountDecimals") === "0" ? 0 : 2;
 } catch (e) { return 2; } })();
-// v245: ALL amounts keep/calculate/show the FULL decimal typed
-// (min 2, up to 10) — no rounding to 2 anywhere.
-const money = (n) => Number((Number(n) || 0).toFixed(10))
-  .toLocaleString(undefined, { minimumFractionDigits: 2,
-    maximumFractionDigits: 10 });
+// v246: input, back-reading (re-opening an edit field) and ALL
+// calculation keep the FULL decimal typed — nothing is rounded
+// in storage or maths. Only the RESULT display rounds to
+// 2 decimals (or Whole if that Settings choice is picked).
+const cleanDecimal = (n) => Number((Number(n) || 0).toFixed(10));
+// Full decimal for input fields / back-reading, no commas.
+const fmtInputDecimal = (n) => String(cleanDecimal(n));
+const fmtFullDecimal = (n) => cleanDecimal(n)
+  .toLocaleString(undefined,
+    { minimumFractionDigits: 2, maximumFractionDigits: 10 });
+// Result display: rounded to 2 decimals for showing only.
+const fmtResult2 = (n) => (Number((Number(n) || 0).toFixed(2)) + 0)
+  .toLocaleString(undefined,
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (n) => {
+  const dec = amountDecimals === 0 ? 0 : 2;
+  return (Number((Number(n) || 0).toFixed(dec)) + 0)
+    .toLocaleString(undefined, { minimumFractionDigits: dec,
+      maximumFractionDigits: dec });
+};
 // Money HTML: every negative amount is red (minus sign kept);
 // positive/zero stay normal. mny() for plain amounts, mnySigned()
 // for +x / −x displays. Plain money() stays for toasts/titles/text.
+// Sign/colour follow the rounded result shown (no red −0.00);
+// the underlying full-decimal value is untouched.
 const mny = (n, suffix = "") => {
-  const v = Number((Number(n) || 0).toFixed(10));
+  const dec = amountDecimals === 0 ? 0 : 2;
+  const v = Number((Number(n) || 0).toFixed(dec));
   return v < 0 ? `<span class="neg">${money(v)}${suffix}</span>`
                : money(v) + suffix;
 };
 const mnySigned = (n, suffix = "") => {
-  const v = Number((Number(n) || 0).toFixed(10));
+  const dec = amountDecimals === 0 ? 0 : 2;
+  const v = Number((Number(n) || 0).toFixed(dec));
   if (v < 0) return `<span class="neg">−${money(Math.abs(v))}${suffix}</span>`;
   return (v > 0 ? "+" : "") + money(v) + suffix;
 };
-
-// v242: Ledger transfer amounts show the FULL decimal typed
-// (no rounding to 2), min 2 decimals, even when Amounts is Whole.
-const cleanDecimal = (n) => Number((Number(n) || 0).toFixed(10));
-const fmtFullDecimal = (n) => cleanDecimal(n)
-  .toLocaleString(undefined,
-    { minimumFractionDigits: 2, maximumFractionDigits: 10 });
+// Ledger/result amounts always show 2 decimals, even when
+// Amounts is Whole; calculation stays full decimal.
 const mny2 = (n, suffix = "") => {
-  const v = cleanDecimal(n);
-  const t = fmtFullDecimal(v) + suffix;
+  const v = Number((Number(n) || 0).toFixed(2));
+  const t = fmtResult2(v) + suffix;
   return v < 0 ? `<span class="neg">${t}</span>` : t;
 };
 
@@ -4563,7 +4577,12 @@ function openInlineEditor(el, currentValue, type, onSave) {
   if (inlineEditing) return;
   inlineEditing = true;
   const original = el.innerHTML;
-  el.innerHTML = inlineEditorHtml(currentValue, type);
+  // v246: back-reading shows the FULL decimal stored, even
+  // though the result on screen was rounded to 2 decimals.
+  const displayValue = type !== "text" && currentValue !== "" &&
+      currentValue != null && Number.isFinite(Number(currentValue))
+    ? fmtInputDecimal(currentValue) : currentValue;
+  el.innerHTML = inlineEditorHtml(displayValue, type);
   const input = el.querySelector("input");
   const okBtn = el.querySelector(".inline-ok");
   const cancelBtn = el.querySelector(".inline-cancel");
@@ -4575,7 +4594,7 @@ function openInlineEditor(el, currentValue, type, onSave) {
     if (finished) return;
     finished = true;
     inlineEditing = false;
-    if (save && input.value.trim() !== String(currentValue ?? "").trim()) {
+    if (save && input.value.trim() !== String(displayValue ?? "").trim()) {
       try { await onSave(input.value.trim()); }
       catch (err) { console.error(err); toast("Could not save — try again."); }
     }
@@ -8368,7 +8387,7 @@ function petrolView() {
       </div>
       <div class="pool-numbers">
         <span>⛽ ${st.fills} fill${st.fills === 1 ? "" : "s"}</span>
-        <span>${st.litres ? st.litres + " L" : "— L"}</span>
+        <span>${st.litres ? fmtResult2(st.litres) + " L" : "— L"}</span>
         <span>${st.avgPrice ? money(st.avgPrice) + " /L avg" : "— /L"}</span>
       </div>
       
@@ -10942,7 +10961,7 @@ function slTransferLedgerHtml(ym) {
     const amountText = r.manualExpense
       ? mny2(r.sar, " SAR")
       : isSl
-        ? `${mny2(r.sar, " SAR")} × ${r.rate ? fmtFullDecimal(r.rate) : "—"} = ${mny2(r.lkr, " LKR")}${r.charges ? ` · charges ${mny2(r.charges, " SAR")}` : ""}`
+        ? `${mny2(r.sar, " SAR")} × ${r.rate ? fmtResult2(r.rate) : "—"} = ${mny2(r.lkr, " LKR")}${r.charges ? ` · charges ${mny2(r.charges, " SAR")}` : ""}`
         : `${mny2(r.sar, " SAR")}${r.charges ? ` · charges ${mny2(r.charges, " SAR")}` : ""}`;
     const dateText = r.undated ? "⚠️ No date"
       : new Date(e.date).toLocaleDateString(undefined,
@@ -10974,7 +10993,7 @@ function slTransferLedgerHtml(ym) {
   };
   return `<div class="card accounts-card sl-ledger">
     <div class="budget-head"><span>🔁 Ledger (${visible.length})</span>
-    <span class="meta">Avg ${L.avgRate ? fmtFullDecimal(L.avgRate) : "—"} · Rate ${slRate()}</span></div>
+    <span class="meta">Avg ${L.avgRate ? fmtResult2(L.avgRate) : "—"} · Rate ${fmtResult2(slRate())}</span></div>
     <div class="living-toggle ledger-scope" role="group" aria-label="Ledger scope">
       <button type="button" data-ledger-scope="month" class="${showAll ? "" : "active"}">📅 Month (${allRows.filter((r) => r.ym === ym || r.undated || !r.ym).length})</button>
       <button type="button" data-ledger-scope="all" class="${showAll ? "active" : ""}">🧾 All (${allRows.length})</button>
@@ -10982,9 +11001,9 @@ function slTransferLedgerHtml(ym) {
     
     ${visible.length ? visible.map(row).join("") : ``}
     <div class="account-row account-total"><span class="account-name">SL month</span>
-      <span class="account-bal">${mny2(L.month.sar, " SAR")} · ${mny2(L.month.lkr, " LKR")} · ${L.monthAvg ? fmtFullDecimal(L.monthAvg) : "—"}</span></div>
+      <span class="account-bal">${mny2(L.month.sar, " SAR")} · ${mny2(L.month.lkr, " LKR")} · ${L.monthAvg ? fmtResult2(L.monthAvg) : "—"}</span></div>
     <div class="account-row account-total"><span class="account-name">SL final / Avg</span>
-      <span class="account-bal">${mny2(L.all.sar, " SAR")} · ${L.avgRate ? fmtFullDecimal(L.avgRate) : "—"} LKR/SAR</span></div>
+      <span class="account-bal">${mny2(L.all.sar, " SAR")} · ${L.avgRate ? fmtResult2(L.avgRate) : "—"} LKR/SAR</span></div>
     <div class="account-row"><span class="account-name">SL balance</span>
       <span class="account-bal">${mny2(L.all.lkr, " LKR")} · balance ${L.finalSlLkr == null ? "—" : mny2(L.finalSlLkr, " LKR") + " ≈ " + mny2(slSarEquivalent(L.finalSlLkr), " SAR at manual rate " + slRate())}</span></div>
   </div>`;
@@ -11812,7 +11831,7 @@ function templatesEditorHtml(ym) {
     if (lkr != null)
       return `<span class="tpl-cell"><span class="bva-amt tpl-sl"
         data-template-edit="${which}|${esc(label)}"
-        title="Tap to edit LKR — SAR = LKR ÷ ${slRate()}">${
+        title="Tap to edit LKR — SAR = LKR ÷ ${fmtResult2(slRate())}">${
         mny(lkr, " LKR")}<small class="tpl-sar">= ${
         mny(lkrToSar(lkr), " SAR")}</small></span></span>`;
     const v = tpl[which]?.[label];
@@ -11871,7 +11890,7 @@ function templatesEditorHtml(ym) {
         <label class="field">Currency
           <select id="tpl-new-currency">
             <option value="SAR">SAR</option>
-            <option value="LKR">LKR (÷ ${slRate()})</option>
+            <option value="LKR">LKR (÷ ${fmtResult2(slRate())})</option>
           </select></label>
       </div>
       <div class="form-row">
@@ -12145,7 +12164,7 @@ function expenseWindowHtml(ym) {
       : it.customKey || it.row;
     return editable
       ? `<input class="expense-amt" type="text" data-amount-input
-           inputmode="decimal" value="${money(it[field]).replace(/,/g, "")}"
+           inputmode="decimal" value="${fmtInputDecimal(it[field])}"
            data-expense-edit="${esc(ym)}|${kind}|${esc(id)}|${field}"
            aria-label="${esc(it.name)} ${field}">`
       : `<span class="expense-ro ${it[field] < 0 ? "neg" : ""}">${
@@ -12937,7 +12956,7 @@ function loanAmountCellHtml(ym, person, field, val, locked, cls = "") {
     return `<span class="${val < 0 ? "neg" : ""}">${mnySigned(val)}</span>`;
   return `<span class="loan-amt-wrap"><input class="expense-amt ${cls}" type="text"
       data-amount-input inputmode="decimal"
-      value="${money(val).replace(/,/g, "")}"
+      value="${fmtInputDecimal(val)}"
       data-loan-person-amt="${esc(ym)}|${esc(person)}|${field}"
       aria-label="Edit total — ${esc(person)} loan ${field}"
       title="Edit total — type the full ${field} total"><button type="button"
@@ -13126,7 +13145,7 @@ function transferDetailHtml(s) {
   const d = s.transferDetail;
   if (!d || (!d.sent && !d.slBalance && !d.charges)) return "";
   const rateTxt = d.rate
-    ? ` (rate ${fmtFullDecimal(cleanDecimal(d.rate))} ÷ ${d.manualRate})` : "";
+    ? ` (rate ${fmtResult2(d.rate)} ÷ ${d.manualRate})` : "";
   return `<div class="meta" style="padding:0 4px 6px">Excel: To SL ${mny(d.sent)} + Charges ${mny(d.charges + d.linkedCharges)} · SL balance rate-change ${mny(d.slBalance)}${rateTxt} = ${mny(d.net)} expense</div>`;
 }
 function transferOneLineHtml(ym, s) {
@@ -14390,8 +14409,8 @@ function bankView() {
                  inputmode="decimal" placeholder="0.00"></label>
       </div>
       <p class="hint" id="transfer-preview" style="margin:0">${toAcct.id === "sl-bank"
-        ? `1 SAR = ${slRate()} LKR`
-        : `1 SAR = ${slRate()} LKR`}</p>`
+        ? `1 SAR = ${fmtResult2(slRate())} LKR`
+        : `1 SAR = ${fmtResult2(slRate())} LKR`}</p>`
       : `<label class="field">Bank charges (${esc(fromAcct.currency)},
           Internal Bank Charge)
           
@@ -14720,8 +14739,8 @@ function moneyView() {
                  inputmode="decimal" placeholder="0.00"></label>
       </div>
       <p class="hint" id="transfer-preview" style="margin:0">${toAcct.id === "sl-bank"
-        ? `1 SAR = ${slRate()} LKR`
-        : `1 SAR = ${slRate()} LKR`}</p>` : ""}
+        ? `1 SAR = ${fmtResult2(slRate())} LKR`
+        : `1 SAR = ${fmtResult2(slRate())} LKR`}</p>` : ""}
       ${f.type === "transfer" && !crossCurrency ? `<label class="field">
         Bank charges (${esc(fromAcct.currency)})
         
@@ -15560,11 +15579,11 @@ function bindMoney() {
       const derived = amt > 0
         ? transferDerived(from.id, to.id, amt, rate, chg) : null;
       tpPreview.textContent = derived
-        ? `${from.name} −${fmtFullDecimal(amt + chg)} ${from.currency} ` +
-          `(sent ${fmtFullDecimal(amt)} + charges ${fmtFullDecimal(chg)}) · ` +
-          `${to.name} +${fmtFullDecimal(derived.receivedAmount)} ${to.currency} · ` +
-          `rate 1 SAR = ${rate} LKR`
-        : `Enter ${from.currency} amount — rate 1 SAR = ${rate} LKR` +
+        ? `${from.name} −${fmtResult2(amt + chg)} ${from.currency} ` +
+          `(sent ${fmtResult2(amt)} + charges ${fmtResult2(chg)}) · ` +
+          `${to.name} +${fmtResult2(derived.receivedAmount)} ${to.currency} · ` +
+          `rate 1 SAR = ${fmtResult2(rate)} LKR`
+        : `Enter ${from.currency} amount — rate 1 SAR = ${fmtResult2(rate)} LKR` +
           (to.id === "sl-bank"
             ? `, LKR received = SAR × rate.`
             : `, SAR received = LKR ÷ rate.`);

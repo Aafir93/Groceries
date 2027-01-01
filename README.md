@@ -1,4 +1,6 @@
-# Our Family Basket — v245 (All inputs full decimal, no rounding to 2)
+# Our Family Basket — v246 (Full decimal input/calculation, result shows 2 decimals)
+
+> **v246:** Input, back-reading (re-opening an edit field shows the full decimal stored) and ALL calculation keep the FULL decimal typed — nothing rounded in storage or maths (Money, Loan, Bank/transfer/rate/charges, Groceries, Dine Out, Petrol, template, adjustment, CSV). Only the RESULT display rounds to 2 decimals (Whole still honoured if picked in Settings; Ledger always 2). Equations/sync otherwise unchanged.
 
 > **v245:** ALL inputs keep and calculate the FULL decimal typed — no rounding to 2 decimals anywhere: Money Budget/Actual/entries, Loan Budget/Actual/balances, Bank balances/transfers/charges/rate, Groceries price/quantity/trip total, Dine Out, Petrol amount/litres, template amounts, adjustment and CSV export. Amounts display full decimal (min 2, up to 10; only float noise beyond 10 decimals is cleaned). Equations/sync otherwise unchanged.
 
