@@ -1,4 +1,6 @@
-# Our Family Basket — v244 (Transfer rate-change expense, Excel equation)
+# Our Family Basket — v245 (All inputs full decimal, no rounding to 2)
+
+> **v245:** ALL inputs keep and calculate the FULL decimal typed — no rounding to 2 decimals anywhere: Money Budget/Actual/entries, Loan Budget/Actual/balances, Bank balances/transfers/charges/rate, Groceries price/quantity/trip total, Dine Out, Petrol amount/litres, template amounts, adjustment and CSV export. Amounts display full decimal (min 2, up to 10; only float noise beyond 10 decimals is cleaned). Equations/sync otherwise unchanged.
 
 > **v244:** Transfer expense as per Excel BDG equation restored: row 141 = (135 To SL + 136 Bank Charges) + 139 SL balance rate-change (139 = −135 × rate ÷ manual rate 80). Budget rows 135/136/139 mirror Actual live (Excel Budget = Actual formulas) — previously the imported static budget (Jan 2027 = 0) hid a new transfer's rate-change balance from Budget expense / Budget End. Money Bank Transfer (Linked) and Bank Transfer card show the equation: To SL + Charges · SL balance rate-change (rate ÷ 80) = net expense. Manual line keeps its own budget.
 

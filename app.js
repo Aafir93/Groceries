@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v244";
+const APP_VERSION = "v245";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -338,22 +338,21 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 let amountDecimals = (() => { try {
   return localStorage.getItem("fgAmountDecimals") === "0" ? 0 : 2;
 } catch (e) { return 2; } })();
-const money = (n) => {
-  const f = 10 ** amountDecimals;
-  return (Math.round((Number(n) || 0) * f) / f)
-    .toLocaleString(undefined, { minimumFractionDigits: amountDecimals,
-      maximumFractionDigits: amountDecimals });
-};
+// v245: ALL amounts keep/calculate/show the FULL decimal typed
+// (min 2, up to 10) — no rounding to 2 anywhere.
+const money = (n) => Number((Number(n) || 0).toFixed(10))
+  .toLocaleString(undefined, { minimumFractionDigits: 2,
+    maximumFractionDigits: 10 });
 // Money HTML: every negative amount is red (minus sign kept);
 // positive/zero stay normal. mny() for plain amounts, mnySigned()
 // for +x / −x displays. Plain money() stays for toasts/titles/text.
 const mny = (n, suffix = "") => {
-  const v = Math.round((Number(n) || 0) * 100) / 100;
+  const v = Number((Number(n) || 0).toFixed(10));
   return v < 0 ? `<span class="neg">${money(v)}${suffix}</span>`
                : money(v) + suffix;
 };
 const mnySigned = (n, suffix = "") => {
-  const v = Math.round((Number(n) || 0) * 100) / 100;
+  const v = Number((Number(n) || 0).toFixed(10));
   if (v < 0) return `<span class="neg">−${money(Math.abs(v))}${suffix}</span>`;
   return (v > 0 ? "+" : "") + money(v) + suffix;
 };
@@ -390,12 +389,8 @@ function parseDecimalInput(raw) {
   if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(s)) return NaN;
   return cleanDecimal(Number(s) * mult);
 }
-function parseAmountInput(raw) {
-  const v = parseDecimalInput(raw);
-  return Number.isFinite(v) ? Math.round(v * 100) / 100 : v;
-}
-// v242: transfer amount / rate / charges keep the FULL decimal
-// typed — no rounding to 2 (or 4 for rate).
+function parseAmountInput(raw) { return parseDecimalInput(raw); }
+// v245: every amount / rate / charge keeps the FULL decimal typed.
 function parseRateInput(raw) { return parseDecimalInput(raw); }
 // Fuzzy name score: exact > prefix > word-prefix > includes >
 // subsequence ("chkn" -> Chicken). -1 = no match.
@@ -4618,14 +4613,14 @@ function startInlineEdit(el) {
         if (!Number.isFinite(value) || value < 0) {
           toast("Please enter a valid price"); return;
         }
-        value = Math.round(value * 100) / 100;
+        value = cleanDecimal(value);
       }
     } else if (type === "number") {
       value = parseAmountInput(raw);
       if (!Number.isFinite(value) || value < 0) {
         toast("Please enter a valid number"); return;
       }
-      value = Math.round(value * 100) / 100;
+      value = cleanDecimal(value);
       if (field === "quantity" && value <= 0) {
         toast("Quantity must be more than 0 — use 🗑️ to remove");
         return;
@@ -5164,7 +5159,7 @@ function monthlyFoodStripHtml() {
 // baselines, manual} onto the family doc (foodPool), which
 // editors can read; they combine it with the live Groceries /
 // Dine Out collections to see the same pool card.
-const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const round2 = cleanDecimal; // v245: full decimal, no 2-rounding
 // Pre-pool split budgets: their sum becomes the initial pool when
 // the plan has no Food budget row yet (migration).
 function legacyFoodBudgetTotal() {
@@ -5289,10 +5284,8 @@ function ensurePlanDeltas(plan) {
     for (const r of SHEET_EQ[l.row])
       comp[r] = byRow[r] || { budget: 0, actual: 0 };
     // 95/124 equations use subtotal rows: use their stored values.
-    l.deltaB = Math.round(((Number(l.budget) || 0) -
-      eqSum(l.row, "budget", comp)) * 1e6) / 1e6;
-    l.deltaA = Math.round(((Number(l.actual) || 0) -
-      eqSum(l.row, "actual", comp)) * 1e6) / 1e6;
+    l.deltaB = cleanDecimal((Number(l.budget) || 0) - eqSum(l.row, "budget", comp));
+    l.deltaA = cleanDecimal((Number(l.actual) || 0) - eqSum(l.row, "actual", comp));
   }
   plan.deltasReady = true;
 }
@@ -5325,14 +5318,14 @@ const isSlGroup = (g) => ["travel-sl","sl-expenses"].includes(g);
 const isSlItem = (it) => !!it && (isSlGroup(it.group) ||
   [32,34,108,109,110,111,112,113,114,121].includes(Number(it.row)) ||
   /\bSL\b|Sri Lanka|Sathka|Zakath/i.test(it.name || it.sub || ""));
-const lkrToSar = (lkr, rate = slRate()) => Math.round((Number(lkr)||0)/rate*100)/100;
+const lkrToSar = (lkr, rate = slRate()) => cleanDecimal((Number(lkr)||0)/rate);
 async function setSlRate(value) {
   const rate = Number(value);
   if (!(rate > 0)) { toast("Enter a valid rate — 1 SAR = ? LKR"); return; }
   if (undoTxnDepth === 0 && !applyingUndo)
     return withMoneyUndo("SAR/LKR rate edit", { accounts: true },
       () => setSlRate(rate));
-  state.slBaseRate = Math.round(rate * 10000) / 10000;
+  state.slBaseRate = cleanDecimal(rate);
   await saveAccounts();
   toast(`Rate saved ✓ 1 SAR = ${state.slBaseRate} LKR — forecast + template SL linked, past actual fixed`);
   render();
@@ -5349,7 +5342,7 @@ function applyAdjustmentOverride(c, ym) {
   if (!ov || ov.carry == null || !Number.isFinite(Number(ov.carry)))
     return false;
   const comp = c.comp;
-  const carry = Math.round(Number(ov.carry) * 100) / 100;
+  const carry = cleanDecimal(Number(ov.carry));
   const expNoAdj = (comp[95]?.budget || 0) + (comp[124]?.budget || 0) +
     (comp[97]?.budget || 0) + (comp[131]?.budget || 0) +
     (comp[141]?.budget || 0);
@@ -5987,12 +5980,12 @@ function foodSplitDisplay(ym, st = foodPoolStatus(ym)) {
   const combined = round2(st.spent ?? st.actual ?? 0);
   const remainder = round2(combined - manual - knownG - knownD);
   let groceries = knownG, dineout = knownD;
-  let unallocated = remainder, splitKnown = Math.abs(remainder) <= 0.005;
+  let unallocated = remainder, splitKnown = Math.abs(remainder) <= 0.000000001;
   let derived = "";
-  if (remainder > 0.005 && knownD > 0 && knownG === 0) {
+  if (remainder > 0.000000001 && knownD > 0 && knownG === 0) {
     groceries = round2(knownG + remainder); unallocated = 0;
     splitKnown = true; derived = "groceries = combined − recorded dine out";
-  } else if (remainder > 0.005 && knownG > 0 && knownD === 0 &&
+  } else if (remainder > 0.000000001 && knownG > 0 && knownD === 0 &&
              (ym >= currentMonthKey() || !isMonthFrozen(ym))) {
     // Current/future: sheet base remainder after recorded
     // groceries is dine out not yet entered in the app.
@@ -6234,7 +6227,7 @@ async function editBudget() {
     toast("Please enter a valid amount");
     return;
   }
-  await saveBudget(!entered || n === 0 ? null : Math.round(n * 100) / 100);
+  await saveBudget(!entered || n === 0 ? null : cleanDecimal(n));
 }
 
 function budgetCardHtml() {
@@ -6827,7 +6820,7 @@ async function addFromOneInput() {
 async function addPreset(product, delta = 1) {
   const existing = onListItem(product);
   if (existing) {
-    const qty = Math.round(((Number(existing.quantity) || 0) + delta) * 100) / 100;
+    const qty = cleanDecimal(((Number(existing.quantity) || 0) + delta));
     // Optimistic: show it NOW, persist after. A slow/hung write
     // must never look like a dead tap.
     if (qty <= 0) {
@@ -7027,12 +7020,12 @@ function dedupeItems(list) {
       if (thisPriced) byKey.set(key, { ...i });
       continue;
     }
-    const qty = Math.round((prevQty + thisQty) * 100) / 100;
+    const qty = cleanDecimal((prevQty + thisQty));
     let price = prev.price ?? "";
     if (prevPriced && thisPriced && qty > 0) {
-      price = Math.round(
+      price = cleanDecimal(
         (prevQty * Number(prev.price) + thisQty * Number(i.price)) /
-        qty * 100) / 100;
+        qty);
     } else if (thisPriced) {
       price = i.price;
     }
@@ -7080,8 +7073,8 @@ async function addItem(data) {
        String(data.unit || "pcs").toLowerCase()));
   if (existing) {
     const patch = {
-      quantity: Math.round(((Number(existing.quantity) || 0) +
-        (Number(data.quantity) || 1)) * 100) / 100,
+      quantity: cleanDecimal(((Number(existing.quantity) || 0) +
+        (Number(data.quantity) || 1))),
       checked: false
     };
     if (!(Number(existing.price) > 0) && Number(data.price) > 0)
@@ -7183,7 +7176,7 @@ function bindList() {
   const step = async (id, delta) => {
     const item = state.items.find((i) => i.id === id);
     if (!item) return;
-    const qty = Math.round(((Number(item.quantity) || 0) + delta) * 100) / 100;
+    const qty = cleanDecimal(((Number(item.quantity) || 0) + delta));
     if (qty <= 0) {
       if (await confirmDialog(`Remove ${item.name} from the list?`, "Remove"))
         await deleteDocById("items", id);
@@ -7327,8 +7320,8 @@ async function finishShopping() {
   // One entry per item in History, even if duplicate rows (one with
   // a rate, one without) somehow got onto the list.
   const bought = dedupeItems(done);
-  const pricedSum = Math.round(
-    bought.reduce((sum, i) => sum + itemTotal(i), 0) * 100) / 100;
+  const pricedSum = cleanDecimal(
+    bought.reduce((sum, i) => sum + itemTotal(i), 0));
   const entered = await amountDialog({
     title: "Finish",
     message: `${bought.length} checked item(s) will move to History. ` +
@@ -7349,7 +7342,7 @@ async function finishShopping() {
       toast("Please enter a valid total");
       return;
     }
-    total = Math.round(n * 100) / 100;
+    total = cleanDecimal(n);
   }
 
   const trip = {
@@ -7932,7 +7925,7 @@ function bindHistory() {
         return { date: dateVal
             ? new Date(dateVal + "T12:00:00").getTime() : trip.date,
           total: Number.isFinite(total) && total >= 0
-            ? Math.round(total * 100) / 100 : trip.total };
+            ? cleanDecimal(total) : trip.total };
       }, async (patch) => {
         if (!guardFoodMonthOpen(monthKeyOf(trip.date)) ||
             !guardFoodMonthOpen(monthKeyOf(patch.date)))
@@ -8062,7 +8055,7 @@ function dateInputValue(dateMs) {
 async function addDineout({ name, amount, date, note }) {
   const entry = {
     name: String(name || "").trim(),
-    amount: Math.round((Number(amount) || 0) * 100) / 100,
+    amount: cleanDecimal((Number(amount) || 0)),
     date: Number(date) || Date.now(),
     note: String(note || "").trim(),
     addedBy: state.user ? state.user.username : "",
@@ -8229,7 +8222,7 @@ function petrolStatus(ym) {
     t + (Number(e.amountSar ?? e.amount) || 0), 0);
   return { budget: comp.budget || 0, actual: comp.actual || 0,
     balance: round2((comp.budget || 0) - (comp.actual || 0)),
-    entries, litres: Math.round(litres * 100) / 100,
+    entries, litres: cleanDecimal(litres),
     fills: entries.length, recorded: round2(recorded),
     avgPrice: litres > 0 ? round2(recorded / litres) : null };
 }
@@ -8244,7 +8237,7 @@ async function addPetrolEntry({ amount, date, litres, station, note }) {
     amount: amt, amountSar: amt, currency: "SAR",
     amountOriginal: amt, rateUsed: null,
     date: Number(date) || Date.now(),
-    litres: Number(litres) > 0 ? Math.round(Number(litres) * 100) / 100 : null,
+    litres: Number(litres) > 0 ? cleanDecimal(Number(litres)) : null,
     station: String(station || "").trim(),
     note: String(note || "").trim(),
     petrol: true,
@@ -8474,7 +8467,7 @@ function bindPetrol() {
             : (cur?.date || Date.now()),
           amount: amt, amountSar: amt, amountOriginal: amt,
           litres: Number.isFinite(litres) && litres > 0
-            ? Math.round(litres * 100) / 100 : null,
+            ? cleanDecimal(litres) : null,
           station: get("station").trim(), note: get("note").trim() };
       }, async (patch) => {
         const cur = state.money.find(
@@ -8589,7 +8582,7 @@ async function setPlanLineAmount(ym, group, sub, type, groupName, field, value) 
     plan.lines.push(line);
   }
   ensurePlanDeltas(plan);
-  line[field] = Math.round((Number(value) || 0) * 100) / 100;
+  line[field] = cleanDecimal((Number(value) || 0));
   plan.edited = true;
   await saveMonthPlan(ym);
 }
@@ -8624,7 +8617,7 @@ async function setPlanRowAmount(ym, row, field, value) {
   if (row === 2) { // Starting Balance override breaks the chain here
     const cur = moneySummary(ym).starting;
     plan.startingOverride = { budget: cur.budget, actual: cur.actual,
-      [field]: Math.round((Number(value) || 0) * 100) / 100 };
+      [field]: cleanDecimal((Number(value) || 0)) };
     plan.edited = true;
     await saveMonthPlan(ym);
     return;
@@ -8667,7 +8660,7 @@ async function setPlanRowAmount(ym, row, field, value) {
     plan.autoFood = false;
     line.actual = sheetBase;
   } else {
-    line[field] = Math.round((Number(value) || 0) * 100) / 100;
+    line[field] = cleanDecimal((Number(value) || 0));
     // A manual SAR budget edit breaks the LKR rate link for
     // this line (template Apply re-links it).
     if (field === "budget" && SL_LKR_BASE[row]) line.slManual = true;
@@ -9201,7 +9194,7 @@ async function updateCustomLine(ym, key, field, value) {
         line.actual = round2((Number(value) || 0) -
           customEntriesTotal(ym, key));
       else line[field] =
-        Math.round((Number(value) || 0) * 100) / 100;
+        cleanDecimal((Number(value) || 0));
       state.monthPlans[ym].edited = true;
       await saveMonthPlan(ym);
     });
@@ -10152,7 +10145,7 @@ function loanCumulativeHtml(ym) {
     if (k === ym) break;
   }
   void months;
-  const rows = Object.entries(totals).filter(([, v]) => Math.abs(v) > 0.005)
+  const rows = Object.entries(totals).filter(([, v]) => Math.abs(v) > 0.000000001)
     .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   if (!rows.length) return "";
   return `<div class="card money-budget-card">
@@ -10492,7 +10485,7 @@ async function setBankTransferManualBudget(ym, value) {
       { plans: [ym] }, () => setBankTransferManualBudget(ym, value));
   const plan = ensurePlanForCustom(ym);
   plan.bankTransferManualBudget =
-    Math.round((Number(value) || 0) * 100) / 100;
+    cleanDecimal((Number(value) || 0));
   plan.edited = true;
   await saveMonthPlan(ym);
 }
@@ -10538,7 +10531,7 @@ function inHandTotal() {
     const bal = accountBalance(a);
     total += a.currency === "LKR" ? slSarEquivalent(bal) : bal;
   }
-  return Math.round(total * 100) / 100;
+  return cleanDecimal(total);
 }
 // Sheet Tally (Actual row 8, current month):
 //   = Total Balance in hand (BQ8) - SUM(Actual End current..future)
@@ -10557,7 +10550,7 @@ function tallyVariance() {
   // the same amount (v41), so Variance is naturally 0 when
   // balances match the sheet/import — no offset needed. Only
   // genuinely unrecorded income/expense moves it.
-  return Math.round((inHandTotal() - ends) * 100) / 100;
+  return cleanDecimal((inHandTotal() - ends));
 }
 // v71: an account can be renamed (tap its name) or deleted
 // (🗑️, confirm + Undo). Delete keeps a tombstone entry
@@ -11231,9 +11224,9 @@ function accountsHtml() {
     <div class="account-row account-total inhand-total">
       <span class="account-name">💵 In hand</span>
       <span class="account-bal">${mny(inHand, " SAR")}</span></div>
-    <div class="account-row tally-row ${Math.abs(tally) > 0.005
+    <div class="account-row tally-row ${Math.abs(tally) > 0.000000001
         ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}">
-      <span class="account-name">⚖️ Tally${Math.abs(tally) <= 0.005 ? " ✓" : ""}</span>
+      <span class="account-name">⚖️ Tally${Math.abs(tally) <= 0.000000001 ? " ✓" : ""}</span>
       <span class="account-bal ${tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
 mnySigned(tally, " SAR")}</span></div>
     
@@ -11265,7 +11258,7 @@ function templateSlLkr(tpl, which, label) {
     const stored = tpl?.lkr?.[which]?.[label];
     if (stored != null) return Number(stored);
     const sar = tpl?.[which]?.[label];
-    return sar == null ? null : Math.round(Number(sar) * 80 * 100) / 100;
+    return sar == null ? null : cleanDecimal(Number(sar) * 80);
   }
   if (!(label in SL_TEMPLATE_LKR)) return null;
   const stored = tpl?.lkr?.[which]?.[label];
@@ -11274,7 +11267,7 @@ function templateSlLkr(tpl, which, label) {
   if (sar == null) return null;
   const base = SL_TEMPLATE_LKR[label];
   return Math.abs(Number(sar) - base / 80) < 0.02 ? base
-    : Math.round(Number(sar) * 80 * 100) / 100;
+    : cleanDecimal(Number(sar) * 80);
 }
 function templateEffectiveValue(tpl, which, label) {
   const lkr = templateSlLkr(tpl, which, label);
@@ -11296,7 +11289,7 @@ function cloneTemplateColumn(col) {
   for (const [label, v] of Object.entries(col)) {
     if (v == null) out[label] = null; // blank in Excel = applies as 0
     else if (Number.isFinite(Number(v)))
-      out[label] = Math.round(Number(v) * 100) / 100;
+      out[label] = cleanDecimal(Number(v));
   }
   return out;
 }
@@ -11474,7 +11467,7 @@ function extractAccountsFromImport(data) {
       id: String(a.id), name: String(a.name || a.id),
       currency: String(a.currency || "SAR"),
       emoji: String(a.emoji || "🏦"),
-      anchorBalance: Math.round(anchorNumber(a.anchorBalance) * 100) / 100,
+      anchorBalance: cleanDecimal(anchorNumber(a.anchorBalance)),
       anchorDate: Number(a.anchorDate) || Date.now() }));
   if (!accounts.length) throw new Error("No bank balances in that file");
   const slRate = Number(data?.parameters?.slRate) || 0;
@@ -11995,7 +11988,7 @@ function bindTemplateControls(root, ymNow) {
             value === null ? null : lkrToSar(value), value);
         else
           await saveTemplateCell(which, label,
-            value === null ? null : Math.round(value * 100) / 100);
+            value === null ? null : cleanDecimal(value));
         toast("Template saved ✓ auto-saved — Apply to update forecast");
       });
     };
@@ -12532,7 +12525,7 @@ function bindExpenseWindowChrome() {
 function moneyTallyTopHtml() {
   const inHand = inHandTotal(), tally = tallyVariance();
   return `<button type="button" class="money-tally-compact money-tally-top ${
-      tally == null ? "" : Math.abs(tally) > 0.005
+      tally == null ? "" : Math.abs(tally) > 0.000000001
         ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}"
       data-goto-bank title="Bank tab — accounts & balances"
       aria-label="In hand and tally — tap for Bank tab">
@@ -12541,7 +12534,7 @@ function moneyTallyTopHtml() {
       <span>⚖️ Tally <strong class="${tally == null ? "" :
         tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
         tally == null ? "—" : mnySigned(tally, " SAR")}</strong>
-        ${tally != null && Math.abs(tally) <= 0.005
+        ${tally != null && Math.abs(tally) <= 0.000000001
           ? "<small>✓</small>" : ""} ›</span></button>`;
 }
 function endBalanceHeroHtml(ym, s) {
@@ -12603,7 +12596,7 @@ function moneySummaryCardHtml(ym, s) {
   const tally = tallyVariance();
   const tallyHtml = `<button type="button"
       class="money-tally-compact ${tally == null ? "" :
-        Math.abs(tally) > 0.005
+        Math.abs(tally) > 0.000000001
           ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}"
       data-goto-bank title="Bank tab — accounts & balances">
       <span>💵 In hand <strong>${inHand == null ? "—" :
@@ -12611,7 +12604,7 @@ function moneySummaryCardHtml(ym, s) {
       <span>⚖️ Tally <strong class="${tally == null ? "" :
         tally < 0 ? "money-over" : tally > 0 ? "money-in" : ""}">${
         tally == null ? "—" : mnySigned(tally, " SAR")}</strong>
-        ${tally != null && Math.abs(tally) <= 0.005 ? "<small>✓</small>" : ""} ›</span>
+        ${tally != null && Math.abs(tally) <= 0.000000001 ? "<small>✓</small>" : ""} ›</span>
     </button>`;
   return `<div class="card summary-prev">
     <div class="summary-prev-head"><span>Summary</span></div>
@@ -13133,7 +13126,7 @@ function transferDetailHtml(s) {
   const d = s.transferDetail;
   if (!d || (!d.sent && !d.slBalance && !d.charges)) return "";
   const rateTxt = d.rate
-    ? ` (rate ${fmtFullDecimal(Math.round(d.rate * 10000) / 10000)} ÷ ${d.manualRate})` : "";
+    ? ` (rate ${fmtFullDecimal(cleanDecimal(d.rate))} ÷ ${d.manualRate})` : "";
   return `<div class="meta" style="padding:0 4px 6px">Excel: To SL ${mny(d.sent)} + Charges ${mny(d.charges + d.linkedCharges)} · SL balance rate-change ${mny(d.slBalance)}${rateTxt} = ${mny(d.net)} expense</div>`;
 }
 function transferOneLineHtml(ym, s) {
@@ -13287,13 +13280,13 @@ function loanDetailMainEntries(detail) {
       if (monthKeyOf(e.date || Date.now()) !== ym) return false;
       if (detail.kind === "rate-change")
         return e.type === "income" && e.sub === "Loan-Rate Change" &&
-          Math.abs(round2(Number(e.amountSar ?? e.amount) || 0) - signed) < 0.005;
+          Math.abs(round2(Number(e.amountSar ?? e.amount) || 0) - signed) < 0.000000001;
       if (e.type !== "loan") return false;
       if (String(e.sub || e.person || "").toLowerCase() !== person)
         return false;
       const v = (e.direction === "borrowed" ? 1 : -1) *
         Math.abs(Number(e.amountSar ?? e.amount) || 0);
-      return Math.abs(round2(v) - signed) < 0.005;
+      return Math.abs(round2(v) - signed) < 0.000000001;
     }).sort((a, b) => Math.abs((a.date || 0) - (detail.date || 0)) -
       Math.abs((b.date || 0) - (detail.date || 0)));
     if (cands[0]) found.push(cands[0]);
@@ -14752,7 +14745,7 @@ async function addMoneyEntry({ type, group, sub, direction, amount, date,
   const cur = currency === "LKR" && type !== "transfer" ? "LKR" : "SAR";
   const useRate = Number(rate)>0 ? Number(rate) : slRate();
   const amt = cur === "LKR" ? lkrToSar(amount, useRate)
-    : Math.round((Number(amount) || 0) * 100) / 100;
+    : cleanDecimal((Number(amount) || 0));
   if (!(amt > 0) || !MONEY_TYPES[type]) return null;
   if (type === "transfer") {
     const from = accountById(fromAccount), to = accountById(toAccount);
@@ -14813,7 +14806,7 @@ async function setAdjustmentOverride(ym, carry) {
   }
   if (carry == null) delete plan.adjustmentOverride;
   else plan.adjustmentOverride = {
-    carry: Math.round(Number(carry) * 100) / 100, setAt: Date.now() };
+    carry: cleanDecimal(Number(carry)), setAt: Date.now() };
   plan.edited = true;
   await saveMonthPlan(ym);
   toast(carry == null ? "Budget Adjustment back to auto ✓"
@@ -15371,8 +15364,8 @@ function bindMoney() {
         const v = s.comp[l.row] || { budget: 0, actual: 0 };
         const q = (x) => '"' + String(x ?? "").replace(/"/g, '""') + '"';
         return [l.row, q(l.sub), q(l.groupName || l.group),
-          v.budget.toFixed(2), v.actual.toFixed(2),
-          (v.budget - v.actual).toFixed(2)].join(",");
+          cleanDecimal(v.budget), cleanDecimal(v.actual),
+          cleanDecimal(v.budget - v.actual)].join(",");
       })).join("\n");
     downloadFile(`money-${ymNow}.csv`, csv, "text/csv");
     toast("CSV downloaded");
@@ -16010,8 +16003,8 @@ function bindGlobalTaps() {
       const id = (inc || dec).dataset.inc || (inc || dec).dataset.dec;
       const item = state.items.find((i) => i.id === id);
       if (item) {
-        const qty = Math.round(((Number(item.quantity) || 0) +
-          (inc ? 1 : -1)) * 100) / 100;
+        const qty = cleanDecimal(((Number(item.quantity) || 0) +
+          (inc ? 1 : -1)));
         if (qty <= 0) {
           if (await confirmDialog(
               `Remove ${item.name} from the list?`, "Remove")) {
