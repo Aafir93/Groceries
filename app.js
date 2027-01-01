@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v239";
+const APP_VERSION = "v240";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -8999,7 +8999,7 @@ async function commitNewItemDraft() {
       : "Choose a category for the new item"); return false;
   }
   const ym = d.ym;
-  if (!guardMonthOpen(ym)) return false;
+  if (!guardLoanMonthOpen(ym)) return false;
   const plan0 = state.monthPlans[ym];
   const dup = (plan0?.lines || []).some((l) =>
     l.group === g.key &&
@@ -12079,53 +12079,64 @@ function expenseWindowHtml(ym) {
         <strong class="${endV < 0 ? "neg" : ""}">${mny(Math.round(endV))}</strong>
       </button>`;
     }).join("")}</div>`;
-  const loanT = loanTotals(allMonths, ym);
-  // v65: loan edits instantly here too — person Budget/Actual
-  // inputs, tap a record for every field, ＋ Add loan below.
-  const loanCell = (person, field, v) => loanAmountCellHtml(ym, person,
-    field, v,
-    frozen || loanMonthLocked(ym) || /splitwise/i.test(person));
-  const monthEnd = loanMonthEndBalance(allMonths, ym);
-  // v223: Actual AND planned loans appear here — a person with
-  // an actual balance, or a planned borrow/give-back from this
-  // month onward, shows even when this month itself is 0/0.
-  const loanPeopleShown = loanT.people.filter((pp) => {
-    const mv = loanPersonMonth(pp.person, ym, allMonths);
-    return Math.abs(mv.budget) > 0.004 || Math.abs(mv.actual) > 0.004 ||
-      Math.abs(pp.cumulative) > 0.004 ||
-      Math.abs(pp.forecastBorrow) > 0.004 ||
-      Math.abs(pp.forecastRepay) > 0.004;
-  });
-  const loanRows = loanPeopleShown.map((pp) => {
-    const mv = loanPersonMonth(pp.person, ym, allMonths);
-    const sw = /splitwise/i.test(pp.person);
-    return `<div class="loan-cf-row"><span class="expense-name">🤝 ${esc(pp.person)}<small class="loan-person-info">${loanBalancesHtml(pp)}${loanRemainingHtml(pp)}</small></span>
-      <span class="expense-cell">${loanCell(pp.person, "budget", mv.budget)}</span>
-      <span class="expense-cell">${loanCell(pp.person, "actual", mv.actual)}</span>
-      <span class="expense-cell ${monthEnd < 0 ? "neg" : ""}">${mny(monthEnd)}</span>
-      <button type="button" class="loan-delete-btn"
-        data-del-loan-sched="${esc(ym)}|${esc(pp.person)}"
-        ${frozen || loanMonthLocked(ym) || sw ? "disabled" : ""}
-        aria-label="Delete ${esc(pp.person)} loan item ${esc(planLabel(ym))}"
-        title="${sw ? "Splitwise follows its bank-account balance in 🏦 Bank" : frozen ? "🔒 Frozen month" : "🗑️ Delete (Money reversed, ↩ Undo recalls)"}">🗑️</button></div>`;
-  }).join("");
-  const loanDetails = loanDetailRecords()
-    .filter((e) => (e.month || monthKeyOf(e.date || 0)) === ym);
-  const loanSection = `<div class="expense-section expense-loan">
-    <div class="expense-section-head"><span>🤝 Loan cash flow — ${esc(planLabel(ym))}</span>
-      <span>End Balance ${mny(monthEnd)}</span></div>
-    <div class="loan-cf-row loan-cf-head"><span>Person · Month</span>
-      <span>Planned</span><span>Actual</span><span>End Bal</span><span></span></div>
-    ${loanRows}
-    <div class="loan-cf-row loan-cf-total"><span>Loan total · ${esc(planLabel(ym))}</span>
-      <span>${mny(s.comp[49]?.budget || 0)}</span>
-      <span>${mny(s.comp[49]?.actual || 0)}</span>
-      <span class="${monthEnd < 0 ? "neg" : ""}">${mny(monthEnd)}</span><span></span></div>
-    ${loanRemainingTotalHtml(loanPeopleShown)}
-    ${loanDetails.length ? `<div class="section-label" style="margin:8px 0 2px">Records</div>
-      ${loanDetails.slice().reverse().map(loanRecordRowHtml).join("")}` : ""}
-    ${frozen || loanMonthLocked(ym) ? "" : loanInstantAddHtml(ym)}
-    </div>`;
+  // v240: Loan section for a month; previous month is shown
+  // inside End Balance too — checkable and editable (Budget/
+  // Actual cells, ＋ add, records, delete, ＋ Loan form).
+  const loanSectionFor = (m, heading, suffix) => {
+    const t = loanTotals(allMonths, m);
+    const editable = loanMonthEditable(m);
+    const cell = (person, field, v) => loanAmountCellHtml(m, person,
+      field, v, !editable || /splitwise/i.test(person));
+    const mEnd = loanMonthEndBalance(allMonths, m);
+    const people = t.people.filter((pp) => {
+      const mv = loanPersonMonth(pp.person, m, allMonths);
+      return Math.abs(mv.budget) > 0.004 ||
+        Math.abs(mv.actual) > 0.004 ||
+        Math.abs(pp.cumulative) > 0.004 ||
+        Math.abs(pp.forecastBorrow) > 0.004 ||
+        Math.abs(pp.forecastRepay) > 0.004;
+    });
+    const rows = people.map((pp) => {
+      const mv = loanPersonMonth(pp.person, m, allMonths);
+      const sw = /splitwise/i.test(pp.person);
+      return `<div class="loan-cf-row"><span class="expense-name">🤝 ${esc(pp.person)}<small class="loan-person-info">${loanBalancesHtml(pp)}${loanRemainingHtml(pp)}</small></span>
+        <span class="expense-cell">${cell(pp.person, "budget", mv.budget)}</span>
+        <span class="expense-cell">${cell(pp.person, "actual", mv.actual)}</span>
+        <span class="expense-cell ${mEnd < 0 ? "neg" : ""}">${mny(mEnd)}</span>
+        <button type="button" class="loan-delete-btn"
+          data-del-loan-sched="${esc(m)}|${esc(pp.person)}"
+          ${!editable || sw ? "disabled" : ""}
+          aria-label="Delete ${esc(pp.person)} loan item ${esc(planLabel(m))}"
+          title="${sw ? "Splitwise follows its bank-account balance in 🏦 Bank" : !editable ? "🔒 Frozen month" : "🗑️ Delete (Money reversed, ↩ Undo recalls)"}">🗑️</button></div>`;
+    }).join("");
+    const details = loanDetailRecords()
+      .filter((e) => (e.month || monthKeyOf(e.date || 0)) === m);
+    const comp49 = allMonths[m]?.comp[49] || { budget: 0, actual: 0 };
+    return `<div class="expense-section expense-loan">
+      <div class="expense-section-head"><span>${heading}</span>
+        <span>End Balance ${mny(mEnd)}</span></div>
+      <div class="loan-cf-row loan-cf-head"><span>Person · Month</span>
+        <span>Planned</span><span>Actual</span><span>End Bal</span><span></span></div>
+      ${rows}
+      <div class="loan-cf-row loan-cf-total"><span>Loan total · ${esc(planLabel(m))}</span>
+        <span>${mny(comp49.budget || 0)}</span>
+        <span>${mny(comp49.actual || 0)}</span>
+        <span class="${mEnd < 0 ? "neg" : ""}">${mny(mEnd)}</span><span></span></div>
+      ${loanRemainingTotalHtml(people)}
+      ${details.length ? `<div class="section-label" style="margin:8px 0 2px">Records</div>
+        ${details.slice().reverse().map(loanRecordRowHtml).join("")}` : ""}
+      ${editable ? loanInstantAddHtml(m, suffix) : ""}
+      </div>`;
+  };
+  const loanSection = loanSectionFor(ym,
+    `🤝 Loan cash flow — ${esc(planLabel(ym))}`, "window");
+  const prevLoanYm = shiftMonth(ym, -1);
+  const prevLoanSection = ym >= currentMonthKey() &&
+      availableMoneyMonths().includes(prevLoanYm)
+    ? loanSectionFor(prevLoanYm,
+        `◀ Previous month Loan — ${esc(planLabel(prevLoanYm))} · editable`,
+        "prev")
+    : "";
   return `
     <div class="expense-top">
     <div class="expense-summary expense-summary-end-only">
@@ -12137,7 +12148,8 @@ function expenseWindowHtml(ym) {
     ${fcStrip}
     </div>
     ${frozen ? `<p class="expense-frozen">🔒 ${esc(planLabel(ym))} is
-      frozen — budget + actual are read-only. Tap 🔓 Unfreeze in
+      frozen — expenses are read-only${isPrevLoanMonth(ym)
+        ? "; Loan below is still editable" : ""}. Tap 🔓 Unfreeze in
       Money to edit.</p>`
       : ""}
     <div class="expense-row expense-head"><span>Expense item</span>
@@ -12145,6 +12157,7 @@ function expenseWindowHtml(ym) {
       <span class="expense-cell">Actual</span>
       <span class="expense-cell">Bal</span></div>
     ${loanSection}
+    ${prevLoanSection}
     <div class="expense-section"><div class="expense-section-head"><span>⚖️ End Balance — previous, current & forecast</span></div>${endBalanceFullListHtml(allMonths, ym, "data-expense-month")}</div>
     ${sections || ``}
     ${frozen ? "" : `<div class="expense-add">
@@ -12825,6 +12838,18 @@ function isPrevLoanMonth(ym) {
 function loanMonthLocked(ym) {
   return isPastLoanMonth(ym) && !isPrevLoanMonth(ym);
 }
+// v240: previous month Loan stays checkable AND editable in
+// End Balance (even if that month is frozen for expenses);
+// older past months stay locked.
+function loanMonthEditable(ym) {
+  return !loanMonthLocked(ym) &&
+    (isPrevLoanMonth(ym) || !isMonthFrozen(ym));
+}
+function guardLoanMonthOpen(ym) {
+  if (loanMonthEditable(ym)) return true;
+  toast(`🔒 ${planLabel(ym)} loan is frozen — 🔓 Unfreeze in Money to edit`);
+  return false;
+}
 function currentForecastMonths() {
   const cur = currentMonthKey();
   return availableMoneyMonths()
@@ -13013,8 +13038,8 @@ function loanRateGain(lkr, borrowRate, returnRate) {
 // reversed and re-posted from the edited values, one Undo covers
 // detail + linked entry + forecast plan(s).
 function loanDetailEditHtml(e) {
-  const frozen = isMonthFrozen(e.month || monthKeyOf(e.date || Date.now())) ||
-    loanMonthLocked(e.month || monthKeyOf(e.date || Date.now()));
+  const frozen = !loanMonthEditable(
+    e.month || monthKeyOf(e.date || Date.now()));
   const persons = loanPersons();
   const cur = e.person || e.sub || "";
   const sel = (name, opts, val) => `<select data-loan-field="${name}" ${frozen ? "disabled" : ""}>${opts.map(([v, l]) =>
@@ -13074,8 +13099,8 @@ function loanRecordRowHtml(e) {
   const kindLabel = e.kind === "rate-change" ? "⚖️ Rate change"
     : e.kind === "repayment" ? "↩️ Repay" : "🤝 Borrow";
   const open = state.expandedLoanDetailId === e.id;
-  const frozen = isMonthFrozen(e.month || monthKeyOf(e.date || Date.now())) ||
-    loanMonthLocked(e.month || monthKeyOf(e.date || Date.now()));
+  const frozen = !loanMonthEditable(
+    e.month || monthKeyOf(e.date || Date.now()));
   return `<div class="row loan-detail-row" data-loan-toggle="${esc(e.id)}"
       role="button" tabindex="0" aria-expanded="${open}"
       title="Tap to edit instantly">
@@ -13166,7 +13191,7 @@ async function updateLoanDetail(id, vals) {
     toast("Enter person, date and a valid amount"); render(); return;
   }
   const oldYm = detail.month || monthKeyOf(detail.date || Date.now());
-  if (!guardMonthOpen(oldYm) || !guardMonthOpen(ym)) { render(); return; }
+  if (!guardLoanMonthOpen(oldYm) || !guardLoanMonthOpen(ym)) { render(); return; }
   let amountSar, signedSar;
   if (kind === "rate-change") {
     amountSar = loanRateGain(amount, borrowRate, returnRate);
@@ -13252,7 +13277,7 @@ async function updateLoanDetail(id, vals) {
 // adjust the sheet base so recorded entries never double-count.
 async function setLoanPersonAmount(ym, person, field, value) {
   if (loanMonthLocked(ym)) { toast("🔒 Past month — frozen, no update"); render(); return; }
-  if (!guardMonthOpen(ym)) return;
+  if (!guardLoanMonthOpen(ym)) return;
   if (/splitwise/i.test(person)) {
     toast("Splitwise follows its bank-account balance in 🏦 Bank");
     render(); return;
@@ -13291,7 +13316,7 @@ async function addToLoanPersonAmount(ym, person, field, current) {
   if (loanMonthLocked(ym)) {
     toast("🔒 Past month — frozen, no update"); render(); return;
   }
-  if (!guardMonthOpen(ym)) return;
+  if (!guardLoanMonthOpen(ym)) return;
   if (/splitwise/i.test(person)) {
     toast("Splitwise follows its bank-account balance in 🏦 Bank");
     render(); return;
@@ -13532,7 +13557,7 @@ function bindLoanInstantAdd(root, ymOf) {
         ? (budgetYm > currentMonthKey() ? currentMonthKey() : budgetYm)
         : "";
       for (const m of [budgetYm, equalYm, actualYm].filter(Boolean))
-        if (loanMonthLocked(m) || isMonthFrozen(m)) {
+        if (!loanMonthEditable(m)) {
           toast(`🔒 ${planLabel(m)} frozen — choose another date/month`);
           return; }
       if (equalYm && equalYm === budgetYm) {
@@ -13922,7 +13947,7 @@ async function deleteLoanDetail(id) {
     e.type === "loanDetail");
   if (!detail) return;
   const ym = detail.month || monthKeyOf(detail.date || Date.now());
-  if (!guardMonthOpen(ym)) return;
+  if (!guardLoanMonthOpen(ym)) return;
   const mains = loanDetailMainEntries(detail);
   const posting = loanForecastPosting(detail);
   if (!await confirmDialog(
@@ -13989,7 +14014,7 @@ async function deleteLoanItems(person, months, label) {
     return;
   }
   const open = [...new Set(months)].filter((ym) =>
-    /^\d{4}-\d{2}$/.test(ym) && !isMonthFrozen(ym));
+    /^\d{4}-\d{2}$/.test(ym) && loanMonthEditable(ym));
   const frozenCount = [...new Set(months)].length - open.length;
   if (!open.length) {
     toast("🔒 Frozen month(s) — 🔓 Unfreeze in Money to delete");
