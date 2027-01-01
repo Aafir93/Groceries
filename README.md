@@ -1,4 +1,6 @@
-# Our Family Basket — v243 (Food link previous month, Loan pending, one Money total)
+# Our Family Basket — v244 (Transfer rate-change expense, Excel equation)
+
+> **v244:** Transfer expense as per Excel BDG equation restored: row 141 = (135 To SL + 136 Bank Charges) + 139 SL balance rate-change (139 = −135 × rate ÷ manual rate 80). Budget rows 135/136/139 mirror Actual live (Excel Budget = Actual formulas) — previously the imported static budget (Jan 2027 = 0) hid a new transfer's rate-change balance from Budget expense / Budget End. Money Bank Transfer (Linked) and Bank Transfer card show the equation: To SL + Charges · SL balance rate-change (rate ÷ 80) = net expense. Manual line keeps its own budget.
 
 > **v243:** Groceries/Dine Out keep recording into Money Daily Living → Food/Living Expense after month-end (previous month in grace — December entries no longer drop out in January; 🛒/🍽️ split shows in Money for previous month too). Dine Out saves optimistic + journaled like grocery trips, and pending journal entries retry by themselves at backoff/quota reset (Syncing… N clears without re-entering). Loan description shows only pending not-settled Taken amount + date (settled = Settled ✓, no history lines); Loan tab End Balance strip includes previous month (◀ chip, tap to check/edit). Money: separate subtotal boxes removed — ONE TOTAL row under each section's items (Living Country total under Misc, Other Expenses under Other).
 

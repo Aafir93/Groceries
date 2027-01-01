@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v243";
+const APP_VERSION = "v244";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -5474,6 +5474,11 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
   //  (Linked) everything else derived from the Bank transfer
   //    section (sheet row 141 net + linked transfer charges).
   let bankTransferManualActual = 0;
+  // v244 Excel BDG transfer equation detail (rows 135/136/139):
+  // manual-typed row contributions are tracked so the Linked
+  // detail below is the Excel equation only.
+  let manualSent135 = 0, manualCharge136 = 0, manualSl139 = 0;
+  let internalChargeActual = 0;
   for (const e of entries) {
     // amount is SAR (converted at recording rate); amountOriginal
     // + currency + rateUsed keep the LKR record. Past = frozen.
@@ -5498,12 +5503,19 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
         comp[r].actual += v;
       };
       let contribution141 = 0;
+      const isManualRow = !!(e.manualMoneyRow || e.pendingAccountLink);
       if (toSl && !fromSl) {
         const lkr = Number(e.lkrReceived ?? e.receivedAmount) || 0;
         addRow(135, amt);
         addRow(136, chargesSar);
+        // Excel Actual row 139: =-135*138/$BQ$2, i.e. the LKR
+        // now in SL valued at the manual rate (rate-change
+        // balance). 141 = (135+136) + 139.
         addRow(139, -(lkr / manual));
         contribution141 = amt + chargesSar - lkr / manual;
+        if (isManualRow) { manualSent135 += amt;
+          manualCharge136 += chargesSar;
+          manualSl139 += -(lkr / manual); }
       } else if (fromSl && !toSl) {
         // Reverse: SAR received back from SL.
         const sar = Number(e.receivedAmount) || 0;
@@ -5512,6 +5524,9 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
         addRow(136, chargesSar);
         addRow(139, lkr / manual);
         contribution141 = -sar + chargesSar + lkr / manual;
+        if (isManualRow) { manualSent135 += -sar;
+          manualCharge136 += chargesSar;
+          manualSl139 += lkr / manual; }
       } else if (chargesSar) {
         bankTransferCharges += chargesSar;
         contribution141 = chargesSar;
@@ -5533,6 +5548,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
     // sheet Petrol row). Older entries fall back to name lookup.
     if (e.customKey === INTERNAL_CHARGE_KEY) {
       bankTransferCharges += signed;
+      internalChargeActual += signed;
       bankTransferManualActual += signed; // typed manually
       continue;
     }
@@ -5570,6 +5586,16 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
       customByGroup[g + ":budget"] =
         (customByGroup[g + ":budget"] || 0) + custBudget;
     }
+  }
+  // v244 Excel BDG: Budget rows 135/136/139 are formulas
+  // =+'Actual Expense'!135/136/139 — Budget transfer mirrors
+  // Actual, it is not a typed budget. The app kept the imported
+  // static budget (Jan 2027 = 0), so a new transfer's
+  // rate-change balance (139) was missing from Budget expense
+  // and Budget End Balance. Mirror live, every month.
+  for (const r of [135, 136, 139]) {
+    comp[r] = comp[r] || { budget: 0, actual: 0 };
+    comp[r].budget = comp[r].actual;
   }
   // Subtotals in dependency order (groups, then 95/124/141).
   const order = [20,49,55,64,75,81,93,106,115,119,122,131,137,140,
@@ -5621,12 +5647,28 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
   // + Linked exactly, with no double count.
   const bankTransferManualBudget =
     Number(plan?.bankTransferManualBudget) || 0;
-  comp[141].budget += bankTransferManualBudget;
   const bankTransferManual = { budget: bankTransferManualBudget,
     actual: bankTransferManualActual };
+  // Excel: Linked Budget = Linked Actual (141 budget mirrors
+  // actual); Manual keeps its own typed budget on top.
   const bankTransferLinked = {
-    budget: comp[141].budget - bankTransferManualBudget,
+    budget: comp[141].actual - bankTransferManualActual,
     actual: comp[141].actual - bankTransferManualActual };
+  comp[141].budget = bankTransferLinked.budget +
+    bankTransferManualBudget;
+  // Excel equation detail for display: To SL sent (135) +
+  // Bank Charges (136) + SL balance rate-change (139 =
+  // -sent x rate / manual rate) + linked account charges
+  // = Linked net expense (141 linked part).
+  const tdSent = (comp[135]?.actual || 0) - manualSent135;
+  const tdCharge = (comp[136]?.actual || 0) - manualCharge136;
+  const tdSl = (comp[139]?.actual || 0) - manualSl139;
+  const tdLinkedCharges = bankTransferCharges - internalChargeActual;
+  const transferDetail = { sent: tdSent, charges: tdCharge,
+    slBalance: tdSl, linkedCharges: tdLinkedCharges,
+    rate: tdSent ? -tdSl * monthSlRate(ym) / tdSent : 0,
+    manualRate: monthSlRate(ym),
+    net: tdSent + tdCharge + tdSl + tdLinkedCharges };
   // Custom Wedding items feed row 97 directly (it is an item
   // row in Total Expenses, not a group subtotal).
   if (customByGroup.wedding || customByGroup["wedding:budget"]) {
@@ -5691,7 +5733,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
                 actual: 0 };
   return { plan, lines, comp, lineByRow, entries, food, foodDetail,
            autoFoodCounted, customByGroup, bankTransferCharges,
-           bankTransferManual, bankTransferLinked };
+           bankTransferManual, bankTransferLinked, transferDetail };
 }
 // All months computed in order so the Starting chain is live:
 // editing a month moves every later month's starting/end.
@@ -5816,6 +5858,7 @@ function moneySummary(ym) {
     bankTransferLinked: c.bankTransferLinked ||
       { budget: comp[141]?.budget || 0, actual: comp[141]?.actual || 0 },
     bankTransferCharges: c.bankTransferCharges || 0,
+    transferDetail: c.transferDetail || null,
     overallSpent: comp[4]?.actual || 0,
     balance: comp[5]?.actual || 0,
     groupSpent, subSpent, groupBudget, subBudget,
@@ -13086,6 +13129,13 @@ function bankTransferManualHtml(ym) {
     ${bankTransferManualRecordsHtml(ym)}
   </div>`;
 }
+function transferDetailHtml(s) {
+  const d = s.transferDetail;
+  if (!d || (!d.sent && !d.slBalance && !d.charges)) return "";
+  const rateTxt = d.rate
+    ? ` (rate ${fmtFullDecimal(Math.round(d.rate * 10000) / 10000)} ÷ ${d.manualRate})` : "";
+  return `<div class="meta" style="padding:0 4px 6px">Excel: To SL ${mny(d.sent)} + Charges ${mny(d.charges + d.linkedCharges)} · SL balance rate-change ${mny(d.slBalance)}${rateTxt} = ${mny(d.net)} expense</div>`;
+}
 function transferOneLineHtml(ym, s) {
   const man = s.bankTransferManual || { budget: 0, actual: 0 };
   const lnk = s.bankTransferLinked ||
@@ -13106,7 +13156,7 @@ function transferOneLineHtml(ym, s) {
       data-bank-transfer-linked-add="${esc(ym)}"
       aria-label="Add linked Bank Transfer in Bank tab"
       title="＋ Record transfer in 🏦 Bank (linked)">＋</button>
-  </div>`;
+  </div>` + transferDetailHtml(s);
 }
 function loanOneLineHtml(ym, s) {
   const all = computeAllMonths();
@@ -14255,8 +14305,9 @@ function transferBudgetHtml(ym) {
   const frozen = isMonthFrozen(ym);
   return `<div class="card accounts-card"><div class="budget-head"><span>🔁 Transfer</span>
     <span class="meta">Money: Expenses → Bank Transfer</span></div>
-    <div class="account-row"><span class="account-name">To SL budget</span><span class="account-bal">${frozen?mny(s.comp[135]?.budget||0):cell(135)}</span></div>
-    <div class="account-row"><span class="account-name">SL Bank Charge budget</span><span class="account-bal">${frozen?mny(s.comp[136]?.budget||0):cell(136)}</span></div>
+    <div class="account-row"><span class="account-name">To SL (135)</span><span class="account-bal">${mny(s.transferDetail?.sent||0)}</span></div>
+    <div class="account-row"><span class="account-name">SL Bank Charge (136)</span><span class="account-bal">${mny((s.transferDetail?.charges||0)+(s.transferDetail?.linkedCharges||0))}</span></div>
+    <div class="account-row"><span class="account-name">SL balance rate-change (139)</span><span class="account-bal">${mny(s.transferDetail?.slBalance||0)}</span></div>
     <div class="account-row"><span class="account-name">🏦 Manual</span><span class="account-bal">Budget ${mny(s.bankTransferManual?.budget||0)} · Actual ${mny(s.bankTransferManual?.actual||0)}</span></div>
     <div class="account-row"><span class="account-name">🔗 Linked</span><span class="account-bal">Budget ${mny(s.bankTransferLinked?.budget||0)} · Actual ${mny(s.bankTransferLinked?.actual||0)}</span></div>
     <div class="account-row account-total"><span class="account-name">Total</span><span class="account-bal">Budget ${mny(s.comp[141]?.budget||0)} · Actual ${mny(s.comp[141]?.actual||0)}</span></div></div>`;
