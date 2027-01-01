@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v235";
+const APP_VERSION = "v236";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3665,6 +3665,7 @@ function bindSharePanel() {
 const BACKUP_COLLECTIONS = ["products", "items", "history",
   "dineout", "money"];
 const BACKUP_LAST_KEY = "fgLastBackupAt";
+const BDG_LAST_KEY = "fgBdgLastImportAt"; // v236 Excel-main
 const BACKUP_REMINDER_KEY = "fgBackupReminder"; // off|weekly|monthly
 const BACKUP_SNOOZE_KEY = "fgBackupReminderSnoozeUntil";
 let backupBusy = false;
@@ -3735,9 +3736,22 @@ function updateBackupSettingsUi() {
     b.classList.toggle("active", on);
     b.setAttribute("aria-pressed", on ? "true" : "false");
   });
+  const bdgStatus = $("#bdg-status");
+  if (bdgStatus) {
+    let last = 0;
+    try { last = Number(localStorage.getItem(BDG_LAST_KEY)) || 0; }
+    catch (e) {}
+    bdgStatus.textContent = !isOwner() && state.user
+      ? "Owner only"
+      : last ? "Last Excel import " +
+          new Date(last).toLocaleDateString(undefined,
+            { day: "numeric", month: "short", year: "numeric" })
+        : "Money + Loan from BDG.xlsx";
+  }
   const dis = backupBusy || (!!state.user && !isOwner());
   ["#backup-json-button", "#backup-excel-button",
-   "#backup-share-button", "#backup-restore-button"]
+   "#backup-share-button", "#backup-restore-button",
+   "#bdg-import-button", "#bdg-export-button"]
     .forEach((sel) => { const el = $(sel); if (el) el.disabled = dis; });
 }
 async function maybeBackupReminder(attempt = 0) {
@@ -4747,6 +4761,449 @@ function bindBackupSettings() {
   updateBackupSettingsUi();
 }
 
+// ---------- v236 Excel-main bridge (BDG.xlsx, OneDrive) ----------
+// Aafir: Money/Loan entry in the app is complicated; his Excel
+// (BDG.xlsx in OneDrive, main tabs Budget + Actual Expense) is
+// MAIN. True automatic OneDrive sync is NOT possible from this
+// static PWA: reading/writing a OneDrive file needs Microsoft
+// sign-in + a registered Azure app (Graph Files.ReadWrite) —
+// there is no backend and no such registration, and a share
+// link cannot be fetched/written by the page. Honest bridge:
+//   1) Import BDG.xlsx — download/share the file from OneDrive
+//      to this device, pick it here. Budget sheet -> Money
+//      Budget + Loan planned, Actual Expense -> Money Actual +
+//      Loan actual, row-for-row (same sheet rows the app was
+//      built from). Excel wins for sheet rows; app custom items,
+//      Groceries/Dine Out/Petrol/Bank entries and accounts are
+//      NOT touched. Preview + confirm first, frozen months
+//      skipped, only CHANGED months are written (quota-safe),
+//      one Undo restores everything.
+//   2) Export for Excel — app Money/Loan values in the same
+//      BDG layout (Budget / Actual Expense, month columns) to
+//      copy back into BDG.xlsx. It is NOT a replacement file:
+//      his other sheets/formulas stay in his original.
+// XLSX is read natively (zip + sheet XML, cached formula
+// values — the values Excel last calculated/saved). If he
+// edits BDG and never opens/saves it in Excel, cached values
+// can be stale: open + save in Excel/OneDrive before import.
+async function unzipXlsx(buf) {
+  const dv = new DataView(buf);
+  const u8 = new Uint8Array(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= 0 && i > buf.byteLength - 66000; i--)
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("Not an .xlsx file (no zip directory)");
+  const count = dv.getUint16(eocd + 10, true);
+  let off = dv.getUint32(eocd + 16, true);
+  const dec = new TextDecoder();
+  const files = {};
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 0x02014b50) break;
+    const method = dv.getUint16(off + 10, true);
+    const compSize = dv.getUint32(off + 20, true);
+    const nameLen = dv.getUint16(off + 28, true);
+    const extraLen = dv.getUint16(off + 30, true);
+    const commentLen = dv.getUint16(off + 32, true);
+    const localOff = dv.getUint32(off + 42, true);
+    const name = dec.decode(u8.subarray(off + 46, off + 46 + nameLen));
+    const lNameLen = dv.getUint16(localOff + 26, true);
+    const lExtraLen = dv.getUint16(localOff + 28, true);
+    const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    const comp = u8.subarray(dataStart, dataStart + compSize);
+    if (method === 0) files[name] = comp.slice();
+    else if (method === 8) {
+      if (typeof DecompressionStream === "undefined")
+        throw new Error("This browser cannot unzip .xlsx — " +
+          "try Chrome/Edge/Safari latest");
+      const stream = new Blob([comp]).stream()
+        .pipeThrough(new DecompressionStream("deflate-raw"));
+      files[name] = new Uint8Array(
+        await new Response(stream).arrayBuffer());
+    } else throw new Error("Unsupported zip method " + method);
+    off += 46 + nameLen + extraLen + commentLen;
+  }
+  return files;
+}
+function xlsxXml(files, name) {
+  if (!files[name]) return null;
+  const doc = new DOMParser().parseFromString(
+    new TextDecoder().decode(files[name]), "application/xml");
+  if (doc.getElementsByTagName("parsererror").length)
+    throw new Error("Bad XML in " + name);
+  return doc;
+}
+const xlsxEls = (doc, tag) =>
+  doc ? [...doc.getElementsByTagNameNS("*", tag)] : [];
+function xlsxSheetCells(doc, shared) {
+  const cells = {};
+  for (const c of xlsxEls(doc, "c")) {
+    const ref = c.getAttribute("r");
+    if (!ref) continue;
+    const t = c.getAttribute("t");
+    let v = null;
+    if (t === "inlineStr") {
+      v = xlsxEls(c, "t").map((x) => x.textContent).join("");
+    } else {
+      const vEl = xlsxEls(c, "v")[0];
+      if (vEl) {
+        v = vEl.textContent;
+        if (t === "s") v = shared[Number(v)] ?? "";
+        else if (t !== "str" && t !== "b") {
+          const num = Number(v);
+          v = Number.isFinite(num) ? num : v;
+        }
+      }
+    }
+    if (v !== null && v !== "") cells[ref] = v;
+  }
+  return cells;
+}
+const xlsxColIndex = (letters) => {
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n; // 1-based
+};
+async function parseBdgWorkbook(file) {
+  if (file.size > 25 * 1024 * 1024)
+    throw new Error("File too large (max 25 MB)");
+  const files = await unzipXlsx(await file.arrayBuffer());
+  const sharedDoc = xlsxXml(files, "xl/sharedStrings.xml");
+  const shared = xlsxEls(sharedDoc, "si").map((si) =>
+    xlsxEls(si, "t").map((x) => x.textContent).join(""));
+  const wbDoc = xlsxXml(files, "xl/workbook.xml");
+  const relsDoc = xlsxXml(files, "xl/_rels/workbook.xml.rels");
+  if (!wbDoc) throw new Error("Not an Excel workbook");
+  const rels = {};
+  for (const r of xlsxEls(relsDoc, "Relationship"))
+    rels[r.getAttribute("Id")] = r.getAttribute("Target") || "";
+  const sheets = {};
+  for (const sh of xlsxEls(wbDoc, "sheet")) {
+    const name = sh.getAttribute("name") || "";
+    const rid = sh.getAttribute("r:id") ||
+      sh.getAttributeNS(
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "id");
+    let target = rels[rid] || "";
+    if (target.startsWith("/")) target = target.slice(1);
+    else if (!target.startsWith("xl/")) target = "xl/" + target;
+    const doc = xlsxXml(files, target);
+    if (doc) sheets[name] = xlsxSheetCells(doc, shared);
+  }
+  const budget = sheets["Budget"], actual = sheets["Actual Expense"];
+  if (!budget || !actual)
+    throw new Error("BDG tabs not found — need sheets named " +
+      "Budget and Actual Expense (found: " +
+      Object.keys(sheets).join(", ") + ")");
+  // Month columns: row 1 month-end dates (Excel serials).
+  const months = [];
+  const seen = new Set();
+  for (const cells of [actual, budget]) {
+    for (const [ref, v] of Object.entries(cells)) {
+      const m = ref.match(/^([A-Z]+)1$/);
+      if (!m || typeof v !== "number" || v < 30000 || v > 80000)
+        continue;
+      const col = xlsxColIndex(m[1]);
+      if (col < 5) continue;
+      const d = new Date(Date.UTC(1899, 11, 30) + v * 86400000);
+      const ym = d.getUTCFullYear() + "-" +
+        String(d.getUTCMonth() + 1).padStart(2, "0");
+      if (seen.has(ym)) continue;
+      seen.add(ym);
+      months.push({ ym, col: m[1] });
+    }
+  }
+  months.sort((a, b) => a.ym.localeCompare(b.ym));
+  if (!months.length)
+    throw new Error("No month columns found in row 1");
+  const numAt = (cells, col, row) => {
+    const v = cells[col + row];
+    return typeof v === "number" && Number.isFinite(v) ? v : null;
+  };
+  const labels = {};
+  for (let row = 2; row <= 165; row++) {
+    const label = budget["C" + row] || budget["D" + row] ||
+      actual["C" + row] || actual["D" + row];
+    if (typeof label === "string" && label.trim())
+      labels[row] = label.trim();
+  }
+  return { months: months.map(({ ym, col }) => {
+    const rows = {};
+    for (let row = 2; row <= 165; row++) {
+      const b = numAt(budget, col, row);
+      const a = numAt(actual, col, row);
+      if (b !== null || a !== null) rows[row] = { budget: b, actual: a };
+    }
+    const living = budget[col + "7"];
+    return { ym, col, rows,
+      livingWith: typeof living === "string" ? living.trim() : "" };
+  }), labels, sheetNames: Object.keys(sheets) };
+}
+function bdgPlanChanges(parsed) {
+  const changed = [], frozen = [], unchanged = [];
+  for (const m of parsed.months) {
+    const plan = state.monthPlans[m.ym];
+    if (plan && typeof isMonthFrozen === "function" &&
+        isMonthFrozen(m.ym)) { frozen.push(m.ym); continue; }
+    let diff = !plan;
+    if (plan) {
+      const byRow = {};
+      for (const l of plan.lines || []) if (l.row) byRow[l.row] = l;
+      for (const [rowStr, vals] of Object.entries(m.rows)) {
+        const line = byRow[rowStr];
+        if (!line) { diff = true; break; }
+        if (Math.abs((Number(line.budget) || 0) -
+              (vals.budget ?? 0)) > 0.005 ||
+            Math.abs((Number(line.actual) || 0) -
+              (vals.actual ?? 0)) > 0.005) { diff = true; break; }
+      }
+    }
+    (diff ? changed : unchanged).push(m);
+  }
+  return { changed, frozen, unchanged };
+}
+async function importBdgFile(file) {
+  if (!file || !backupGuard()) return;
+  backupBusy = true; updateBackupSettingsUi();
+  try {
+    const parsed = await parseBdgWorkbook(file);
+    const { changed, frozen, unchanged } = bdgPlanChanges(parsed);
+    const first = parsed.months[0], last =
+      parsed.months[parsed.months.length - 1];
+    const cur = parsed.months.find((m) => m.ym === currentMonthKey()) ||
+      parsed.months.filter((m) => m.ym <= currentMonthKey()).pop();
+    const endText = cur
+      ? "\n" + planLabel(cur.ym) + " End: Budget " +
+        mny(cur.rows[5]?.budget ?? 0) + " · Actual " +
+        mny(cur.rows[5]?.actual ?? 0) : "";
+    if (!changed.length) {
+      toast("Excel already matches app — nothing to import ✓");
+      return;
+    }
+    const ok = await confirmDialog(
+      "📊 Excel is MAIN — import " + file.name + "?\n" +
+      planLabel(first.ym) + " → " + planLabel(last.ym) +
+      " (" + parsed.months.length + " months)" + endText + "\n" +
+      changed.length + " month(s) will update Money + Loan " +
+      "from Excel" +
+      (frozen.length ? "; " + frozen.length +
+        " frozen month(s) kept" : "") +
+      (unchanged.length ? "; " + unchanged.length +
+        " already same" : "") +
+      ".\nGroceries, Dine Out, Petrol, Bank accounts and app " +
+      "custom items stay. App Money entries already recorded " +
+      "still add on top — do not enter the same amount in " +
+      "both places.\n↩ Undo can recall this import.",
+      "Import Excel");
+    if (!ok) { toast("Excel import cancelled"); return; }
+    const templatePlan = Object.values(state.monthPlans)
+      .filter((p) => Array.isArray(p.lines) && p.lines.length)
+      .sort((a, b) => String(a.month).localeCompare(String(b.month)))
+      .pop();
+    await withMoneyUndo("Excel BDG import (" + changed.length +
+        " months)", { plans: changed.map((m) => m.ym) }, async () => {
+      for (const m of changed) {
+        let plan = state.monthPlans[m.ym];
+        if (!plan) {
+          plan = { month: m.ym, label: planLabel(m.ym),
+            kind: m.ym > currentMonthKey() ? "forecast" : "current",
+            lines: templatePlan
+              ? cloneData(templatePlan.lines).filter((l) => !l.custom)
+              : [], autoFood: true };
+          state.monthPlans[m.ym] = plan;
+        }
+        if (!Array.isArray(plan.lines)) plan.lines = [];
+        const byRow = {};
+        for (const l of plan.lines) if (l.row && !l.custom) byRow[l.row] = l;
+        for (const [rowStr, vals] of Object.entries(m.rows)) {
+          const row = Number(rowStr);
+          let line = byRow[row];
+          if (!line) {
+            const label = parsed.labels[row] || ("Row " + row);
+            line = { row, label, sub: label,
+              type: row >= 24 && row <= 47 ? "loan" : "expense",
+              group: row >= 24 && row <= 47 ? "loan" : "other",
+              groupName: row >= 24 && row <= 47 ? "Loan" : "Other",
+              budget: 0, actual: 0 };
+            plan.lines.push(line);
+            byRow[row] = line;
+          }
+          line.budget = vals.budget ?? 0;
+          line.actual = vals.actual ?? 0;
+          line.budgetBlank = vals.budget === null;
+          line.actualBlank = vals.actual === null;
+          delete line.deltaB; delete line.deltaA;
+        }
+        plan.lines.sort((a, b) => (a.row || 999) - (b.row || 999));
+        plan.label = planLabel(m.ym);
+        plan.kind = m.ym > currentMonthKey() ? "forecast"
+          : m.ym === currentMonthKey() ? "current" : "past";
+        if (m.livingWith) plan.livingWith = m.livingWith;
+        plan.overallBudget = m.rows[4]?.budget ?? plan.overallBudget ?? 0;
+        plan.sheetBudgetExpenses = m.rows[4]?.budget ?? null;
+        plan.sheetActualExpenses = m.rows[4]?.actual ?? null;
+        plan.sheetBudgetEndBalance = m.rows[5]?.budget ?? null;
+        plan.sheetActualEndBalance = m.rows[5]?.actual ?? null;
+        delete plan.adjustmentOverride;
+        delete plan.startingOverride;
+        plan.deltasReady = false;
+        ensurePlanDeltas(plan);
+        plan.importedAt = Date.now();
+        plan.excelMainAt = Date.now();
+        if (isCurrentOrFutureMonth(m.ym)) {
+          const food = foodBreakdown(m.ym);
+          plan.foodBaseline = {
+            sheetBase: Number(m.rows[57]?.actual) || 0,
+            groceriesBaseline: food.groceries,
+            dineoutBaseline: food.dineout,
+            importedAt: plan.importedAt, capturedAt: Date.now() };
+          foodBaselineAttempted.add(m.ym);
+        }
+        await saveMonthPlan(m.ym);
+      }
+    });
+    try { localStorage.setItem(BDG_LAST_KEY, String(Date.now())); }
+    catch (e) {}
+    syncFoodPoolMirror();
+    render();
+    toast("📊 Excel imported ✓ " + changed.length +
+      " month(s) — Money + Loan now match BDG.xlsx");
+  } catch (err) {
+    console.error(err);
+    toastExactError("Excel import failed:", err);
+  } finally {
+    backupBusy = false; updateBackupSettingsUi();
+  }
+}
+function buildBdgExportXlsx() {
+  const plans = Object.values(state.monthPlans)
+    .filter((p) => /^\d{4}-\d{2}$/.test(p.month || ""))
+    .sort((a, b) => a.month.localeCompare(b.month));
+  if (!plans.length) throw new Error("No Money months to export");
+  const rowSet = new Set();
+  const labelByRow = {};
+  for (const p of plans) for (const l of p.lines || []) {
+    if (!l.row || l.custom) continue;
+    rowSet.add(l.row);
+    if (!labelByRow[l.row])
+      labelByRow[l.row] = { label: l.label || l.sub || ("Row " + l.row),
+        group: l.groupName || "", sub: l.sub || "" };
+  }
+  const rows = [...rowSet].sort((a, b) => a - b);
+  const serial = (ym) => {
+    const [y, mo] = ym.split("-").map(Number);
+    return Math.round((Date.UTC(y, mo, 0) -
+      Date.UTC(1899, 11, 30)) / 86400000);
+  };
+  const cellXml = (ref, v, style) => {
+    if (v === null || v === undefined || v === "") return "";
+    if (typeof v === "number" && Number.isFinite(v))
+      return `<c r="${ref}" s="${style}"><v>${v}</v></c>`;
+    return `<c r="${ref}" s="${style}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+  };
+  const sheetXml = (field) => {
+    const out = [];
+    const head = [cellXml("A7", "Category", 3),
+      cellXml("B7", "Sub Category", 3), cellXml("C7", "Item", 3),
+      cellXml("D7", field === "budget" ? "LIVING WITH" : "Variance", 3)];
+    plans.forEach((p, i) => {
+      const col = xlsxColName(4 + i);
+      head.push(cellXml(col + "1", serial(p.month), 6));
+      head.push(cellXml(col + "7", p.livingWith || "", 6));
+    });
+    out.push(`<row r="1">${head.filter((h) => h.includes('r="') &&
+      /1"/.test(h)).join("")}</row>`);
+    out.push(`<row r="7">${head.filter((h) => /7"/.test(h)).join("")}</row>`);
+    for (const row of rows) {
+      if (row === 7) continue;
+      const meta = labelByRow[row];
+      const cells = [cellXml("A" + row, meta.group, 4),
+        cellXml("B" + row, meta.group, 4),
+        cellXml("C" + row, meta.sub, 4),
+        cellXml("D" + row, meta.label, 4)];
+      plans.forEach((p, i) => {
+        const line = (p.lines || []).find((l) =>
+          l.row === row && !l.custom);
+        if (line) cells.push(cellXml(
+          xlsxColName(4 + i) + row, Number(line[field]) || 0, 8));
+      });
+      out.push(`<row r="${row}">${cells.join("")}</row>`);
+    }
+    const lastCol = xlsxColName(4 + plans.length - 1);
+    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n` +
+      `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<sheetViews><sheetView workbookViewId="0">` +
+      `<pane xSplit="4" ySplit="7" topLeftCell="E8" activePane="bottomRight" state="frozen"/>` +
+      `</sheetView></sheetViews>` +
+      `<cols><col min="1" max="2" width="22" customWidth="1"/>` +
+      `<col min="3" max="4" width="30" customWidth="1"/>` +
+      `<col min="5" max="${4 + plans.length}" width="14" customWidth="1"/></cols>` +
+      `<sheetData>${out.join("")}</sheetData></worksheet>`;
+  };
+  const noteSheet = {
+    name: "README", color: "166534",
+    title: "📊 App values for BDG.xlsx — do NOT replace your file",
+    subtitle: "Copy Budget / Actual Expense values into your " +
+      "OneDrive BDG.xlsx same rows/months. Your other sheets " +
+      "and formulas stay in your original. Exported " +
+      new Date().toLocaleString(),
+    columns: [{ label: "How to use", width: 90 }],
+    rows: [["1. Keep BDG.xlsx in OneDrive as MAIN."],
+      ["2. In the app: Settings → Excel main (BDG) → " +
+       "Import BDG.xlsx after editing Excel."],
+      ["3. If you edited Money/Loan in the app, use this " +
+       "export and copy the changed month column back " +
+       "into BDG.xlsx."],
+      ["4. Do not enter the same amount in both Excel " +
+       "and app Money entries."]]
+  };
+  const sheets = [
+    { name: "Budget", xml: sheetXml("budget") },
+    { name: "Actual Expense", xml: sheetXml("actual") },
+    { name: "README", xml: xlsxSheetXml(noteSheet) }
+  ];
+  const files = [
+    { name: "[Content_Types].xml", text:
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((sh, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("")}</Types>` },
+    { name: "_rels/.rels", text:
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>` },
+    { name: "xl/workbook.xml", text:
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sh, i) => `<sheet name="${xmlEsc(sh.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>` },
+    { name: "xl/_rels/workbook.xml.rels", text:
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/relationships">${sheets.map((sh, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>` },
+    { name: "xl/styles.xml", text: XLSX_STYLES_XML },
+    ...sheets.map((sh, i) => ({
+      name: `xl/worksheets/sheet${i + 1}.xml`, text: sh.xml }))
+  ];
+  return zipStoredBlob(files);
+}
+async function exportBdgExcel() {
+  if (!backupGuard()) return;
+  backupBusy = true; updateBackupSettingsUi();
+  try {
+    downloadFile("BDG-app-values-" + backupStamp() + ".xlsx",
+      buildBdgExportXlsx());
+    toast("📊 Excel values downloaded — copy into BDG.xlsx, " +
+      "do not replace your file");
+  } catch (err) {
+    console.error(err);
+    toastExactError("Excel export failed:", err);
+  } finally {
+    backupBusy = false; updateBackupSettingsUi();
+  }
+}
+function bindBdgSettings() {
+  const importBtn = $("#bdg-import-button");
+  const importFile = $("#bdg-import-file");
+  importBtn?.addEventListener("click", () => importFile?.click());
+  importFile?.addEventListener("change", async () => {
+    const file = importFile.files?.[0];
+    importFile.value = "";
+    $("#settings-dialog")?.close();
+    await importBdgFile(file);
+  });
+  $("#bdg-export-button")?.addEventListener("click", exportBdgExcel);
+}
+
 // ---------- v87 Settings: theme, display, start tab, password ----------
 const THEME_KEY = "fgTheme";
 function themeChoice() {
@@ -4860,6 +5317,7 @@ function setChangePasswordOpen(open) {
 function bindSettings() {
   applySettingsChoices();
   bindBackupSettings();
+  bindBdgSettings();
   try {
     window.matchMedia("(prefers-color-scheme: dark)")
       .addEventListener("change", () => {
