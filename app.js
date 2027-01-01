@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v242";
+const APP_VERSION = "v243";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -1226,6 +1226,26 @@ function journalSuperseded(entry) {
     JSON.stringify(e.path) === JSON.stringify(entry.path) &&
     (!e.uid || e.uid === entry.uid));
 }
+let journalRetryTimer = null;
+function journalScheduleRetry() {
+  // v243: ONE timer at the next backoff/quota-reset time, so
+  // pending entries (Syncing… 3) save by themselves — before,
+  // nothing retried until subscribe/online/manual tap, and a
+  // backoff up to 1h made entries look unsaved forever.
+  if (DEMO_MODE || journalRetryTimer) return;
+  const mine = journalLoad().filter((e) =>
+    !state.user || !e.uid || e.uid === state.user.uid);
+  if (!mine.length) return;
+  const now = Date.now();
+  let at = Math.min(...mine.map((e) =>
+    Number(e.nextRetryAt) || now));
+  if (quotaBlocked()) at = Math.max(at, quotaBlockedUntil());
+  const delay = Math.min(Math.max(at - now, 3000), 3600000);
+  journalRetryTimer = setTimeout(() => {
+    journalRetryTimer = null;
+    void journalReplay(false).then(() => journalScheduleRetry());
+  }, delay);
+}
 function journalMarkRetry(entry, err) {
   noteQuotaError(err);
   lastSyncErrorText = isQuotaError(err)
@@ -1242,6 +1262,7 @@ function journalMarkRetry(entry, err) {
     journalSave(list);
   }
   renderNet();
+  journalScheduleRetry();
 }
 async function journalDirectWrite(entry) {
   if (!entry) return true;
@@ -2260,7 +2281,7 @@ function subscribeAll(force = false) {
   ensureMoneySubscription();
   // v232: replay pending entries as soon as workspace+auth are
   // known (pageshow/focus fired before login and did nothing).
-  void journalReplay(false); // v235 backoff/quota respected
+  void journalReplay(false).then(() => journalScheduleRetry());
   void query; void orderBy;
 }
 // Money is OWNER-ONLY (Firestore rules enforce it too): invited
@@ -5159,12 +5180,16 @@ function manualFoodTotal(ym, entries) {
     .reduce((t, e) => t + (Number(e.amount) || 0), 0);
 }
 function foodBaselineFor(plan, ym, food) {
-  if (!plan || !isCurrentOrFutureMonth(ym)) return null;
+  if (!plan) return null;
+  // v243: a captured baseline keeps counting after month-end
+  // (December trips/dine-out entered in January grace were
+  // dropping out of Money Food because ym < current month).
   if (plan.foodBaseline) return {
     sheetBase: Number(plan.foodBaseline.sheetBase) || 0,
     groceriesBaseline: Number(plan.foodBaseline.groceriesBaseline) || 0,
     dineoutBaseline: Number(plan.foodBaseline.dineoutBaseline) || 0 };
-  if (plan.importedAt) {
+  if (plan.importedAt && (isCurrentOrFutureMonth(ym) ||
+      !isMonthFrozen(ym))) {
     // Imported before baselines existed: treat app spending so
     // far as already inside the sheet actual (delta 0 today);
     // maybeFoodBaselineAndMirror() persists this baseline.
@@ -5417,7 +5442,7 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
     comp[57].actual = round2(sheetBase + groceriesNew + dineoutNew);
     autoFoodCounted = true;
   } else if (!plan || plan.autoFood ||
-             (ym === currentMonthKey() && !plan.importedAt)) {
+             (!isMonthFrozen(ym) && !plan.importedAt)) {
     groceriesNew = food.groceries;
     dineoutNew = food.dineout;
     comp[57].actual = food.total;
@@ -5925,7 +5950,7 @@ function foodSplitDisplay(ym, st = foodPoolStatus(ym)) {
     groceries = round2(knownG + remainder); unallocated = 0;
     splitKnown = true; derived = "groceries = combined − recorded dine out";
   } else if (remainder > 0.005 && knownG > 0 && knownD === 0 &&
-             ym >= currentMonthKey()) {
+             (ym >= currentMonthKey() || !isMonthFrozen(ym))) {
     // Current/future: sheet base remainder after recorded
     // groceries is dine out not yet entered in the app.
     dineout = round2(knownD + remainder); unallocated = 0;
@@ -5953,7 +5978,7 @@ function maybeFoodBaselineAndMirror() {
   healStaleCurrentFreeze(); // v214: current month stays open
   for (const [ym, plan] of Object.entries(state.monthPlans)) {
     if (!plan?.importedAt || plan.foodBaseline ||
-        !isCurrentOrFutureMonth(ym) || isMonthFrozen(ym) ||
+        isMonthFrozen(ym) ||
         foodBaselineAttempted.has(ym)) continue;
     foodBaselineAttempted.add(ym);
     const food = foodBreakdown(ym);
@@ -6007,10 +6032,13 @@ function syncFoodPoolMirror() {
     if (explicitAt) freezeFields.foodFreezeExplicitAt = explicitAt;
     if (fuUntil) freezeFields.foodUnfrozenUntil = fuUntil;
     months[ym] = { ...freezeFields, budget: d.budget, sheetBase: d.sheetBase,
-      // Past imported months: sheet actual is authoritative, so
-      // baseline = app totals (delta 0) and spent = sheet+manual.
-      groceriesBaseline: past ? d.groceries : d.groceriesBaseline,
-      dineoutBaseline: past ? d.dineout : d.dineoutBaseline,
+      // v243: past month WITH a baseline (Dec in Jan grace)
+      // keeps its app delta for editors; sheet-only past month
+      // baseline = app totals (delta 0, sheet authoritative).
+      groceriesBaseline: (past && !d.hasBaseline)
+        ? d.groceries : d.groceriesBaseline,
+      dineoutBaseline: (past && !d.hasBaseline)
+        ? d.dineout : d.dineoutBaseline,
       manual: d.manual };
   }
   const cur = months[currentMonthKey()];
@@ -7999,7 +8027,11 @@ async function addDineout({ name, amount, date, note }) {
   };
   if (!entry.name || !(entry.amount > 0)) return null;
   if (!guardFoodMonthOpen(monthKeyOf(entry.date))) return null;
-  return createDoc("dineout", entry);
+  // v243 optimistic + journaled like grocery trips: a failed /
+  // quota-blocked write keeps the entry on screen + in journal
+  // (Syncing… N) instead of losing it with "could not save".
+  const { doc } = createDocOptimistic("dineout", entry);
+  return doc;
 }
 
 function bindDineout() {
@@ -8063,7 +8095,9 @@ function bindDineout() {
                          note: $("#dineout-note").value });
       state.foodMonth = monthKeyOf(date) === currentMonthKey()
         ? null : monthKeyOf(date);
-      toast(poolBefore.budget
+      toast(journalPendingCount()
+        ? "🍽️ Syncing… kept safe, recorded in Money Food — do not re-enter."
+        : poolBefore.budget
         ? `Dine out recorded 🍽️ Groceries & Dine Out budget: ${
             poolBefore.remaining - amount >= 0
               ? money(poolBefore.remaining - amount) + " remaining"
@@ -8517,7 +8551,12 @@ async function setPlanLineAmount(ym, group, sub, type, groupName, field, value) 
   await saveMonthPlan(ym);
 }
 async function setPlanRowAmount(ym, row, field, value) {
-  if (!guardMonthOpen(ym)) return;
+  // v243: Loan rows in previous month stay editable even when
+  // that month is frozen for expenses (Loan tab + End Balance).
+  const loanRowEdit = row >= 24 && row <= 47 &&
+    typeof loanMonthEditable === "function" &&
+    loanMonthEditable(ym);
+  if (!loanRowEdit && !guardMonthOpen(ym)) return;
   // v56 transfer linking: manual Transfer actual in Money is a
   // linked Bank ledger entry, never a bare plan-line change.
   if (field === "actual" && (row === 135 || row === 136))
@@ -8565,7 +8604,8 @@ async function setPlanRowAmount(ym, row, field, value) {
     plan.lines.sort((a, b) => (a.row || 999) - (b.row || 999));
   }
   if (row === 57 && field === "actual" &&
-      isCurrentOrFutureMonth(ym)) {
+      (isCurrentOrFutureMonth(ym) || !isMonthFrozen(ym) ||
+       plan.foodBaseline)) {
     // Food actual is derived (sheet base + new app spending +
     // manual). Editing the total adjusts the sheet base so the
     // entered total sticks and future app spending still adds.
@@ -9852,10 +9892,15 @@ function budgetVsActualHtml(ym, s) {
           : moneyGroupByKey(currentKey) ||
           allMoneyGroups().find((x) => x.name === currentGroup);
         if (g) shownGroups.add(g.key);
-        // v212: section TOTAL under its items (+ customs), then
-        // grand total under its last component section.
-        let t = totals;
-        if (!t && g && !q) {
+        // v243: ONE total only — under this section's items.
+        // Sheet subtotal lines used to render as their own
+        // separate "… Total" box repeating the same total
+        // (2 totals). They are skipped below; the section
+        // total here is the only one. Component grand totals
+        // sit under their last section (Living Country under
+        // Misc, Other Expenses under Other).
+        let t = "";
+        if (g && !q) {
           const sr = Object.entries(SUBTOTAL_GROUP)
             .find(([, grp]) => grp === g.key)?.[0];
           if (sr) t = totalRow("TOTAL — " + g.name, comp[sr]);
@@ -9863,10 +9908,17 @@ function budgetVsActualHtml(ym, s) {
             t = totalRow("TOTAL — Wedding", comp[97]);
           else if (customsFor(g.key).length)
             t = totalRow("TOTAL — " + g.name, customsTotal(g));
+          if (g.key === "misc" && (allTab ||
+              moneyCatTab().key === "living-country"))
+            t += totalRow("TOTAL — Living Country Expenses",
+              comp[95], "bva-grand-total");
+          if (g.key === "other" && allTab)
+            t += totalRow("TOTAL — Other Expenses", comp[124],
+              "bva-grand-total");
         }
-        if (currentKey === "loan")
+        if (currentKey === "loan" && !q)
           t = totalRow("TOTAL — Loan", comp[49]) + grandIncomeHtml();
-        if (currentKey === "transfer")
+        if (currentKey === "transfer" && !q)
           t = totalRow("TOTAL — Bank Transfer", comp[141]) +
             grandExpensesHtml();
         const startRow = currentKey === "income" && allTab
@@ -9940,7 +9992,8 @@ function budgetVsActualHtml(ym, s) {
       }
       const editable = !l.isSubtotal;
       let extra = "";
-      if (l.row === 57 && isCurrentOrFutureMonth(ym) && s.foodDetail)
+      if (l.row === 57 && s.foodDetail &&
+          (s.foodDetail.groceries || s.foodDetail.dineout))
         extra = ` <small class="money-area">🛒 ${mny(s.foodDetail.groceries)} · 🍽️ ${mny(s.foodDetail.dineout)}</small>`;
       if (l.custom)
         extra += ` <button type="button" class="icon-btn"
@@ -9948,10 +10001,9 @@ function budgetVsActualHtml(ym, s) {
           aria-label="Remove item">🗑️</button>`;
       const dispName = l.row === 136 ? "SL Bank Charge" : l.sub;
       if (l.isSubtotal) {
-        // Held back so the TOTAL sits under every item + custom
-        // item of this section, not above the custom items.
-        totals += totalRow(/^total/i.test(dispName) ? dispName
-          : "TOTAL — " + dispName, comp[l.row]);
+        // v243: no separate subtotal box — flush() puts the
+        // ONE section TOTAL under that section's items.
+        continue;
       } else rows += rowHtml(dispName, l.row,
         { cls: "", editable, extra,
           item: { name: dispName, group: l.group,
@@ -12826,14 +12878,20 @@ function loanTabInfoHtml(p, all, ym) {
         give = `${mny(-v.budget)} · ${planLabel(m)}`;
     }
   }
-  if (!give && Math.abs(p.cumulative || 0) <= 0.004 &&
-      (p.repaid || 0) > 0.004 && paidDate)
-    give = `${mny(p.repaid)} · ${paidDate}`;
+  // v243: description shows ONLY the pending not-settled part:
+  // Taken = remaining balance still owed + its taken date.
+  // Settled loans show no Taken/Give back/Paid history lines.
+  const pending = round2(p.cumulative || 0);
+  if (pending <= 0.004)
+    return `<small class="loan-person-info"><span>Settled ✓ · Balance ${
+      mny(pending)}</span>${loanBalancesHtml(p)}${
+      loanRemainingHtml(p)}</small>`;
+  const takenDate = taken.includes(" · ")
+    ? taken.split(" · ").slice(1).join(" · ") : "";
   return `<small class="loan-person-info"><span>Taken ${
-    esc(taken || "—")} · Give back ${esc(give || "—")}</span><span>Paid ${
-    mny(p.repaid || 0)}${paidDate ? " · " + esc(paidDate) : ""} · Balance ${
-    mny(p.cumulative || 0)}</span>${loanBalancesHtml(p)}${
-    loanRemainingHtml(p)}</small>`;
+    mny(pending)}${takenDate ? " · " + esc(takenDate) : ""} · Pending ${
+    mny(pending)}${give ? " · Give back " + esc(give) : ""}</span>${
+    loanBalancesHtml(p)}${loanRemainingHtml(p)}</small>`;
 }
 // v79: Budget/Actual cell — the amount input edits the TOTAL
 // (type the full total); the ＋ beside it ADDS an amount to the
@@ -13637,7 +13695,8 @@ function bindLoanInstantAdd(root, ymOf) {
 // shown at the top (current month first); future month records
 // Budget, current/past records Actual (binder decides).
 function loanTopAddHtml(ym) {
-  if (isMonthFrozen(ym)) return `<div class="loan-simple-frozen">🔒 Frozen</div>`;
+  if (!loanMonthEditable(ym))
+    return `<div class="loan-simple-frozen">🔒 Frozen</div>`;
   return loanInstantAddHtml(ym, "top");
 }
 // Shared ＋ Add loan form (Loan tab).
@@ -13760,8 +13819,9 @@ function loanView() {
   // v78: Loan is designed for current + forecast months only.
   // A saved past month is dropped back to today; past is
   // frozen and is never shown or updated here.
+  const prevYm = shiftMonth(cur, -1);
   if (!/^\d{4}-\d{2}$/.test(state.loanMonth || "") ||
-      state.loanMonth < cur) state.loanMonth = null;
+      state.loanMonth < prevYm) state.loanMonth = null;
   const ym = state.loanMonth || cur;
   const all = computeAllMonths();
   const t = loanTotals(all, ym);
@@ -13769,7 +13829,9 @@ function loanView() {
   const frozenMonth = isMonthFrozen(ym);
   // End strip, separate display: current month FIRST, then
   // forecast months only — no past months.
-  const stripMonths = currentForecastMonths();
+  // v243: previous month End Balance also shows in Loan tab
+  // (first chip, tap to check/edit that month's Loan).
+  const stripMonths = [prevYm, ...currentForecastMonths()];
   const shortLabel = (k) => /^\d{4}-\d{2}$/.test(k)
     ? new Date(Number(k.slice(0, 4)), Number(k.slice(5)) - 1, 1)
         .toLocaleDateString(undefined,
@@ -13779,7 +13841,7 @@ function loanView() {
     stripMonths.map((k) => {
       const v = loanMonthEndBalance(all, k);
       return `<button type="button" class="loan-end-chip ${k === ym ? "selected" : ""}"
-        data-loan-end-month="${esc(k)}"><span>${k === cur ? "📍 " : ""}${esc(shortLabel(k))}</span>
+        data-loan-end-month="${esc(k)}"><span>${k === prevYm ? "◀ " : k === cur ? "📍 " : ""}${esc(shortLabel(k))}</span>
         <strong class="${v < 0 ? "neg" : ""}">${mny(v)}</strong></button>`;
     }).join("") + `</div>`;
   // One list: persons with Budget/Actual this month, a balance,
@@ -13799,7 +13861,8 @@ function loanView() {
   let totBudget = 0, totActual = 0;
   const rows = rowsData.map(({ p, v }) => {
     totBudget += v.budget; totActual += v.actual;
-    const locked = frozenMonth || /splitwise/i.test(p.person);
+    const locked = !loanMonthEditable(ym) ||
+      /splitwise/i.test(p.person);
     const cell = (field, val) => loanAmountCellHtml(ym, p.person,
       field, val, locked, "loan-simple-amt");
     const mine = details.filter((e) =>
@@ -13825,9 +13888,9 @@ function loanView() {
       
       <div class="loan-simple-month">
         <button type="button" class="month-arrow" data-loan-month="-1"
-          ${ym <= cur ? "disabled" : ""}
-          aria-label="Previous month" title="${ym <= cur ? "Past months are frozen — not shown in Loan" : "Previous month"}">‹</button>
-        <strong>${ym === cur ? "📍 " : ""}${esc(planLabel(ym))}</strong>
+          ${ym <= prevYm ? "disabled" : ""}
+          aria-label="Previous month" title="Previous month">‹</button>
+        <strong>${ym === prevYm ? "◀ " : ym === cur ? "📍 " : ""}${esc(planLabel(ym))}</strong>
         <button type="button" class="month-arrow" data-loan-month="1" aria-label="Next month">›</button>
         ${ym !== cur ? `<button type="button" class="btn btn-small" data-loan-today class="month-today" title="Back to current month">📍 Now</button>` : ""}
       </div>
@@ -13899,7 +13962,7 @@ async function addLoanDetail(form, overrides = null) {
   if (!person) { toast("Enter the person name"); return false; }
   if (!Number.isFinite(date) || !(amount > 0)) {
     toast("Enter date and a valid amount"); return false; }
-  if (!guardMonthOpen(ym)) return false;
+  if (!guardLoanMonthOpen(ym)) return false;
   let amountSar, signedSar;
   if (kind === "rate-change") {
     amountSar = loanRateGain(amount, borrowRate, returnRate);
@@ -14134,8 +14197,9 @@ function bindLoan() {
   $$("[data-loan-month]").forEach((b) => b.onclick = () => {
     const cur = state.loanMonth || currentMonthKey();
     const next = shiftMonth(cur, Number(b.dataset.loanMonth));
-    // v78: never step back into a past (frozen) month.
-    if (next < currentMonthKey()) return;
+    // v243: previous month allowed (checkable/editable Loan);
+    // older past months stay locked.
+    if (next < shiftMonth(currentMonthKey(), -1)) return;
     state.loanMonth = next === currentMonthKey() ? null : next;
     state.loanExpandedPerson = null;
     render();
@@ -14146,7 +14210,8 @@ function bindLoan() {
   });
   $$("[data-loan-end-month]").forEach((b) => b.onclick = () => {
     const k = b.dataset.loanEndMonth;
-    if (!/^\d{4}-\d{2}$/.test(k) || k < currentMonthKey()) return;
+    if (!/^\d{4}-\d{2}$/.test(k) ||
+        k < shiftMonth(currentMonthKey(), -1)) return;
     state.loanMonth = k === currentMonthKey() ? null : k;
     state.loanExpandedPerson = null;
     render();

@@ -1,4 +1,6 @@
-# Our Family Basket — v242 (Transfer full decimal, no rounding)
+# Our Family Basket — v243 (Food link previous month, Loan pending, one Money total)
+
+> **v243:** Groceries/Dine Out keep recording into Money Daily Living → Food/Living Expense after month-end (previous month in grace — December entries no longer drop out in January; 🛒/🍽️ split shows in Money for previous month too). Dine Out saves optimistic + journaled like grocery trips, and pending journal entries retry by themselves at backoff/quota reset (Syncing… N clears without re-entering). Loan description shows only pending not-settled Taken amount + date (settled = Settled ✓, no history lines); Loan tab End Balance strip includes previous month (◀ chip, tap to check/edit). Money: separate subtotal boxes removed — ONE TOTAL row under each section's items (Living Country total under Misc, Other Expenses under Other).
 
 > **v242:** Transfer Amount, Rate and Charges keep the FULL decimal typed (e.g. 100.123456, rate 88.123456, charges 0.57123) — no rounding to 2 decimals in Record Transfer, Ledger edit, manual transfer or balances; Ledger shows full decimal. Money totals still display 2 decimals.
 
