@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=236">
+  <link rel="stylesheet" href="style.css?v=237">
 </head>
 <body>
 
@@ -107,7 +107,7 @@
 
     <main id="view" class="view" aria-live="polite"></main>
 
-    <!-- v230: Money In hand + Tally at the top (frozen header under End Balance, above search; tap -> Bank), removed from under Bank Transfer. v229: force sync refresh all tabs (resume/tab-switch/online/manual dot tap: token refresh + Firestore network cycle + restart every listener + server-snapshot watchdog + 30s probe) so PC Grocery/Dine Out/Money updates appear on phone. v228: backup Share retry chain (both files -> JSON -> Excel) with exact-error download fallback; Excel rebuilt presentable tab-by-tab (Summary/Money Monthly/Money Plans/Money Entries/Loan/Petrol/Transfers/Bank Accounts/Templates/Groceries Shop/Grocery History/Dine Out/Products) with title, styled heading tables, banded rows, money formats, totals, widths, frozen headings, filters, print setup, tab colours. v227: Settings Backup JSON + Excel download, share to Gmail/Drive/Files, restore JSON, auto reminder. v226: remaining balance to be paid + remaining to adjust in expense, per person and total, in End Balance window and Loan tab. v225: End Balance window actual+planned loans, add person Taken/Give back Actual/Planned; Loan tab under name Taken/Give/Paid/Balance only. v222: reserved Firestore system-doc IDs migrated to sys-* (Bank phone Set balance + catalogue marker); 📍 Now current-month return everywhere. v221: Groceries | Dine Out bottom-fixed bar renders
+    <!-- v237: Backup + Excel-main (BDG) Settings removed, app as before. v230: Money In hand + Tally at the top (frozen header under End Balance, above search; tap -> Bank), removed from under Bank Transfer. v229: force sync refresh all tabs (resume/tab-switch/online/manual dot tap: token refresh + Firestore network cycle + restart every listener + server-snapshot watchdog + 30s probe) so PC Grocery/Dine Out/Money updates appear on phone. v228: backup Share retry chain (both files -> JSON -> Excel) with exact-error download fallback; Excel rebuilt presentable tab-by-tab (Summary/Money Monthly/Money Plans/Money Entries/Loan/Petrol/Transfers/Bank Accounts/Templates/Groceries Shop/Grocery History/Dine Out/Products) with title, styled heading tables, banded rows, money formats, totals, widths, frozen headings, filters, print setup, tab colours. v227: Settings Backup JSON + Excel download, share to Gmail/Drive/Files, restore JSON, auto reminder. v226: remaining balance to be paid + remaining to adjust in expense, per person and total, in End Balance window and Loan tab. v225: End Balance window actual+planned loans, add person Taken/Give back Actual/Planned; Loan tab under name Taken/Give/Paid/Balance only. v222: reserved Firestore system-doc IDs migrated to sys-* (Bank phone Set balance + catalogue marker); 📍 Now current-month return everywhere. v221: Groceries | Dine Out bottom-fixed bar renders
          here (direct child of #app-screen, outside the sticky
          budget slot whose backdrop-filter trapped fixed
          positioning at the top). Empty outside that section. -->
@@ -154,34 +154,6 @@
       <span><strong>Notifications</strong><small id="notification-status"></small></span>
       <button id="notification-button" class="btn btn-small" type="button">Enable</button>
     </div>
-    <div class="settings-label">💾 Backup</div>
-    <div class="settings-row"><span><strong>All data</strong>
-      <small id="backup-status"></small></span></div>
-    <div class="theme-switch" role="group" aria-label="Backup">
-      <button id="backup-json-button" type="button">⬇️ JSON</button>
-      <button id="backup-excel-button" type="button">⬇️ Excel</button>
-      <button id="backup-share-button" type="button">📤 Share</button>
-    </div>
-    <div class="settings-row">
-      <span><strong>Restore backup</strong>
-      <small>Choose JSON backup file</small></span>
-      <button id="backup-restore-button" class="btn btn-small" type="button">Restore</button>
-      <input id="backup-restore-file" type="file" accept=".json,application/json" hidden>
-    </div>
-    <div class="settings-label">Auto backup reminder</div>
-    <div class="theme-switch" role="group" aria-label="Auto backup reminder">
-      <button type="button" data-backup-reminder="weekly">Weekly</button>
-      <button type="button" data-backup-reminder="monthly">Monthly</button>
-      <button type="button" data-backup-reminder="off">Off</button>
-    </div>
-    <div class="settings-label">📊 Excel main (BDG)</div>
-    <div class="settings-row"><span><strong>Money + Loan</strong>
-      <small id="bdg-status">Money + Loan from BDG.xlsx</small></span></div>
-    <div class="theme-switch settings-switch-2" role="group" aria-label="Excel main BDG">
-      <button id="bdg-import-button" type="button">⬆️ Import BDG.xlsx</button>
-      <button id="bdg-export-button" type="button">⬇️ Export for Excel</button>
-    </div>
-    <input id="bdg-import-file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
     <button id="change-password-toggle" class="settings-row settings-toggle"
       type="button" aria-expanded="false" aria-controls="change-password-form">
       <span><strong>Change password</strong></span><span aria-hidden="true">›</span>
@@ -257,8 +229,8 @@
     <div id="expense-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=236"></script>
-  <script src="seed.js?v=236"></script>
-  <script type="module" src="app.js?v=236"></script>
+  <script src="config.js?v=237"></script>
+  <script src="seed.js?v=237"></script>
+  <script type="module" src="app.js?v=237"></script>
 </body>
 </html>

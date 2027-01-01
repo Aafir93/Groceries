@@ -2986,9 +2986,6 @@ html[data-theme="dark"] .month-now-btn{
 .loan-instant-row-window .field select{min-height:34px;padding:4px 6px;font-size:16px;width:100%}
 @media(max-width:520px){.loan-instant-row-window{grid-template-columns:1fr 1fr}.loan-instant-row-window .btn{grid-column:1/-1}}
 
-/* v227 Settings Backup */
-.settings-dialog .theme-switch button:disabled{opacity:.45;cursor:not-allowed}
-
 /* v229: tap-to-refresh sync dot */
 button.net-badge{background:none;border:0;padding:6px 2px;cursor:pointer;font:inherit}
 

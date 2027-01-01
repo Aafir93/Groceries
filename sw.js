@@ -5,14 +5,14 @@
 //
 // Bump CACHE_VERSION whenever you change app files, so phones
 // pick up the new version.
-const CACHE_VERSION = "family-groceries-v236";
+const CACHE_VERSION = "family-groceries-v237";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./style.css?v=235",
-  "./app.js?v=235",
-  "./config.js?v=235",
-  "./seed.js?v=235",
+  "./style.css?v=237",
+  "./app.js?v=237",
+  "./config.js?v=237",
+  "./seed.js?v=237",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png"

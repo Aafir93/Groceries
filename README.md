@@ -1,4 +1,7 @@
-# Our Family Basket — v236 (Excel-main BDG bridge: import BDG.xlsx / export for Excel)
+# Our Family Basket — v237 (Backup + Excel bridge removed)
+
+> **v237:** Backup and Excel-main (BDG) Settings removed at Aafir's request — Settings is back to Account / Theme / Text size / Amounts / Start tab / Notifications / Change password, the backup reminder no longer appears, and the Money "Backup (JSON)" button is gone (This month CSV kept). No Microsoft/OneDrive live sync. Entries/equations/sync/rules otherwise unchanged — same app as before.
+>
 
 > **v236:** **Excel is MAIN for Money + Loan (BDG.xlsx in OneDrive, tabs Budget + Actual Expense).** True automatic OneDrive sync is not possible from this static PWA (needs Microsoft sign-in + a registered Azure app for Graph file access; a share link cannot be read/written by the page), so Settings → **📊 Excel main (BDG)** is the bridge: **⬆️ Import BDG.xlsx** (download/share the file from OneDrive to the device, pick it — Budget sheet → Money Budget + Loan planned, Actual Expense → Money Actual + Loan actual, same sheet rows; preview + confirm, Excel wins for sheet rows, frozen months skipped, only changed months written, Groceries/Dine Out/Petrol/Bank accounts/custom items untouched, one Undo recalls it; open + save BDG in Excel first so cached values are fresh) and **⬇️ Export for Excel** (app Money/Loan values in BDG layout to copy back into BDG.xlsx — do NOT replace the original file, other sheets/formulas stay there). Do not enter the same amount in both Excel and app Money entries. Entries/equations/rules otherwise unchanged. Deciding test: import the current BDG.xlsx, check Dec/Jan Money + Loan match Excel, hard-refresh PC + phone; export and open the file in Excel.
 >
