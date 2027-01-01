@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v247";
+const APP_VERSION = "v248";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -5665,12 +5665,21 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
   // "transfer" entries + internal/manual charges), so adding
   // only the manual BUDGET here keeps Total Expenses = Manual
   // + Linked exactly, with no double count.
-  const bankTransferManualBudget =
+  // v248: Excel Budget transfer rows mirror Actual (135/136/139
+  // =+'Actual Expense'!...), bank charges included. The Manual
+  // line kept budget 0, so a manual/internal charge (e.g. 0.57)
+  // sat in Actual only and showed as a false 0.57 Budget-vs-
+  // Actual variance (and tally, via next starting). Mirror the
+  // Manual budget to its actual unless Aafir typed a nonzero
+  // manual budget of his own.
+  const typedManualBudget =
     Number(plan?.bankTransferManualBudget) || 0;
+  const bankTransferManualBudget = typedManualBudget ||
+    bankTransferManualActual;
   const bankTransferManual = { budget: bankTransferManualBudget,
     actual: bankTransferManualActual };
   // Excel: Linked Budget = Linked Actual (141 budget mirrors
-  // actual); Manual keeps its own typed budget on top.
+  // actual); Manual budget mirrors actual too (above).
   const bankTransferLinked = {
     budget: comp[141].actual - bankTransferManualActual,
     actual: comp[141].actual - bankTransferManualActual };

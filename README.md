@@ -1,4 +1,7 @@
-# Our Family Basket — v247 (Budget Adjustment variance only, freeze when fixed)
+# Our Family Basket — v248 (0.57 variance fixed)
+
+> **v248:** False 0.57 variance fixed. Excel Budget transfer rows mirror Actual (135/136/139, bank charges included), but Bank Transfer (Manual) kept budget 0 — a manual/internal charge of 0.57 sat in Actual only, showing as Budget-vs-Actual variance (and tally via next month starting). Manual budget now mirrors its actual unless a nonzero manual budget was typed. Actual, End Balance actual and bank balances unchanged; Budget End moves by the manual amount so variance/tally clear.
+> **v247:** Budget Adjustment variance only, freeze when fixed (see below).
 
 > **v247:** Budget Adjustment is ONLY the variance between Budget and Actual each month (Actual End − Budget End, Excel Actual row 7) — no Budget amount shown, no manual amount. December keeps its real variance in January (no past-month plug forcing ends equal); it stays ⏳ pending and out of next month starting until Aafir Confirm & Freezes the month when fixed, then ✓ frozen and it moves into next starting. Auto-freeze after grace locks editing but never confirms the adjustment by itself. Excel row 148 equation stays inside Budget Total Expenses as in the sheet.
 > **v246:** Input, back-reading (re-opening an edit field shows the full decimal stored) and ALL calculation keep the FULL decimal typed — nothing rounded in storage or maths (Money, Loan, Bank/transfer/rate/charges, Groceries, Dine Out, Petrol, template, adjustment, CSV). Only the RESULT display rounds to 2 decimals (Whole still honoured if picked in Settings; Ledger always 2). Equations/sync otherwise unchanged.
