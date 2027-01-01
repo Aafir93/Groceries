@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v246";
+const APP_VERSION = "v247";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -338,7 +338,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
 let amountDecimals = (() => { try {
   return localStorage.getItem("fgAmountDecimals") === "0" ? 0 : 2;
 } catch (e) { return 2; } })();
-// v246: input, back-reading (re-opening an edit field) and ALL
+// v247: input, back-reading (re-opening an edit field) and ALL
 // calculation keep the FULL decimal typed — nothing is rounded
 // in storage or maths. Only the RESULT display rounds to
 // 2 decimals (or Whole if that Settings choice is picked).
@@ -4577,7 +4577,7 @@ function openInlineEditor(el, currentValue, type, onSave) {
   if (inlineEditing) return;
   inlineEditing = true;
   const original = el.innerHTML;
-  // v246: back-reading shows the FULL decimal stored, even
+  // v247: back-reading shows the FULL decimal stored, even
   // though the result on screen was rounded to 2 decimals.
   const displayValue = type !== "text" && currentValue !== "" &&
       currentValue != null && Number.isFinite(Number(currentValue))
@@ -4882,10 +4882,13 @@ function monthFreezeInfo(ym) {
 // adjustmentConfirmedAt must not push it into next month
 // starting. Past months (grace over) keep the legacy chain.
 function isAdjustmentConfirmed(ym) {
+  // v247: only Aafir's explicit Confirm & Freeze fixes the
+  // variance into next month starting. Grace/auto-freeze and
+  // legacy stamps never confirm it by themselves. (History
+  // months imported complete have variance 0, so the chain
+  // is unchanged for them.)
   const plan = state.monthPlans[ym] || {};
-  if (!plan.adjustmentConfirmedAt) return false;
-  if (freezeExplicitAt(ym)) return true;
-  return Date.now() >= monthAutoFreezeAt(ym);
+  return !!(plan.adjustmentConfirmedAt && freezeExplicitAt(ym));
 }
 // One-time cleanup: strip stale legacy freeze/adjustment stamps
 // from the CURRENT month plan (owner only, entries untouched) so
@@ -5357,6 +5360,11 @@ async function setSlRate(value) {
 // next month's Budget starting moves by exactly that amount.
 // No override = auto sheet equation, unchanged.
 function applyAdjustmentOverride(c, ym) {
+  // v247: Budget Adjustment is ONLY the Budget-vs-Actual
+  // variance (Excel Actual row 7 = Real End - Projected End).
+  // No manual amount, no Budget amount typed/shown; it stays
+  // pending until Aafir freezes the month when fixed.
+  return false;
   const ov = c.plan?.adjustmentOverride;
   if (!ov || ov.carry == null || !Number.isFinite(Number(ov.carry)))
     return false;
@@ -5718,25 +5726,17 @@ function computePlanRows(ym, prevEnd, ctx = {}) {
   comp[6] = { budget: 0,
               actual: !isFutureMonth(ym) ? comp[5].budget : 0 };
   comp[7] = { budget: 0, actual: comp[5].actual - comp[6].actual };
-  // Completed months: Budget Adjustment (148) is the live plug
-  // row146 that forces Budget End = Actual End (sheet behaviour:
-  // 49/63 months have equal ends). Derived here so editing any
-  // budget/actual item keeps it linked — it is not an amount the
-  // user types, and it is hidden from the main table.
-  const isPast = /^\d{4}-\d{2}$/.test(ym)
-    ? ym < currentMonthKey() : true; // previous-1/2 are completed
-  if (isPast && plan?.importedAt) {
-    const expNoAdj = (comp[95]?.budget || 0) + (comp[124]?.budget || 0) +
-      (comp[97]?.budget || 0) + (comp[131]?.budget || 0) +
-      (comp[141]?.budget || 0);
-    comp[148] = { budget: starting.budget + comp[3].budget - expNoAdj -
-                    comp[5].actual, actual: 0 };
-    comp[146] = { budget: comp[148].budget, actual: comp[146]?.actual || 0 };
-    comp[4].budget = expNoAdj + comp[148].budget;
-    comp[5].budget = comp[5].actual;
-    comp[6].actual = comp[5].budget;
-    comp[7].actual = comp[5].actual - comp[6].actual;
-  }
+  // v247: NO past-month plug. Excel row 148 stays its own
+  // equation (146+147, +emergency in current month) inside
+  // Budget Total Expenses; Budget Adjustment shown to Aafir is
+  // only the variance Actual End - Budget End each month.
+  // Completed Excel months already carry his row-146 plug in
+  // the imported lines, so their ends match and variance is 0.
+  // A month that becomes past (e.g. December in January) keeps
+  // its real variance, pending, until he Confirm & Freezes it;
+  // only then does it move into next month starting (gate in
+  // computeAllMonths). Auto-freeze after grace locks editing
+  // but does NOT confirm the adjustment by itself.
   applyAdjustmentOverride({ comp, plan }, ym);
   comp[145] = { budget: emergencyBalance(comp),
                 actual: comp[145]?.actual || 0 };
@@ -5879,7 +5879,7 @@ function moneySummary(ym) {
     // adjusts next month's starting balance (sheet chain row2 =
     // previous row5 on each sheet; row148/149 are the plugs).
     adjustment: {
-      manual: plan?.adjustmentOverride?.carry != null,
+      manual: false, // v247 variance only, never manual
       sheet148: comp[148]?.budget || 0,
       sheet149: comp[149]?.budget || 0,
       variance: comp[7]?.actual || 0,
@@ -8858,34 +8858,27 @@ async function addForecastMonth(which = null) {
 function budgetAdjustmentHtml(ym, s) {
   const a = s.adjustment || {};
   const carry = a.carry || 0;
-  // v51: Variance (Actual End - Budget End) display removed.
-  // v39: no next-month adjustment trace row/text anywhere.
-  // Simple pending/confirmed label only; chain logic unchanged.
+  // v247: ONLY the variance (Actual End - Budget End, Excel
+  // Actual row 7). No Budget amount, no manual edit. Pending
+  // until Aafir freezes the month when fixed; then confirmed
+  // and it moves into next month starting.
   if (isFutureMonth(ym)) {
     const from = s.adjustmentFromPrev;
     if (!from) return "";
     return `<div class="bva-row bva-adjustment">
-      <span class="bva-name">⚖️ ${moneyNameHtml("Budget Adjustment", { row: 148, ym })}</span>
+      <span class="bva-name">⚖️ ${moneyNameHtml("Budget Adjustment", { row: 148, ym })}
+        <small class="money-area">variance only</small></span>
       <span class="bva-cell"></span>
-      <span class="bva-cell">${from.confirmed ? "✓ confirmed" : "⏳ pending"}</span>
-      <span class="bva-cell"></span></div>
-`;
+      <span class="bva-cell">${from.confirmed ? "✓ frozen" : "⏳ pending"}</span>
+      <span class="bva-cell"></span></div>`;
   }
   return `<div class="bva-row bva-adjustment">
       <span class="bva-name">⚖️ ${moneyNameHtml("Budget Adjustment", { row: 148, ym })}
-        <small class="money-area">${a.confirmed ? "✓ confirmed" : "⏳ pending"}</small></span>
-      <span class="bva-cell">${mny(a.sheet148 || 0)}</span>
-      <span class="bva-cell ${carry < 0 ? "money-over" : ""}">
-        <span class="bva-amt" data-edit-adjustment="${esc(ym)}"
-          title="Tap to update when you check your balance">${
-mnySigned(carry)}</span>
-        <small class="money-area">${a.manual
-          ? "✏️ your update · tap to change"
-          : "auto · tap to update"}</small></span>
-      <span class="bva-cell">${a.manual
-        ? `<button type="button" class="btn btn-small btn-ghost"
-             data-reset-adjustment="${esc(ym)}">↺ auto</button>` : ""}</span></div>
-`;
+        <small class="money-area">variance only · ${a.confirmed
+          ? "✓ frozen" : "⏳ pending — freeze when fixed"}</small></span>
+      <span class="bva-cell"></span>
+      <span class="bva-cell ${carry < 0 ? "money-over" : ""}">${mnySigned(carry)}</span>
+      <span class="bva-cell"></span></div>`;
 }
 
 // ---------- ＋ New item in Money (custom item per group) ----------
@@ -12141,12 +12134,18 @@ function expenseWindowGroups(ym, s) {
             budgetEditable: false, actualEditable: false,
             note: "linked Bank transfer section · detail in 🏦 Bank tab" })
       ] }] },
-    { title: "⚖️ Budget Adjustment (budget only, derived)",
-      subtotalRow: 148, subtotal: comp[148] || { budget: 0, actual: 0 },
+    { title: "⚖️ Budget Adjustment — variance only",
+      subtotalRow: 148,
+      subtotal: { budget: 0,
+        actual: (comp[5]?.actual || 0) - (comp[5]?.budget || 0) },
       groups: [{ group: null, items: [
         item("Budget Adjustment", "budget-adjustment", { row: 148,
+          values: { budget: 0,
+            actual: (comp[5]?.actual || 0) - (comp[5]?.budget || 0) },
           budgetEditable: false, actualEditable: false,
-          note: "auto from sheet equation" }) ] }] }
+          note: "Actual End − Budget End · " +
+            (s.adjustment?.confirmed ? "✓ frozen"
+              : "⏳ pending — freeze when fixed") }) ] }] }
   ];
 }
 function expenseWindowHtml(ym) {
