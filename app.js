@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v240";
+const APP_VERSION = "v241";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -358,17 +358,46 @@ const mnySigned = (n, suffix = "") => {
   return (v > 0 ? "+" : "") + money(v) + suffix;
 };
 
+// v241: Ledger amounts always show 2 decimals, even when
+// Amounts setting is Whole — decimal transfer input must be seen.
+const mny2 = (n, suffix = "") => {
+  const v = Math.round((Number(n) || 0) * 100) / 100;
+  const t = v.toLocaleString(undefined,
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + suffix;
+  return v < 0 ? `<span class="neg">${t}</span>` : t;
+};
+
 // ---------- easy flexible input (v23) ----------
 // Amounts accept commas/spaces, +/-, and k suffix: "1,500", "2.5k",
 // "-300", "+45.50". Returns NaN for anything else.
 function parseAmountInput(raw) {
   if (typeof raw === "number") return raw;
-  let s = String(raw ?? "").trim().replace(/,/g, "").replace(/\s+/g, "");
+  let s = String(raw ?? "").trim()
+    .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
+    .replace(/٫/g, ".").replace(/٬/g, "").replace(/\s+/g, "");
   if (!s) return NaN;
   let mult = 1;
   if (/[kK]$/.test(s)) { mult = 1000; s = s.slice(0, -1); }
+  // Decimal comma too (10,50 = 10.50); 1,500 stays thousands.
+  if (!s.includes(".") && /^[+-]?\d+,\d{1,2}$/.test(s))
+    s = s.replace(",", ".");
+  else s = s.replace(/,/g, "");
   if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(s)) return NaN;
   return Math.round(Number(s) * mult * 100) / 100;
+}
+// v241: exchange rate keeps up to 4 decimals (88.1234), unlike
+// amounts which round to 2. Ledger transfer amount/rate/charges
+// all accept decimal input.
+function parseRateInput(raw) {
+  const v = parseAmountInput(String(raw ?? "").replace(/,/g, (m, off, str) =>
+    !str.includes(".") && /^\d{1,4}$/.test(str.slice(off + 1)) &&
+    str.indexOf(",") === str.lastIndexOf(",") ? "." : ""));
+  if (!Number.isFinite(v)) return NaN;
+  const s = String(raw ?? "").trim().replace(/\s+/g, "");
+  const dec = s.includes(".") ? s.split(".")[1] : s.includes(",") ? s.split(",")[1] : "";
+  if (!dec || dec.length <= 2) return v;
+  const n = Number(s.replace(",", "."));
+  return Number.isFinite(n) ? Math.round(n * 10000) / 10000 : v;
 }
 // Fuzzy name score: exact > prefix > word-prefix > includes >
 // subsequence ("chkn" -> Chicken). -1 = no match.
@@ -10820,10 +10849,10 @@ function slTransferLedgerHtml(ym) {
         ? (r.out ? "🇱🇰 SL → SAR" : "SAR → 🇱🇰 SL")
         : `${acctName(e.fromAccount)} → ${acctName(e.toAccount)}`;
     const amountText = r.manualExpense
-      ? mny(r.sar, " SAR")
+      ? mny2(r.sar, " SAR")
       : isSl
-        ? `${mny(r.sar, " SAR")} × ${r.rate ? r.rate.toFixed(2) : "—"} = ${mny(r.lkr, " LKR")}${r.charges ? ` · charges ${mny(r.charges, " SAR")}` : ""}`
-        : `${mny(r.sar, " SAR")}${r.charges ? ` · charges ${mny(r.charges, " SAR")}` : ""}`;
+        ? `${mny2(r.sar, " SAR")} × ${r.rate ? String(Math.round(r.rate*10000)/10000) : "—"} = ${mny2(r.lkr, " LKR")}${r.charges ? ` · charges ${mny2(r.charges, " SAR")}` : ""}`
+        : `${mny2(r.sar, " SAR")}${r.charges ? ` · charges ${mny2(r.charges, " SAR")}` : ""}`;
     const dateText = r.undated ? "⚠️ No date"
       : new Date(e.date).toLocaleDateString(undefined,
           { day: "numeric", month: "short", year: "numeric" });
@@ -10832,7 +10861,7 @@ function slTransferLedgerHtml(ym) {
     if (!open) return head;
     if (r.manualExpense)
       return head + `<div class="transfer-edit" data-manual-ledger-row="${esc(e.id)}">
-      <label>Amount (SAR) <input data-manual-ledger-field="amount" data-amount-input inputmode="decimal" value="${esc(e.amount ?? "")}"></label>
+      <label>Amount (SAR) <input type="text" data-manual-ledger-field="amount" data-amount-input inputmode="decimal" autocomplete="off" placeholder="0.00" value="${esc(e.amount ?? "")}"></label>
       <label>Date <input data-manual-ledger-field="date" type="date" value="${esc(Number(e.date) ? dateInputValue(e.date) : "")}"></label>
       <label>Note <input data-manual-ledger-field="note" value="${esc(e.note || "")}"></label>
       <button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete entry">🗑️</button>
@@ -10845,9 +10874,9 @@ function slTransferLedgerHtml(ym) {
     return head + `<div class="transfer-edit" data-transfer-row="${esc(e.id)}">
       <label>From <select data-transfer-field="fromAccount">${opts(fromSel, accountOptionsWith(toSel === "sl-bank" ? saudi : accountList(), fromSel), true)}</select></label>
       <label>To <select data-transfer-field="toAccount">${opts(toSel, accountOptionsWith(fromSel === "sl-bank" ? saudi : accountList(), toSel), false)}</select></label>
-      <label>Amount <input data-transfer-field="amount" data-amount-input inputmode="decimal" value="${esc(e.amount ?? "")}"></label>
-      <label>Rate <input data-transfer-field="rate" data-amount-input inputmode="decimal" value="${esc(e.rate ?? slRate())}"></label>
-      <label>Charges <input data-transfer-field="charges" data-amount-input inputmode="decimal" value="${esc(e.charges ?? 0)}"></label>
+      <label>Amount <input type="text" data-transfer-field="amount" data-amount-input inputmode="decimal" autocomplete="off" placeholder="0.00" value="${esc(e.amount ?? "")}"></label>
+      <label>Rate <input type="text" data-transfer-field="rate" data-amount-input inputmode="decimal" autocomplete="off" placeholder="0.0000" value="${esc(e.rate ?? slRate())}"></label>
+      <label>Charges <input type="text" data-transfer-field="charges" data-amount-input inputmode="decimal" autocomplete="off" placeholder="0.00" value="${esc(e.charges ?? 0)}"></label>
       <label>Date <input data-transfer-field="date" type="date" value="${esc(Number(e.date) ? dateInputValue(e.date) : "")}"></label>
       <button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete transfer">🗑️</button>
     </div>`;
@@ -10862,11 +10891,11 @@ function slTransferLedgerHtml(ym) {
     
     ${visible.length ? visible.map(row).join("") : ``}
     <div class="account-row account-total"><span class="account-name">SL month</span>
-      <span class="account-bal">${mny(L.month.sar, " SAR")} · ${mny(L.month.lkr, " LKR")} · ${L.monthAvg ? L.monthAvg.toFixed(2) : "—"}</span></div>
+      <span class="account-bal">${mny2(L.month.sar, " SAR")} · ${mny2(L.month.lkr, " LKR")} · ${L.monthAvg ? L.monthAvg.toFixed(2) : "—"}</span></div>
     <div class="account-row account-total"><span class="account-name">SL final / Avg</span>
-      <span class="account-bal">${mny(L.all.sar, " SAR")} · ${L.avgRate ? L.avgRate.toFixed(2) : "—"} LKR/SAR</span></div>
+      <span class="account-bal">${mny2(L.all.sar, " SAR")} · ${L.avgRate ? L.avgRate.toFixed(2) : "—"} LKR/SAR</span></div>
     <div class="account-row"><span class="account-name">SL balance</span>
-      <span class="account-bal">${mny(L.all.lkr, " LKR")} · balance ${L.finalSlLkr == null ? "—" : mny(L.finalSlLkr, " LKR") + " ≈ " + mny(slSarEquivalent(L.finalSlLkr), " SAR at manual rate " + slRate())}</span></div>
+      <span class="account-bal">${mny2(L.all.lkr, " LKR")} · balance ${L.finalSlLkr == null ? "—" : mny2(L.finalSlLkr, " LKR") + " ≈ " + mny2(slSarEquivalent(L.finalSlLkr), " SAR at manual rate " + slRate())}</span></div>
   </div>`;
 }
 
@@ -13183,7 +13212,7 @@ async function updateLoanDetail(id, vals) {
   const amount = parseAmountInput(vals.amount);
   const currency = kind === "rate-change" ? "LKR"
     : (vals.currency === "LKR" ? "LKR" : "SAR");
-  const rate = parseAmountInput(vals.rate) || slRate();
+  const rate = parseRateInput(vals.rate) || slRate();
   const borrowRate = parseAmountInput(vals.borrowRate);
   const returnRate = parseAmountInput(vals.returnRate);
   const post = !!vals.post;
@@ -14738,7 +14767,7 @@ function bindMoney() {
       const fromId = get("fromAccount") || null;
       const toId = get("toAccount") || "sl-bank";
       const amount = parseAmountInput(get("amount"));
-      const rate = parseAmountInput(get("rate"));
+      const rate = parseRateInput(get("rate"));
       const charges = parseAmountInput(get("charges")) || 0;
       const dateVal = get("date");
       const newDate = dateVal
@@ -15203,7 +15232,7 @@ function bindMoney() {
           currentActual: Number(formEl.dataset.quickActual) || 0,
           amount, mode: state.moneyQuickMode,
           currency: state.moneyQuickCurrency,
-          rate: parseAmountInput(formEl.querySelector(".quick-rate-input")?.value),
+          rate: parseRateInput(formEl.querySelector(".quick-rate-input")?.value),
           note: formEl.querySelector(".quick-note")?.value || "" });
       } catch (err) {
         console.error(err);
@@ -15410,7 +15439,7 @@ function bindMoney() {
       const from = accountById(state.moneyForm.fromAccount);
       const to = accountById(state.moneyForm.toAccount);
       const amt = parseAmountInput(tpAmount?.value || "") || 0;
-      const rate = parseAmountInput(tpRate?.value || "") || slRate();
+      const rate = parseRateInput(tpRate?.value || "") || slRate();
       const chg = parseAmountInput(tpCharges?.value || "") || 0;
       if (!from || !to || from.currency === to.currency) return;
       const derived = amt > 0
@@ -15532,7 +15561,7 @@ function bindMoney() {
           const fromId = get("fromAccount"), toId = get("toAccount");
           const derived = transferDerived(fromId, toId,
             parseAmountInput(get("amount")),
-            parseAmountInput(get("rate")),
+            parseRateInput(get("rate")),
             parseAmountInput(get("charges")));
           if (!derived) return null; // invalid — keep editing
           Object.assign(patch, derived,

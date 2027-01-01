@@ -1,5 +1,7 @@
-# Our Family Basket — v240 (Previous month Loan in End Balance)
+# Our Family Basket — v241 (Ledger transfer decimal input)
 
+> **v241:** Ledger transfer Amount, Rate and Charges accept decimal input (e.g. 100.50, charges 0.57, rate 88.1234) — decimal keypad, decimal comma (10,50) also accepted, and Ledger amounts always show 2 decimals even if Amounts is set to Whole. Entries/equations/sync otherwise unchanged.
+>
 > **v240:** Previous month Loan also shows inside the End Balance window Loan section (◀ Previous month Loan, under the selected month) — checkable and editable: Budget/Actual cells, ＋ add-to-total, records tap-edit/delete, person delete and ＋ Loan Budget-first form all work for the previous month even if that month is frozen for expenses. Older past months stay locked; Splitwise still follows Bank balance. Entries/equations/sync otherwise unchanged.
 
 > **v239:** Loan form has a Date input — any date can be selected, it drives the Budget month (picking a Budget month moves the date to the same day there), and the chosen date is saved on the record when ＋ Add is tapped (Equal = same day in equal month; Actual = selected date, or today if Budget is future). Selecting from search clears the search bar: Groceries Add preset/history tap clears Add item search; Money quick-add save clears Money search; Add-entry suggestion select clears its search. Entries/equations/sync otherwise unchanged.
