@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v238";
+const APP_VERSION = "v239";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -6794,8 +6794,10 @@ function bindAddResults() {
     if (!s) return;
     await addItem({ name: s.name, emoji: s.emoji, category: s.category,
       quantity: 1, unit: s.unit, shop: "", price: s.price ?? "", note: "" });
+    state.addSearch = ""; // v239: select clears search bar
     toast(s.name + " added to Shop ✓");
     render();
+    $("#add-search")?.focus();
   });
   $$("[data-add-new]").forEach((b) => b.onclick = async () => {
     state.addSearch = b.dataset.addNew;
@@ -9348,6 +9350,7 @@ async function quickAddMoneyItem({ ym, name, group, type, row,
   if (row === 136) {
     const saved = manualTransferDeltaEntry(ym, 136, delta, note);
     state.moneyQuickDraft = null;
+    state.moneySearch = ""; // v239: select + save clears search
     if (document.activeElement?.blur) document.activeElement.blur();
     render();
     return saved;
@@ -9384,6 +9387,7 @@ async function quickAddMoneyItem({ ym, name, group, type, row,
     `${delta >= 0 ? "+" : "−"}${money(Math.abs(delta))} (${planLabel(ym)})`,
     { docs: { money: { [saved.id]: null } } });
   state.moneyQuickDraft = null;
+  state.moneySearch = ""; // v239: select + save clears search bar
   // Blur the amount field so Ctrl+Z reaches the app undo handler
   // instead of the input's native text undo.
   if (document.activeElement?.blur) document.activeElement.blur();
@@ -13450,6 +13454,9 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
         <label class="field">Budget +take / −give
           <input name="budgetAmount" type="text" data-amount-input
             inputmode="decimal" placeholder="+500 / −500" required></label>
+        <label class="field">Date
+          <input name="loanDate" type="date"
+            value="${esc(loanDefaultDateStr(ym))}" required></label>
         <label class="field">Budget month
           <select name="budgetMonth">${loanMonthOptionsHtml(ym)}</select></label>
         <label class="field">Equal month (opposite)
@@ -13466,13 +13473,46 @@ function bindLoanInstantAdd(root, ymOf) {
   root.querySelectorAll("[data-loan-instant-ym]").forEach((form) => {
     if (form.dataset.bound) return;
     form.dataset.bound = "1";
+    // v239: any date can be selected; the date drives the
+    // Budget month, and picking a Budget month moves the date
+    // to the same day in that month. The chosen date is saved
+    // on the record once ＋ Add is tapped.
+    const dateEl = form.querySelector('[name="loanDate"]');
+    const monthEl = form.querySelector('[name="budgetMonth"]');
+    const ensureMonthOption = (ym) => {
+      if (!monthEl || [...monthEl.options].some((o) => o.value === ym))
+        return;
+      const opt = document.createElement("option");
+      opt.value = ym; opt.textContent = planLabel(ym);
+      monthEl.appendChild(opt);
+    };
+    if (dateEl) dateEl.addEventListener("change", () => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateEl.value)) return;
+      const ym = dateEl.value.slice(0, 7);
+      ensureMonthOption(ym);
+      if (monthEl) monthEl.value = ym;
+    });
+    if (monthEl) monthEl.addEventListener("change", () => {
+      if (!dateEl || !/^\d{4}-\d{2}$/.test(monthEl.value)) return;
+      const day = /^\d{4}-\d{2}-(\d{2})$/.test(dateEl.value)
+        ? Number(dateEl.value.slice(8)) : new Date().getDate();
+      const last = new Date(Number(monthEl.value.slice(0, 4)),
+        Number(monthEl.value.slice(5)), 0).getDate();
+      dateEl.value = monthEl.value + "-" +
+        String(Math.min(day, last)).padStart(2, "0");
+    });
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const viewYm = ymOf() || form.dataset.loanInstantYm;
       const rawPerson = String(
         form.querySelector('[name="person"]')?.value || "").trim();
-      const budgetYm = form.querySelector('[name="budgetMonth"]')?.value ||
-        viewYm;
+      const dateStr = String(
+        form.querySelector('[name="loanDate"]')?.value || "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) ||
+          !Number.isFinite(new Date(dateStr + "T12:00:00").getTime())) {
+        toast("Select the date"); return; }
+      // Selected date is the truth: Budget saves in its month.
+      const budgetYm = dateStr.slice(0, 7);
       const equalYm = form.querySelector('[name="equalMonth"]')?.value || "";
       const budgetAmt = parseAmountInput(
         form.querySelector('[name="budgetAmount"]')?.value);
@@ -13488,33 +13528,45 @@ function bindLoanInstantAdd(root, ymOf) {
       if (actualRaw && (!Number.isFinite(actualAmt) ||
           Math.abs(actualAmt) < 0.004)) {
         toast("Actual amount not valid"); return; }
-      for (const m of [budgetYm, equalYm].filter(Boolean))
+      const actualYm = actualAmt
+        ? (budgetYm > currentMonthKey() ? currentMonthKey() : budgetYm)
+        : "";
+      for (const m of [budgetYm, equalYm, actualYm].filter(Boolean))
         if (loanMonthLocked(m) || isMonthFrozen(m)) {
-          toast(`🔒 ${planLabel(m)} frozen — choose another month`);
+          toast(`🔒 ${planLabel(m)} frozen — choose another date/month`);
           return; }
       if (equalYm && equalYm === budgetYm) {
         toast("Equal month must be another month"); return; }
       const person = loanPersons().find((p) =>
         p.toLowerCase() === rawPerson.toLowerCase()) || rawPerson;
-      const add = (ym, signed, status, note) => addLoanDetail(form, {
-        person, kind: signed < 0 ? "repayment" : "borrowed",
-        status, date: loanDefaultDateStr(ym),
-        amount: Math.abs(signed), currency: "SAR",
-        post: "on", note });
-      // 1) Budget first, 2) equal opposite Budget, 3) Actual.
-      if (!await add(budgetYm, budgetAmt, "forecast", "")) return;
+      const sameDayIn = (ym) => {
+        const last = new Date(Number(ym.slice(0, 4)),
+          Number(ym.slice(5)), 0).getDate();
+        return ym + "-" + String(Math.min(
+          Number(dateStr.slice(8)), last)).padStart(2, "0");
+      };
+      const add = (ym, signed, status, note, date) =>
+        addLoanDetail(form, {
+          person, kind: signed < 0 ? "repayment" : "borrowed",
+          status, date: date || sameDayIn(ym),
+          amount: Math.abs(signed), currency: "SAR",
+          post: "on", note });
+      // 1) Budget first (selected date), 2) equal opposite
+      // Budget (same day, equal month), 3) Actual (selected
+      // date, or today when Budget is a future month).
+      if (!await add(budgetYm, budgetAmt, "forecast", "", dateStr))
+        return;
       if (equalYm &&
           !await add(equalYm, -budgetAmt, "forecast",
             `Equal to ${planLabel(budgetYm)} budget`)) return;
-      if (actualAmt) {
-        const actualYm = budgetYm > currentMonthKey()
-          ? currentMonthKey() : budgetYm;
-        if (!await add(actualYm, actualAmt, "actual", "")) return;
-      }
+      if (actualAmt &&
+          !await add(actualYm, actualAmt, "actual", "",
+            actualYm === budgetYm ? dateStr
+              : dateInputValue(Date.now()))) return;
       state.loanExpandedPerson = person;
       state.loanMonth = viewYm === currentMonthKey() ? null : viewYm;
       expenseWindowSig = null;
-      toast(`✓ ${person} Budget ${budgetAmt > 0 ? "+" : "−"}${
+      toast(`✓ ${person} ${dateStr} Budget ${budgetAmt > 0 ? "+" : "−"}${
         money(Math.abs(budgetAmt))} ${planLabel(budgetYm)}${
         equalYm ? ` · Equal ${planLabel(equalYm)}` : ""}${
         actualAmt ? ` · Actual ${actualAmt > 0 ? "+" : "−"}${
@@ -15364,6 +15416,7 @@ function bindMoney() {
         (it) => `data-entry-suggest="${esc(it.name)}" data-entry-group="${esc(it.group)}" data-entry-type="${esc(it.type)}"`,
         (it) => it.emoji + " " + (it.displayName || it.name), (it) => it.groupName);
       $$("[data-entry-suggest]", entrySug).forEach((b) => b.onclick = () => {
+        entrySearch.value = ""; entrySug.innerHTML = ""; // v239
         if (b.dataset.entryType === "bt-manual" ||
             b.dataset.entryType === "transfer") {
           state.showAddEntry = false;
@@ -15754,8 +15807,13 @@ function bindGlobalTaps() {
         preset.dataset.presetDec;
       const prod = state.products.find((x) => x.id === id);
       if (prod) {
+        // v239: selecting from search clears the search bar.
+        const wasSearching = !!(state.addSearch || "").trim() &&
+          !preset.dataset.presetDec;
+        if (wasSearching) state.addSearch = "";
         try { await addPreset(prod, preset.dataset.presetDec ? -1 : 1); }
         catch (err) { console.error(err); toast("Could not add — try again."); }
+        if (wasSearching) $("#add-search")?.focus();
       }
       return;
     }

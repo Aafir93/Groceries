@@ -1,4 +1,6 @@
-# Our Family Basket — v238 (Loan Budget-first)
+# Our Family Basket — v239 (Loan date + search clear)
+
+> **v239:** Loan form has a Date input — any date can be selected, it drives the Budget month (picking a Budget month moves the date to the same day there), and the chosen date is saved on the record when ＋ Add is tapped (Equal = same day in equal month; Actual = selected date, or today if Budget is future). Selecting from search clears the search bar: Groceries Add preset/history tap clears Add item search; Money quick-add save clears Money search; Add-entry suggestion select clears its search. Entries/equations/sync otherwise unchanged.
 
 > **v238:** Loan record Budget first — one form: Person, Budget +take/−give, Budget month, Equal month (opposite equal Budget in another month), Actual optional; both Budget and Actual shown in each record. Budget balance and Actual balance shown per person and total (Loan tab + End Balance window). Previous month shown in End Balance (◀ chip + list) and its Loan can be adjusted there unless frozen. Backup/Excel bridge stay removed; entries/equations/sync otherwise unchanged.
 
