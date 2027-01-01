@@ -2992,3 +2992,8 @@ button.net-badge{background:none;border:0;padding:6px 2px;cursor:pointer;font:in
 /* v230: Money tally at top — In hand + Tally in the frozen
    Money header under End Balance, above search/tabs. */
 .money-sticky .money-tally-top{margin:6px 0 0}
+
+/* v238 Loan Budget-first form */
+.loan-budget-first-row{grid-template-columns:1.2fr 1fr 1fr 1fr 1fr auto}
+.loan-budget-first-row .field select{min-height:34px;padding:4px 6px;font-size:16px;width:100%}
+@media(max-width:640px){.loan-budget-first-row{grid-template-columns:1fr 1fr}.loan-budget-first-row .btn{grid-column:1/-1}}

@@ -1,4 +1,6 @@
-# Our Family Basket — v237 (Backup + Excel bridge removed)
+# Our Family Basket — v238 (Loan Budget-first)
+
+> **v238:** Loan record Budget first — one form: Person, Budget +take/−give, Budget month, Equal month (opposite equal Budget in another month), Actual optional; both Budget and Actual shown in each record. Budget balance and Actual balance shown per person and total (Loan tab + End Balance window). Previous month shown in End Balance (◀ chip + list) and its Loan can be adjusted there unless frozen. Backup/Excel bridge stay removed; entries/equations/sync otherwise unchanged.
 
 > **v237:** Backup and Excel-main (BDG) Settings removed at Aafir's request — Settings is back to Account / Theme / Text size / Amounts / Start tab / Notifications / Change password, the backup reminder no longer appears, and the Money "Backup (JSON)" button is gone (This month CSV kept). No Microsoft/OneDrive live sync. Entries/equations/sync/rules otherwise unchanged — same app as before.
 >
