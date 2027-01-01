@@ -1,5 +1,6 @@
-# Our Family Basket — v248 (0.57 variance fixed)
+# Our Family Basket — v249 (Adjustment is not tally)
 
+> **v249:** Budget Adjustment amount is not the tally. Adjustment = Budget-vs-Actual variance each month (pending until freeze); Tally = bank in hand vs recorded Actual (Excel Actual row 8). While last month's adjustment was pending, the freeze gate kept it out of this month's starting, so Actual End — and therefore the tally — falsely carried the pending adjustment amount. Tally now uses the real Actual chain (pending carry added back for tally only); starting, budget and freeze gate unchanged. Tally is 0 when everything is recorded, whatever the adjustment amount is.
 > **v248:** False 0.57 variance fixed. Excel Budget transfer rows mirror Actual (135/136/139, bank charges included), but Bank Transfer (Manual) kept budget 0 — a manual/internal charge of 0.57 sat in Actual only, showing as Budget-vs-Actual variance (and tally via next month starting). Manual budget now mirrors its actual unless a nonzero manual budget was typed. Actual, End Balance actual and bank balances unchanged; Budget End moves by the manual amount so variance/tally clear.
 > **v247:** Budget Adjustment variance only, freeze when fixed (see below).
 

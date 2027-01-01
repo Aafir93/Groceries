@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v248";
+const APP_VERSION = "v249";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -10567,6 +10567,24 @@ function tallyVariance() {
   for (const k of availableMoneyMonths())
     if (/^\d{4}-\d{2}$/.test(k) && k >= cur)
       ends += all[k]?.comp[5]?.actual || 0;
+  // v249: Budget Adjustment != Tally. Adjustment is Budget-vs-
+  // Actual variance; Tally is bank-in-hand vs recorded Actual.
+  // While last month's adjustment is pending (not frozen), the
+  // gate keeps it out of this month's starting, so this month's
+  // Actual End is lower/higher by exactly that pending amount
+  // and the tally falsely carried it (tally looked like the
+  // adjustment, or off by it). Excel Actual row 8 uses the real
+  // Actual chain (starting = last month Real End), so add the
+  // pending carry back for the tally only — starting/budget
+  // display and the freeze gate are unchanged. Tally is then 0
+  // when everything is recorded, whatever the adjustment is.
+  const prev = shiftMonth(cur, -1);
+  if (!isFutureMonth(prev) && all[prev] &&
+      !isAdjustmentConfirmed(prev) &&
+      !state.monthPlans[cur]?.startingOverride) {
+    const pe = all[prev].comp[5] || { budget: 0, actual: 0 };
+    ends += (pe.actual || 0) - (pe.budget || 0);
+  }
   // Transfers adjust both bank accounts AND the Money rows by
   // the same amount (v41), so Variance is naturally 0 when
   // balances match the sheet/import — no offset needed. Only
