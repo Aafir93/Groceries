@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v241";
+const APP_VERSION = "v242";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -358,19 +358,22 @@ const mnySigned = (n, suffix = "") => {
   return (v > 0 ? "+" : "") + money(v) + suffix;
 };
 
-// v241: Ledger amounts always show 2 decimals, even when
-// Amounts setting is Whole — decimal transfer input must be seen.
+// v242: Ledger transfer amounts show the FULL decimal typed
+// (no rounding to 2), min 2 decimals, even when Amounts is Whole.
+const cleanDecimal = (n) => Number((Number(n) || 0).toFixed(10));
+const fmtFullDecimal = (n) => cleanDecimal(n)
+  .toLocaleString(undefined,
+    { minimumFractionDigits: 2, maximumFractionDigits: 10 });
 const mny2 = (n, suffix = "") => {
-  const v = Math.round((Number(n) || 0) * 100) / 100;
-  const t = v.toLocaleString(undefined,
-    { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + suffix;
+  const v = cleanDecimal(n);
+  const t = fmtFullDecimal(v) + suffix;
   return v < 0 ? `<span class="neg">${t}</span>` : t;
 };
 
 // ---------- easy flexible input (v23) ----------
 // Amounts accept commas/spaces, +/-, and k suffix: "1,500", "2.5k",
 // "-300", "+45.50". Returns NaN for anything else.
-function parseAmountInput(raw) {
+function parseDecimalInput(raw) {
   if (typeof raw === "number") return raw;
   let s = String(raw ?? "").trim()
     .replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
@@ -378,27 +381,22 @@ function parseAmountInput(raw) {
   if (!s) return NaN;
   let mult = 1;
   if (/[kK]$/.test(s)) { mult = 1000; s = s.slice(0, -1); }
-  // Decimal comma too (10,50 = 10.50); 1,500 stays thousands.
-  if (!s.includes(".") && /^[+-]?\d+,\d{1,2}$/.test(s))
+  // Decimal comma too (10,50 / 10,1234 = decimal);
+  // exactly 3 digits after comma stays thousands (1,500).
+  if (!s.includes(".") && /^[+-]?\d+,\d{1,2}$/.test(s) ||
+      !s.includes(".") && /^[+-]?\d+,\d{4,}$/.test(s))
     s = s.replace(",", ".");
   else s = s.replace(/,/g, "");
   if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(s)) return NaN;
-  return Math.round(Number(s) * mult * 100) / 100;
+  return cleanDecimal(Number(s) * mult);
 }
-// v241: exchange rate keeps up to 4 decimals (88.1234), unlike
-// amounts which round to 2. Ledger transfer amount/rate/charges
-// all accept decimal input.
-function parseRateInput(raw) {
-  const v = parseAmountInput(String(raw ?? "").replace(/,/g, (m, off, str) =>
-    !str.includes(".") && /^\d{1,4}$/.test(str.slice(off + 1)) &&
-    str.indexOf(",") === str.lastIndexOf(",") ? "." : ""));
-  if (!Number.isFinite(v)) return NaN;
-  const s = String(raw ?? "").trim().replace(/\s+/g, "");
-  const dec = s.includes(".") ? s.split(".")[1] : s.includes(",") ? s.split(",")[1] : "";
-  if (!dec || dec.length <= 2) return v;
-  const n = Number(s.replace(",", "."));
-  return Number.isFinite(n) ? Math.round(n * 10000) / 10000 : v;
+function parseAmountInput(raw) {
+  const v = parseDecimalInput(raw);
+  return Number.isFinite(v) ? Math.round(v * 100) / 100 : v;
 }
+// v242: transfer amount / rate / charges keep the FULL decimal
+// typed — no rounding to 2 (or 4 for rate).
+function parseRateInput(raw) { return parseDecimalInput(raw); }
 // Fuzzy name score: exact > prefix > word-prefix > includes >
 // subsequence ("chkn" -> Chicken). -1 = no match.
 function fuzzyScore(query, name) {
@@ -9363,14 +9361,21 @@ async function quickAddMoneyItem({ ym, name, group, type, row,
   if (!guardMonthOpen(ym)) return null;
   const cur = currency === "LKR" ? "LKR" : "SAR";
   const useRate = Number(rate) > 0 ? Number(rate) : slRate();
-  const amt = cur === "LKR" ? lkrToSar(amount, useRate) : round2(amount);
+  const fullDecimal = row === 136 ||
+    customKey === BANK_TRANSFER_MANUAL_KEY ||
+    customKey === INTERNAL_CHARGE_KEY;
+  const amt = cur === "LKR" && !fullDecimal
+    ? lkrToSar(amount, useRate)
+    : fullDecimal ? cleanDecimal(amount) : round2(amount);
   if (!Number.isFinite(amt)) { toast("Please enter a valid amount"); return null; }
   if (!/^\d{4}-\d{2}$/.test(ym)) {
     toast("Quick-add works in a calendar month — open that month first.");
     return null;
   }
-  const delta = mode === "set" ? round2(amt - (Number(currentActual) || 0))
-                               : amt;
+  const delta = mode === "set"
+    ? (fullDecimal ? cleanDecimal(amt - (Number(currentActual) || 0))
+                   : round2(amt - (Number(currentActual) || 0)))
+    : amt;
   if (!delta) {
     toast(mode === "set" ? "Actual is already " + money(amt)
                          : "Enter an amount to add");
@@ -10303,9 +10308,9 @@ const saudiFallback = (accts) =>
 // editing or deleting the entry reverses every account exactly.
 function transferDerived(fromId, toId, amount, rate, charges) {
   const from = accountById(fromId), to = accountById(toId);
-  const amt = Math.round((Number(amount) || 0) * 100) / 100;
+  const amt = cleanDecimal(amount);
   const chg = Number.isFinite(Number(charges))
-    ? Math.round(Number(charges) * 100) / 100 : 0;
+    ? cleanDecimal(charges) : 0;
   if (!from || !to || from.id === to.id || !(amt > 0) || chg < 0)
     return null;
   const toSl = to.id === "sl-bank", fromSl = from.id === "sl-bank";
@@ -10316,20 +10321,18 @@ function transferDerived(fromId, toId, amount, rate, charges) {
   let received;
   if (from.currency === to.currency) received = amt;
   else if (!(r > 0)) return null;
-  else received = toSl ? Math.round(amt * r * 100) / 100
-                       : Math.round(amt / r * 100) / 100;
+  else received = cleanDecimal(toSl ? amt * r : amt / r);
   // LKR charges convert at the manual rate (his conversion
   // rule), so Total in hand and End Balance move together.
   const chargesSar = from.currency === "LKR"
-    ? Math.round(chg / slRate() * 100) / 100 : chg;
+    ? cleanDecimal(chg / slRate()) : chg;
   return {
     sub: toSl ? "To SL" : fromSl ? "From SL" : "Between accounts",
     amount: amt, receivedAmount: received,
     sarSent: toSl ? amt : fromSl ? -received : null,
     lkrReceived: toSl ? received : fromSl ? -amt : null,
     slLedger: toSl || fromSl,
-    rate: from.currency === to.currency ? null
-      : Math.round(r * 10000) / 10000,
+    rate: from.currency === to.currency ? null : cleanDecimal(r),
     charges: chg, chargesSar,
     chargesCurrency: from.currency };
 }
@@ -10344,7 +10347,7 @@ function transferDerived(fromId, toId, amount, rate, charges) {
 // it counts in Money + ledger, accounts do not move yet, and
 // Bank prompts to select the account.
 function manualTransferDeltaEntry(ym, row, delta, note) {
-  const d = round2(delta);
+  const d = cleanDecimal(delta);
   if (!d) return null;
   const now = new Date();
   const date = ym === currentMonthKey() ? Date.now()
@@ -10359,8 +10362,8 @@ function manualTransferDeltaEntry(ym, row, delta, note) {
       pendingAccountLink: true, manualMoneyRow: 136 }
     : {
       type: "transfer", group: "transfer", sub: "To SL",
-      amount: d, receivedAmount: round2(d * rate),
-      sarSent: d, lkrReceived: round2(d * rate),
+      amount: d, receivedAmount: cleanDecimal(d * rate),
+      sarSent: d, lkrReceived: cleanDecimal(d * rate),
       rate, charges: 0, chargesSar: 0, chargesCurrency: "SAR",
       fromAccount: null, toAccount: "sl-bank", slLedger: true,
       pendingAccountLink: true, manualMoneyRow: 135 };
@@ -10377,7 +10380,7 @@ function manualTransferDeltaEntry(ym, row, delta, note) {
 }
 async function setManualTransferActual(ym, row, value) {
   const cur = moneySummary(ym).comp[row]?.actual || 0;
-  const delta = round2((Number(value) || 0) - cur);
+  const delta = cleanDecimal((Number(value) || 0) - cur);
   if (!delta) { toast("Transfer actual is already " + money(cur)); return; }
   manualTransferDeltaEntry(ym, row, delta);
   render();
@@ -10399,7 +10402,7 @@ async function setBankTransferManualBudget(ym, value) {
   await saveMonthPlan(ym);
 }
 function addBankTransferManualEntry({ ym, amount, date, note }) {
-  const amt = round2(amount);
+  const amt = cleanDecimal(amount);
   if (!amt || !Number.isFinite(amt)) return null;
   const when = Number(date) || Date.now();
   if (!guardMonthOpen(monthKeyOf(when))) return null;
@@ -10422,7 +10425,7 @@ function addBankTransferManualEntry({ ym, amount, date, note }) {
 // entry log still explains the change (like quick-add Set).
 function setBankTransferManualActualTotal(ym, value) {
   const cur = moneySummary(ym).bankTransferManual.actual;
-  const delta = round2((Number(value) || 0) - cur);
+  const delta = cleanDecimal((Number(value) || 0) - cur);
   if (!delta) { toast("Bank Transfer (Manual) actual is already " +
     money(cur)); return null; }
   const now = new Date();
@@ -10576,7 +10579,7 @@ function transferMovementTotal(acctId) {
     if (e.toAccount === acctId)
       move += Number(e.receivedAmount ?? e.amount) || 0;
   }
-  return Math.round(move * 100) / 100;
+  return cleanDecimal(move);
 }
 function accountBalance(acct) {
   // v67: EVERY app transfer adjusts BOTH accounts immediately,
@@ -10592,7 +10595,7 @@ function accountBalance(acct) {
   // later transfer edits/deletes still reverse exactly.
   const bal = anchorNumber(acct.anchorBalance) +
     transferMovementTotal(acct.id);
-  return Math.round(bal * 100) / 100;
+  return cleanDecimal(bal);
 }
 async function saveAccounts() {
   if (DEMO_MODE) { demoStore.save(); render(); setSaveIndicator("✓ Saved", "saved", 1800); return; }
@@ -10649,8 +10652,8 @@ async function setAccountBalance(id, value) {
     emoji: prev.emoji || meta.emoji || "🏦",
     // Store opening anchor so displayed balance = typed value
     // exactly, with existing transfers still counted on top.
-    anchorBalance: Math.round(((Number(value) || 0) -
-      transferMovementTotal(id)) * 100) / 100,
+    anchorBalance: cleanDecimal((Number(value) || 0) -
+      transferMovementTotal(id)),
     anchorDate: Date.now() };
   state.accounts = [...saved.filter((a) => a.id !== id), edited];
   state.accountsLoaded = true;
@@ -10851,7 +10854,7 @@ function slTransferLedgerHtml(ym) {
     const amountText = r.manualExpense
       ? mny2(r.sar, " SAR")
       : isSl
-        ? `${mny2(r.sar, " SAR")} × ${r.rate ? String(Math.round(r.rate*10000)/10000) : "—"} = ${mny2(r.lkr, " LKR")}${r.charges ? ` · charges ${mny2(r.charges, " SAR")}` : ""}`
+        ? `${mny2(r.sar, " SAR")} × ${r.rate ? fmtFullDecimal(r.rate) : "—"} = ${mny2(r.lkr, " LKR")}${r.charges ? ` · charges ${mny2(r.charges, " SAR")}` : ""}`
         : `${mny2(r.sar, " SAR")}${r.charges ? ` · charges ${mny2(r.charges, " SAR")}` : ""}`;
     const dateText = r.undated ? "⚠️ No date"
       : new Date(e.date).toLocaleDateString(undefined,
@@ -10875,7 +10878,7 @@ function slTransferLedgerHtml(ym) {
       <label>From <select data-transfer-field="fromAccount">${opts(fromSel, accountOptionsWith(toSel === "sl-bank" ? saudi : accountList(), fromSel), true)}</select></label>
       <label>To <select data-transfer-field="toAccount">${opts(toSel, accountOptionsWith(fromSel === "sl-bank" ? saudi : accountList(), toSel), false)}</select></label>
       <label>Amount <input type="text" data-transfer-field="amount" data-amount-input inputmode="decimal" autocomplete="off" placeholder="0.00" value="${esc(e.amount ?? "")}"></label>
-      <label>Rate <input type="text" data-transfer-field="rate" data-amount-input inputmode="decimal" autocomplete="off" placeholder="0.0000" value="${esc(e.rate ?? slRate())}"></label>
+      <label>Rate <input type="text" data-transfer-field="rate" data-amount-input inputmode="decimal" autocomplete="off" placeholder="Full decimal" value="${esc(e.rate ?? slRate())}"></label>
       <label>Charges <input type="text" data-transfer-field="charges" data-amount-input inputmode="decimal" autocomplete="off" placeholder="0.00" value="${esc(e.charges ?? 0)}"></label>
       <label>Date <input data-transfer-field="date" type="date" value="${esc(Number(e.date) ? dateInputValue(e.date) : "")}"></label>
       <button type="button" class="icon-btn" data-del-transfer="${esc(e.id)}" aria-label="Delete transfer">🗑️</button>
@@ -10883,7 +10886,7 @@ function slTransferLedgerHtml(ym) {
   };
   return `<div class="card accounts-card sl-ledger">
     <div class="budget-head"><span>🔁 Ledger (${visible.length})</span>
-    <span class="meta">Avg ${L.avgRate ? L.avgRate.toFixed(2) : "—"} · Rate ${slRate()}</span></div>
+    <span class="meta">Avg ${L.avgRate ? fmtFullDecimal(L.avgRate) : "—"} · Rate ${slRate()}</span></div>
     <div class="living-toggle ledger-scope" role="group" aria-label="Ledger scope">
       <button type="button" data-ledger-scope="month" class="${showAll ? "" : "active"}">📅 Month (${allRows.filter((r) => r.ym === ym || r.undated || !r.ym).length})</button>
       <button type="button" data-ledger-scope="all" class="${showAll ? "active" : ""}">🧾 All (${allRows.length})</button>
@@ -10891,9 +10894,9 @@ function slTransferLedgerHtml(ym) {
     
     ${visible.length ? visible.map(row).join("") : ``}
     <div class="account-row account-total"><span class="account-name">SL month</span>
-      <span class="account-bal">${mny2(L.month.sar, " SAR")} · ${mny2(L.month.lkr, " LKR")} · ${L.monthAvg ? L.monthAvg.toFixed(2) : "—"}</span></div>
+      <span class="account-bal">${mny2(L.month.sar, " SAR")} · ${mny2(L.month.lkr, " LKR")} · ${L.monthAvg ? fmtFullDecimal(L.monthAvg) : "—"}</span></div>
     <div class="account-row account-total"><span class="account-name">SL final / Avg</span>
-      <span class="account-bal">${mny2(L.all.sar, " SAR")} · ${L.avgRate ? L.avgRate.toFixed(2) : "—"} LKR/SAR</span></div>
+      <span class="account-bal">${mny2(L.all.sar, " SAR")} · ${L.avgRate ? fmtFullDecimal(L.avgRate) : "—"} LKR/SAR</span></div>
     <div class="account-row"><span class="account-name">SL balance</span>
       <span class="account-bal">${mny2(L.all.lkr, " LKR")} · balance ${L.finalSlLkr == null ? "—" : mny2(L.finalSlLkr, " LKR") + " ≈ " + mny2(slSarEquivalent(L.finalSlLkr), " SAR at manual rate " + slRate())}</span></div>
   </div>`;
@@ -14718,7 +14721,7 @@ function bindMoney() {
       if (!e) { render(); return; }
       const get = (n) => rowEl.querySelector(
         `[data-manual-ledger-field="${n}"]`)?.value;
-      const amount = parseAmountInput(get("amount"));
+      const amount = parseDecimalInput(get("amount"));
       const dateVal = get("date");
       const newDate = dateVal
         ? new Date(dateVal + "T12:00:00").getTime() : e.date;
@@ -14728,8 +14731,8 @@ function bindMoney() {
       if (Number(e.date) > 0 &&
           !guardMonthOpen(monthKeyOf(e.date))) { render(); return; }
       if (!guardMonthOpen(monthKeyOf(newDate))) { render(); return; }
-      const patch = { amount: round2(amount),
-        amountSar: round2(amount), amountOriginal: round2(amount),
+      const patch = { amount, amountSar: amount,
+        amountOriginal: amount,
         date: newDate, note: String(get("note") || "").trim() };
       const before = captureUndoPatch({ docs: { money: [e.id] } });
       Object.assign(e, patch);
@@ -14766,9 +14769,9 @@ function bindMoney() {
       const get = (n) => rowEl.querySelector(`[data-transfer-field="${n}"]`)?.value;
       const fromId = get("fromAccount") || null;
       const toId = get("toAccount") || "sl-bank";
-      const amount = parseAmountInput(get("amount"));
+      const amount = parseDecimalInput(get("amount"));
       const rate = parseRateInput(get("rate"));
-      const charges = parseAmountInput(get("charges")) || 0;
+      const charges = parseDecimalInput(get("charges")) || 0;
       const dateVal = get("date");
       const newDate = dateVal
         ? new Date(dateVal + "T12:00:00").getTime() : e.date;
@@ -14790,8 +14793,8 @@ function bindMoney() {
           pendingAccountLink: false, sub: "SL Bank Charge" };
       } else {
         const r = rate > 0 ? rate : slRate();
-        patch = { amount, receivedAmount: round2(amount * r),
-          sarSent: amount, lkrReceived: round2(amount * r), rate: r,
+        patch = { amount, receivedAmount: cleanDecimal(amount * r),
+          sarSent: amount, lkrReceived: cleanDecimal(amount * r), rate: r,
           charges, chargesSar: charges, chargesCurrency: "SAR",
           fromAccount: null, toAccount: "sl-bank",
           pendingAccountLink: true };
@@ -14861,13 +14864,13 @@ function bindMoney() {
     el.addEventListener("change", async () => {
       const e = state.money.find((x) => x.id === el.dataset.btManualAmt);
       if (!e || !guardMonthOpen(monthKeyOf(e.date))) { render(); return; }
-      const value = parseAmountInput(el.value);
+      const value = parseDecimalInput(el.value);
       if (!Number.isFinite(value)) {
         toast("Please enter a valid amount"); render(); return;
       }
       const before = captureUndoPatch({ docs: { money: [e.id] } });
-      const patch = { amount: round2(value),
-        amountSar: round2(value), amountOriginal: round2(value) };
+      const patch = { amount: value, amountSar: value,
+        amountOriginal: value };
       Object.assign(e, patch);
       pushUndoEntry("Bank Transfer (Manual) edit", before);
       render();
@@ -14895,7 +14898,7 @@ function bindMoney() {
     btForm.addEventListener("submit", (event) => {
       event.preventDefault();
       const d = btSync();
-      const amount = parseAmountInput(d.amount);
+      const amount = parseDecimalInput(d.amount);
       if (!Number.isFinite(amount) || !amount) {
         toast("Please enter the manual amount"); return;
       }
@@ -15214,8 +15217,11 @@ function bindMoney() {
     formEl.addEventListener("input", syncDraft);
     formEl.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const amount = parseAmountInput(
-        formEl.querySelector(".quick-amount")?.value);
+      const amount = (Number(formEl.dataset.quickRow) === 136 ||
+          formEl.dataset.quickCustom === BANK_TRANSFER_MANUAL_KEY ||
+          formEl.dataset.quickCustom === INTERNAL_CHARGE_KEY)
+        ? parseDecimalInput(formEl.querySelector(".quick-amount")?.value)
+        : parseAmountInput(formEl.querySelector(".quick-amount")?.value);
       if (!Number.isFinite(amount)) {
         toast("Please enter the amount");
         formEl.querySelector(".quick-amount")?.focus();
@@ -15438,16 +15444,16 @@ function bindMoney() {
     const updatePreview = () => {
       const from = accountById(state.moneyForm.fromAccount);
       const to = accountById(state.moneyForm.toAccount);
-      const amt = parseAmountInput(tpAmount?.value || "") || 0;
+      const amt = parseDecimalInput(tpAmount?.value || "") || 0;
       const rate = parseRateInput(tpRate?.value || "") || slRate();
-      const chg = parseAmountInput(tpCharges?.value || "") || 0;
+      const chg = parseDecimalInput(tpCharges?.value || "") || 0;
       if (!from || !to || from.currency === to.currency) return;
       const derived = amt > 0
         ? transferDerived(from.id, to.id, amt, rate, chg) : null;
       tpPreview.textContent = derived
-        ? `${from.name} −${money(amt + chg)} ${from.currency} ` +
-          `(sent ${money(amt)} + charges ${money(chg)}) · ` +
-          `${to.name} +${money(derived.receivedAmount)} ${to.currency} · ` +
+        ? `${from.name} −${fmtFullDecimal(amt + chg)} ${from.currency} ` +
+          `(sent ${fmtFullDecimal(amt)} + charges ${fmtFullDecimal(chg)}) · ` +
+          `${to.name} +${fmtFullDecimal(derived.receivedAmount)} ${to.currency} · ` +
           `rate 1 SAR = ${rate} LKR`
         : `Enter ${from.currency} amount — rate 1 SAR = ${rate} LKR` +
           (to.id === "sl-bank"
@@ -15501,7 +15507,9 @@ function bindMoney() {
   const form = $("#money-form");
   if (form) form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const amount = parseAmountInput($("#money-amount").value);
+    const amount = state.moneyForm.type === "transfer"
+      ? parseDecimalInput($("#money-amount").value)
+      : parseAmountInput($("#money-amount").value);
     if (!Number.isFinite(amount) || amount <= 0) {
       toast("Please enter the amount"); return;
     }
@@ -15514,9 +15522,9 @@ function bindMoney() {
         sub: state.moneyForm.sub, direction: state.moneyForm.direction,
         fromAccount: state.moneyForm.fromAccount,
         toAccount: state.moneyForm.toAccount,
-        rate: $("#money-rate") ? parseAmountInput($("#money-rate").value) : null,
+        rate: $("#money-rate") ? parseRateInput($("#money-rate").value) : null,
         charges: $("#money-charges")
-          ? parseAmountInput($("#money-charges").value) : null,
+          ? parseDecimalInput($("#money-charges").value) : null,
         amount, date, note: $("#money-note").value,
         currency: $("#money-currency")?.value || "SAR" });
       if (!saved) {
@@ -15560,9 +15568,9 @@ function bindMoney() {
             formEl.querySelector('[name="fromAccount"]')) {
           const fromId = get("fromAccount"), toId = get("toAccount");
           const derived = transferDerived(fromId, toId,
-            parseAmountInput(get("amount")),
+            parseDecimalInput(get("amount")),
             parseRateInput(get("rate")),
-            parseAmountInput(get("charges")));
+            parseDecimalInput(get("charges")));
           if (!derived) return null; // invalid — keep editing
           Object.assign(patch, derived,
             { fromAccount: fromId, toAccount: toId,

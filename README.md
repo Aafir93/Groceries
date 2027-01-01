@@ -1,4 +1,6 @@
-# Our Family Basket — v241 (Ledger transfer decimal input)
+# Our Family Basket — v242 (Transfer full decimal, no rounding)
+
+> **v242:** Transfer Amount, Rate and Charges keep the FULL decimal typed (e.g. 100.123456, rate 88.123456, charges 0.57123) — no rounding to 2 decimals in Record Transfer, Ledger edit, manual transfer or balances; Ledger shows full decimal. Money totals still display 2 decimals.
 
 > **v241:** Ledger transfer Amount, Rate and Charges accept decimal input (e.g. 100.50, charges 0.57, rate 88.1234) — decimal keypad, decimal comma (10,50) also accepted, and Ledger amounts always show 2 decimals even if Amounts is set to Whole. Entries/equations/sync otherwise unchanged.
 >
