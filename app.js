@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v316";
+const APP_VERSION = "v317";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -148,6 +148,7 @@ const state = {
   accessGrants: [], accessRequests: [], accessLoadedFor: null,
   accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, // v299-v301 email access + My Will
   showShare: false, previewPerson: "", previewTab: "",
+  sharingTab: "loan", // v317 sharing-link tab shown in window
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
   moneyQuickMode: "add", moneyQuickCurrency: "SAR", moneyQuickRate: null,   // search quick-add: "add" on top | "set" total
@@ -4345,17 +4346,22 @@ function willView() {
     : `<label class="field">${label}
         <input data-will-field="${k}" value="${esc(w[k] || "")}"
           ${k === "date" ? `type="date"` : ""} placeholder="—"></label>`;
+  // v317: ✍️ Note lives here in My Will (removed from the
+  // Sharing window); it still saves live to the shared Loan.
   return `<div class="card form-grid">
-    <div class="section-label" style="margin:0">📜 My Will</div>
+    <div class="section-label" style="margin:0">📜 My Will
+      <span class="tab-kind own">👑 My own tab</span></div>
     ${state.moneyLoaded || DEMO_MODE ? WILL_FIELDS.map(field).join("") +
       `<small class="hint">${w.updatedAt
         ? "Last updated " + esc(new Date(w.updatedAt).toLocaleString())
         : "Not saved yet"}</small>`
       : `<p class="hint">Loading…</p>`}
+    ${willNoteHtml()}
   </div>`;
 }
 let willSaveTimer = null;
 function bindWill() {
+  bindWillNote();
   $$("[data-will-field]").forEach((el) => {
     el.addEventListener("input", () => {
       state.will = { ...(state.will || {}),
@@ -5302,7 +5308,8 @@ function previewView() {
     <div class="loan-share-view-card preview-card">
       <h1>${tab === "groceries"
         ? "🛒 Groceries &amp; Dine Out"
-        : "🤝 Aafir's Shared Summary"}</h1>
+        : "🤝 Aafir's Shared Summary"}
+        <span class="tab-kind shared">🔗 Sharing copy</span></h1>
       <p class="hint">✓ ${esc(who)}</p>
       ${keys.length ? `<div class="share-tabs" role="tablist">
         ${ACCESS_TAB_DEFS.filter(([k]) => tabs[k])
@@ -5326,6 +5333,88 @@ function bindPreview() {
     void loadAccessControl(true);
   });
   // Shared Dashboard month selector, same as their link.
+  $$("[data-share-month]").forEach((b) => b.onclick = () => {
+    loanShareViewerMonth = b.dataset.shareMonth;
+    loanShareMonthPickerOpen = false;
+    loanShareMonthPickerYear = null; render();
+  });
+  $$("[data-share-month-picker]").forEach((b) =>
+    b.onclick = () => {
+      loanShareMonthPickerOpen = !loanShareMonthPickerOpen;
+      if (loanShareMonthPickerOpen)
+        loanShareMonthPickerYear = null;
+      render();
+    });
+  $$("[data-share-month-year]").forEach((b) => b.onclick = () => {
+    loanShareMonthPickerYear =
+      Number(b.dataset.shareMonthYear) || null; render();
+  });
+  $$("[data-share-month-delta]").forEach((b) => b.onclick = () => {
+    const shared = loanShareSharedClean(
+      loanShareSharedData(computeAllMonths()));
+    const keys = (shared?.dashboard?.months || [])
+      .map((m) => m.month);
+    const cur = keys.includes(loanShareViewerMonth)
+      ? loanShareViewerMonth : shared?.dashboard?.month;
+    const target = keys[keys.indexOf(cur) +
+      Number(b.dataset.shareMonthDelta)];
+    if (!target) return;
+    loanShareViewerMonth = target;
+    loanShareMonthPickerOpen = false;
+    loanShareMonthPickerYear = null; render();
+  });
+}
+
+// v317: differentiate the two kinds of tab, inside the
+// Sharing window (they were not there before):
+//  👑 My own tabs = owner's ACTUAL tabs (top of app).
+//  🔗 Sharing link tabs = the COPY tabs on the shared
+//     link, same order/format as the link itself — Loan
+//     first, Pending Loan Summary table + Note, exactly
+//     as the approved person sees it. Tap a link tab to
+//     see that copy here. Groceries is workspace, no link.
+function sharingTabBodyHtml(tab) {
+  const all = computeAllMonths();
+  const rows = loanShareRows(all);
+  const note = loanShareNoteHtml(state.loanShareNote);
+  if (tab === "dashboard")
+    return loanShareDashboardHtml(
+      loanShareSharedClean(loanShareSharedData(all)),
+      rows) + note;
+  if (tab === "will") return previewWillHtml(false);
+  if (OWNER_COPY_TABS.includes(tab))
+    return ownerCopyHtml(tab, ownerTabsSnapshot(null),
+      false, true);
+  return `<div class="share-sum-head">🤝 Aafir's Pending
+      Loan Summary</div>` + loanShareTableHtml(rows) + note;
+}
+function sharingTabsHtml() {
+  const tab = SHARED_COPY_TABS.includes(state.sharingTab)
+    ? state.sharingTab : "loan";
+  const labelOf = Object.fromEntries(ACCESS_TAB_DEFS);
+  return `<section class="sharing-card sharing-diff">
+    <div class="sharing-diff-label own">👑 My own tabs</div>
+    <div class="access-owner-tabs" aria-label="My own tabs">
+      ${ACCESS_TAB_DEFS.map(([, label]) =>
+        `<span>${label}</span>`).join("")}
+    </div>
+    <div class="sharing-diff-label shared">🔗 Sharing link tabs</div>
+    <div class="share-tabs sharing-link-tabs" role="tablist"
+      aria-label="Sharing link tabs">
+      ${SHARED_COPY_TABS.map((k) =>
+        `<button type="button" role="tab"
+          aria-selected="${tab === k}"
+          class="share-tab${tab === k ? " selected" : ""}"
+          data-sharing-tab="${k}">${labelOf[k]}</button>`).join("")}
+    </div>
+    <div class="sharing-link-body">${sharingTabBodyHtml(tab)}</div>
+  </section>`;
+}
+function bindSharingTabs() {
+  $$("[data-sharing-tab]").forEach((b) => b.onclick = () => {
+    state.sharingTab = b.dataset.sharingTab; render();
+  });
+  // Dashboard copy month selector, same as their link.
   $$("[data-share-month]").forEach((b) => b.onclick = () => {
     loanShareViewerMonth = b.dataset.shareMonth;
     loanShareMonthPickerOpen = false;
@@ -5432,11 +5521,6 @@ function sharePanelHtml() {
           <small>${esc(ownerEmail || "Owner")}</small></span>
         <span class="access-status owner">All tabs</span>
       </div>
-      <div class="access-owner-tabs" aria-label="Owner tabs">
-        <span>📊 Dashboard</span><span>🛒 Groceries</span>
-        <span>⛽ Petrol</span><span>💰 Money</span>
-        <span>🤝 Loan</span><span>🏦 Bank</span><span>📜 My Will</span>
-      </div>
     </div>` : "";
   return `<div class="share-window-backdrop" data-share-backdrop>
    <div class="card form-grid share-panel share-window" role="dialog"
@@ -5451,8 +5535,8 @@ function sharePanelHtml() {
     </div>
     ${state.sharedOnly ? "" : switcher}
     ${ownerRow}
-    ${owner ? accessControlHtml() + sharingLinkHtml() +
-        sharingNoteHtml()
+    ${owner ? sharingTabsHtml() + accessControlHtml() +
+        sharingLinkHtml()
       : `<div>${memberRows || `<p class="hint">Loading members…</p>`}</div>`}
     ${!owner && !state.sharedOnly ? `<div class="form-row">
         <button type="button" class="btn btn-small btn-ghost" data-leave-workspace>
@@ -5465,7 +5549,7 @@ function sharePanelHtml() {
    </div>
   </div>`;
 }
-function bindSharingNote() {
+function bindWillNote() {
   $$("[data-loan-share-note-edit]").forEach((b) => b.onclick = () => {
     state.loanShareNoteEditing = true;
     render();
@@ -5514,7 +5598,7 @@ function bindSharePanel() {
     if (e.target === b) closeShare();
   });
   bindAccessControl();
-  bindSharingNote();
+  bindSharingTabs();
   $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
     createLoanShareLink());
   $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>
@@ -18127,9 +18211,10 @@ function queueLoanShareNoteSave() {
     void saveLoanShareNote();
   }, 800);
 }
-// v315: Loan tab keeps no sharing information. People,
-// link and Note live in the Sharing window only.
-function sharingNoteHtml() {
+// v317: ✍️ Note editor is in the 📜 My Will tab only —
+// removed from the Sharing window. Same live save: the
+// shared Loan/Dashboard copy shows this text at the bottom.
+function willNoteHtml() {
   if (!isOwner()) return "";
   return `<section class="sharing-card sharing-note-card">
     <div class="sharing-card-head"><strong>✍️ Note</strong>

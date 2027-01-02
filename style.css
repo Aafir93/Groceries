@@ -4508,3 +4508,28 @@ html[data-theme="light"] .preview-chip.selected{background:#1d4ed8;border-color:
 /* v316: all owner tabs permission, one tap per person */
 .access-all-row{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}
 .access-all-row .btn{min-height:34px;border-radius:11px;padding:5px 10px;font-size:.74rem}
+
+/* v317: 👑 my own tabs vs 🔗 sharing link tabs.
+   Own = gold pills (actual tabs). Sharing link = teal
+   tab bar, same format as the shared link (Loan first). */
+.sharing-diff{gap:7px}
+.sharing-diff-label{font-size:.8rem;font-weight:900;letter-spacing:.02em}
+.sharing-diff-label.own{color:#92400e}
+.sharing-diff-label.shared{color:#0f766e;margin-top:4px}
+.sharing-diff .access-owner-tabs span{background:#fef3c7;color:#78350f;border:1.5px solid #f59e0b}
+.sharing-link-tabs{margin:0}
+.sharing-link-body{border:1.5px solid #14b8a6;border-radius:16px;padding:10px;background:var(--card);color:var(--ink);overflow-x:auto}
+.tab-kind{display:inline-block;vertical-align:middle;margin-left:6px;padding:3px 9px;border-radius:999px;font-size:.68rem;font-weight:900;letter-spacing:.02em}
+.tab-kind.own{background:#fef3c7;color:#78350f;border:1.5px solid #f59e0b}
+.tab-kind.shared{background:#ccfbf1;color:#115e59;border:1.5px solid #14b8a6}
+html[data-theme="dark"] .sharing-diff-label.own{color:#fcd34d}
+html[data-theme="dark"] .sharing-diff-label.shared{color:#5eead4}
+html[data-theme="dark"] .sharing-diff .access-owner-tabs span{background:#3a2f14;color:#fde68a;border-color:#b45309}
+html[data-theme="dark"] .sharing-link-body{background:#232b3a;color:#ffffff;border-color:#2dd4bf}
+html[data-theme="dark"] .tab-kind.own{background:#3a2f14;color:#fde68a;border-color:#b45309}
+html[data-theme="dark"] .tab-kind.shared{background:#123a36;color:#99f6e4;border-color:#2dd4bf}
+html[data-theme="light"] .sharing-link-body{background:#ffffff;color:#12233d}
+@media(max-width:380px){
+  .sharing-link-body{padding:8px;border-radius:14px}
+  .sharing-diff-label{font-size:.74rem}
+}
