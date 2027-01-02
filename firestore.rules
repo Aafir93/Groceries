@@ -97,9 +97,10 @@ service cloud.firestore {
         && m.get('will', '') in ['', 'view', 'edit'];
     }
     function validOwnerTabs(o) {
-      return o is map && o.size() <= 7
+      return o is map && o.size() <= 8
         && o.keys().hasOnly(['groceries', 'petrol', 'money',
-             'loan', 'bank', 'modifiedSummary', 'updatedAt']);
+             'loan', 'bank', 'modifiedSummary', 'modifiedLoan',
+             'updatedAt']);
     }
     function ownGrant(familyId) {
       return get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data;
@@ -119,6 +120,69 @@ service cloud.firestore {
         || (ownGrant(familyId).tabs.groceries == true
             && ownGrant(familyId).get('modes', {})
                  .get('groceries', 'edit') == 'edit');
+    }
+    // v322: ALL sharing tabs in ONE place, same as
+    // Groceries — original view in the main window.
+    // View = read original, Edit = write original.
+    // Old grant: loan meant Modified Loan only.
+    function tabGranted(familyId, tab) {
+      return hasOwnGrant(familyId) && (
+        tab == 'loan'
+          ? ownGrant(familyId).tabs.get('loan', false) == true
+            && 'modifiedLoan' in ownGrant(familyId).tabs
+          : tab == 'modifiedLoan'
+            ? ownGrant(familyId).tabs.get('modifiedLoan', false)
+                == true
+              || (ownGrant(familyId).tabs.get('loan', false)
+                    == true
+                  && !('modifiedLoan'
+                       in ownGrant(familyId).tabs))
+            : ownGrant(familyId).tabs.get(tab, false) == true);
+    }
+    function tabMode(familyId, tab) {
+      return tab == 'modifiedLoan'
+          && !('modifiedLoan'
+               in ownGrant(familyId).get('modes', {}))
+        ? ownGrant(familyId).get('modes', {}).get('loan', '')
+        : ownGrant(familyId).get('modes', {}).get(tab, '');
+    }
+    function tabCanView(familyId, tab) {
+      return tabGranted(familyId, tab);
+    }
+    function tabCanEdit(familyId, tab) {
+      return tabGranted(familyId, tab)
+        && (tabMode(familyId, tab) == 'edit'
+            || (tabMode(familyId, tab) == ''
+                && tab == 'groceries'));
+    }
+    function moneyCanRead(familyId) {
+      return (isOwner(familyId) && ownerSheetOk(familyId))
+        || tabCanView(familyId, 'petrol')
+        || tabCanView(familyId, 'money')
+        || tabCanView(familyId, 'loan')
+        || tabCanView(familyId, 'bank')
+        || tabCanView(familyId, 'will');
+    }
+    function moneyCanWrite(familyId, entryId) {
+      return (isOwner(familyId) && ownerSheetOk(familyId))
+        || (entryId == 'sys-will'
+            ? tabCanEdit(familyId, 'will')
+            : entryId == 'sys-accounts'
+              ? tabCanEdit(familyId, 'bank')
+                || tabCanEdit(familyId, 'money')
+              : entryId in ['sys-templates', 'sys-budgets']
+                ? tabCanEdit(familyId, 'money')
+                : entryId in ['sys-loan-share',
+                    'sys-modified-summary', 'sys-seed-version']
+                  ? false
+                  : tabCanEdit(familyId, 'money')
+                    || tabCanEdit(familyId, 'petrol')
+                    || tabCanEdit(familyId, 'loan')
+                    || tabCanEdit(familyId, 'bank'));
+    }
+    function groceriesCanRead(familyId) {
+      return isOwner(familyId) || !hasOwnGrant(familyId)
+        || tabCanView(familyId, 'groceries');
     }
     function validWillCopy(w) {
       return w is map && w.size() <= 10
@@ -230,7 +294,14 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.familyId == familyId
             && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.email == authEmail().lower()
             && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.active == true
-            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.groceries == true)
+            && (get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.get('groceries', false) == true
+                || get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.get('petrol', false) == true
+                || get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.get('money', false) == true
+                || get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.get('loan', false) == true
+                || get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.get('modifiedLoan', false) == true
+                || get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.get('modifiedSummary', false) == true
+                || get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.get('bank', false) == true
+                || get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.get('will', false) == true))
         // Self-leave: removes only yourself (not the owner).
         || (isMember(familyId)
             && resource.data.get('ownerUid', '') != request.auth.uid
@@ -247,31 +318,38 @@ service cloud.firestore {
       // (restore, price/shop edits) still work for members;
       // no client, old or new, can delete a catalogue doc.
       match /products/{productId} {
-        allow read: if isMember(familyId);
+        allow read: if isMember(familyId)
+          && groceriesCanRead(familyId);
         allow create, update: if isMember(familyId)
           && groceriesCanEdit(familyId);
         allow delete: if false;
       }
       match /items/{itemId} {
-        allow read: if isMember(familyId);
+        allow read: if isMember(familyId)
+          && groceriesCanRead(familyId);
         allow write: if isMember(familyId)
           && groceriesCanEdit(familyId);
       }
       match /history/{tripId} {
-        allow read: if isMember(familyId);
+        allow read: if isMember(familyId)
+          && groceriesCanRead(familyId);
         allow write: if isMember(familyId)
           && groceriesCanEdit(familyId);
       }
       match /dineout/{entryId} {
-        allow read: if isMember(familyId);
+        allow read: if isMember(familyId)
+          && groceriesCanRead(familyId);
         allow write: if isMember(familyId)
           && groceriesCanEdit(familyId);
       }
-      // Owner ONLY: transactions, month plans, separate budgets,
-      // templates. Editors get permission-denied here.
+      // v322 original tabs: owner, or the exact email the
+      // owner gave that tab — View reads, Edit writes.
+      // No grant for a money-backed tab = no Money data.
       match /money/{entryId} {
-        allow read, write: if isOwner(familyId)
-          && ownerSheetOk(familyId);
+        allow read: if isMember(familyId)
+          && moneyCanRead(familyId);
+        allow write: if isMember(familyId)
+          && moneyCanWrite(familyId, entryId);
       }
     }
 

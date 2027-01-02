@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v321";
+const APP_VERSION = "v322";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -149,7 +149,7 @@ const state = {
   accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, // v299-v301 email access + My Will
   showShare: false, previewPerson: "", previewTab: "",
   sharingTab: "modifiedLoan", // v320 tab shown in Sharing window
-  modifiedSummaryItems: null, // v321 owner-picked Money expense items
+  modifiedSummaryItems: null, // v322 owner-picked Money expense items
   modifiedSummaryAddOpen: false,
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
@@ -1783,10 +1783,11 @@ function installAuthListener() {
       const appUser = { uid: user.uid, username,
         email: user.email || "", emailVerified: !!user.emailVerified,
         displayName: user.displayName || "" };
-      if (loanShareTokenFromUrl(location.search, location.hash)) {
-        state.user = appUser;
-        loanShareViewerKey = "";
-        loanShareViewerBoot();
+      if (loanShareTokenFromUrl(location.search, location.hash) &&
+          !isOwnerSheetUser(appUser)) {
+        // v322: sharing link = main application window.
+        if (!state.user || state.user.uid !== user.uid)
+          enterApp(appUser);
         return;
       }
       if (!state.user || state.user.uid !== user.uid) {
@@ -1917,8 +1918,10 @@ function noteServerSnapshot(name) {
 // live listener masked dead Grocery/Dine Out/Money listeners
 // and PC updates never appeared on the phone.
 function expectedSyncNames() {
-  const names = ["family", "items", "history", "dineout"]; // v235 products cached
-  if (isOwner()) names.push("money");
+  const names = ["family"];
+  if (isOwner() || canViewSection("groceries"))
+    names.push("items", "history", "dineout");
+  if (isOwner() || moneyAccessMode()) names.push("money");
   return names;
 }
 function syncStaleNames(maxAgeMs = 45000) {
@@ -2388,10 +2391,16 @@ function subscribeAll(force = false) {
       failUnconfirmedWorkspace(fid);
     else scheduleListenerRetry("family", err);
   }));
-  void loadProducts(fid); // v235 cached catalogue, no listener
-  watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-  watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
-  watch("dineout", "dineout", (a, b) => (b.date || 0) - (a.date || 0));
+  // v322: grocery data only for Groceries access — a
+  // Loan/Money-only person gets no grocery listeners.
+  if (isOwner() || canViewSection("groceries")) {
+    void loadProducts(fid); // v235 cached catalogue
+    watch("items", "items", (a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    watch("history", "history", (a, b) => (b.date || 0) - (a.date || 0));
+    watch("dineout", "dineout", (a, b) => (b.date || 0) - (a.date || 0));
+  } else {
+    state.historyLoaded = true; state.dineoutLoaded = true;
+  }
   ensureMoneySubscription();
   // v232: replay pending entries as soon as workspace+auth are
   // known (pageshow/focus fired before login and did nothing).
@@ -2460,7 +2469,7 @@ function applyAccountsBackup(fid) {
 }
 async function loadAccounts(fid, attempt = 0) {
   if (DEMO_MODE || !fb || !fid || fid !== state.familyId ||
-      !isOwner()) return;
+      (!isOwner() && !moneyAccessMode())) return;
   if (attempt === 0 && accountsFetchInFlightFor === fid) return;
   const gen = ++accountsLoadGen;
   accountsFetchInFlightFor = fid;
@@ -2561,7 +2570,10 @@ async function maybeMigrateSystemDocs(fid, docs) {
 }
 function ensureMoneySubscription() {
   if (DEMO_MODE || !fb) return;
-  if (!isOwner()) {
+  // v322: a granted original tab (Petrol/Money/Loan/Bank/
+  // Will) loads the same original Money data as Groceries
+  // loads its list — View reads, Edit writes (rules enforce).
+  if (!isOwner() && !moneyAccessMode()) {
     if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
     return;
   }
@@ -3075,6 +3087,60 @@ function accessTabsWithModes(tabs, modes) {
 }
 const accessModeFor = (tabs, key) =>
   cleanAccessModes(tabs, tabs?.modes)[key] || "";
+// v322: ALL sharing tabs in ONE place, same as Groceries.
+// The sharing link opens the MAIN application window; every
+// granted tab is in the top tab bar and shows its ORIGINAL
+// view (Groceries, Petrol, Money, Loan, Bank, My Will) or
+// its modified view (Modified Loan / Modified Summary).
+// 👁 View = original view, editing locked. ✏️ Edit =
+// original view, editing saves the original data.
+const SECTION_ACCESS_KEY = { groceries: "groceries",
+  dineout: "groceries", food: "groceries", petrol: "petrol",
+  money: "money", loan: "loan", modifiedLoan: "modifiedLoan",
+  modifiedSummary: "modifiedSummary", bank: "bank",
+  will: "will" };
+const MONEY_ACCESS_TABS = ["petrol", "money", "loan", "bank",
+  "will"];
+function inSharedWorkspace() {
+  return !isOwner() && !!state.sharedGrant &&
+    state.familyId === state.sharedGrant.familyId;
+}
+function sharedAccessTabs() {
+  if (inSharedWorkspace())
+    return accessTabsWithModes(state.sharedGrant.tabs,
+      state.sharedGrant.modes);
+  if (!isOwner() && state.myAccessTabs &&
+      state.familyId && state.familyId !== state.user?.uid)
+    return state.myAccessTabs;
+  return null;
+}
+function sectionAccessMode(section) {
+  if (DEMO_MODE || isOwner()) return "edit";
+  const key = SECTION_ACCESS_KEY[section];
+  if (!key) return "";
+  const tabs = sharedAccessTabs();
+  if (tabs) return tabs.modes[key] || "";
+  // Member with no grant (old editor): Groceries Edit only.
+  return key === "groceries" ? "edit" : "";
+}
+const canViewSection = (s) => !!sectionAccessMode(s);
+const canEditSection = (s) => sectionAccessMode(s) === "edit";
+function firstSharedSection() {
+  const tabs = sharedAccessTabs();
+  if (!tabs) return "groceries";
+  const key = ACCESS_TAB_DEFS.map(([k]) => k)
+    .find((k) => tabs[k]);
+  return key === "groceries" ? "groceries" : key || "groceries";
+}
+function moneyAccessMode() {
+  if (DEMO_MODE || isOwner()) return "edit";
+  const tabs = sharedAccessTabs();
+  if (!tabs) return "";
+  if (MONEY_ACCESS_TABS.some((k) => tabs.modes[k] === "edit"))
+    return "edit";
+  return MONEY_ACCESS_TABS.some((k) => tabs.modes[k] === "view")
+    ? "view" : "";
+}
 // v312: this signed-in editor's own selected modes in the
 // workspace they are in. No grant (invite-code editor,
 // e.g. Selma before email access) = Groceries Edit, as
@@ -3093,19 +3159,27 @@ async function loadOwnAccessMode(fid) {
     const snap = await fb.fsMod.getDoc(fb.fsMod.doc(
       fb.db, "accessGrants", accessGrantId(fid, email)));
     if (state.familyId !== fid) return;
-    const modes = snap.exists() && snap.data().active !== false
-      ? cleanAccessModes(snap.data().tabs, snap.data().modes)
-      : null;
+    const grant = snap.exists() &&
+        snap.data().active !== false ? snap.data() : null;
+    const modes = grant
+      ? cleanAccessModes(grant.tabs, grant.modes) : null;
+    const tabs = grant
+      ? accessTabsWithModes(grant.tabs, grant.modes) : null;
+    if (grant && !state.sharedGrant)
+      state.sharedGrant = { id: snap.id, ...grant };
     if (JSON.stringify(modes) !==
-        JSON.stringify(state.myAccessModes || null)) {
+        JSON.stringify(state.myAccessModes || null) ||
+        JSON.stringify(tabs) !==
+        JSON.stringify(state.myAccessTabs || null)) {
       state.myAccessModes = modes;
+      state.myAccessTabs = tabs;
+      ensureMoneySubscription(); // v322 original tabs data
       render();
     }
   } catch (e) { ownAccessModeKey = ""; }
 }
 function groceriesReadOnly() {
-  return !isOwner() && !!state.myAccessModes &&
-    state.myAccessModes.groceries !== "edit";
+  return !isOwner() && !canEditSection("groceries");
 }
 function groceriesViewOnlyBlock(collection) {
   if (!["products", "items", "history", "dineout"]
@@ -3918,7 +3992,7 @@ async function saveAccessGrant(email, tabs, opts = {}) {
 }
 
 
-// v321: 📊 Modified Summary — a modified sharing tab.
+// v322: 📊 Modified Summary — a modified sharing tab.
 // Budget vs Expense summary ONLY for the Money expense
 // items the owner picks. Defaults: Living, Petrol, Rent,
 // Phone, Selma Requirement, Family Entertainment,
@@ -4189,6 +4263,7 @@ function ownerTabsSnapshot(existing) {
       tally: shared.dashboard?.tally ?? null,
       rate: shared.bank?.rate || 0, note: note("bank") },
     modifiedSummary: modifiedSummaryData(all),
+    modifiedLoan: { rows: loanShareRows(all).slice(0, 100) },
     updatedAt: Date.now() };
 }
 function cleanOwnerTabs(raw) {
@@ -4242,6 +4317,12 @@ function cleanOwnerTabs(raw) {
       rate: num(b.rate),
       note: String(b.note || "").slice(0, 2000) } : null,
     modifiedSummary: cleanModifiedSummary(raw.modifiedSummary),
+    modifiedLoan: raw.modifiedLoan &&
+        Array.isArray(raw.modifiedLoan.rows)
+      ? { rows: raw.modifiedLoan.rows.slice(0, 100)
+          .filter((r) => r && r.name &&
+            !MODIFIED_LOAN_HIDDEN.has(
+              String(r.name).trim().toLowerCase())) } : null,
     updatedAt: num(raw.updatedAt) };
 }
 function ownerCopyHtml(tab, data, editable, disabled) {
@@ -4311,7 +4392,7 @@ async function syncOwnerTabsToGrants() {
       !state.moneyLoaded) return;
   const targets = (state.accessGrants || []).filter((g) =>
     OWNER_COPY_TABS.some((k) => g.tabs?.[k]) ||
-    g.tabs?.modifiedSummary);
+    g.tabs?.modifiedSummary || g.tabs?.modifiedLoan);
   if (!targets.length) return;
   const snap = ownerTabsSnapshot(null);
   const key = JSON.stringify({ ...snap, updatedAt: 0 }) +
@@ -4425,8 +4506,12 @@ async function claimGroceriesGrant(user) {
     if (!grant) return null;
     state.sharedGrant = grant;
     state.sharedOnly = true;
-    if (!grant.tabs?.groceries) return grant;
-    // Join the owner's Groceries only. Already a member
+    state.myAccessTabs = accessTabsWithModes(grant.tabs,
+      grant.modes);
+    state.myAccessModes = state.myAccessTabs.modes;
+    // v322: join the shared workspace for ANY granted tab —
+    // all tabs open in the main window, same as Groceries.
+    // Already a member
     // (e.g. Selma) must not re-join: the self-join update
     // is denied for members and used to drop them back
     // into their own empty sheet.
@@ -4800,6 +4885,7 @@ function resetWorkspaceData() {
   state.loanShareToken = null;
   state.accessGrants = []; state.accessRequests = [];
   state.accessLoadedFor = null; state.myAccessModes = null;
+  state.myAccessTabs = null;
   ownAccessModeKey = "";
   state.newItemDraft = null;
   state.workspaceLoading = false;
@@ -5344,6 +5430,9 @@ async function resolveFamily(user, options = {}) {
   }
   workspaceMembershipsUid = user.uid;
 
+  if (!isOwnerSheetUser(user) &&
+      loanShareTokenFromUrl(location.search, location.hash))
+    setOwnBudgetChoice(user.uid, false); // link = shared tabs
   const wantOwn = !isOwnerSheetUser(user) &&
     ownBudgetChoice(user.uid);
   const chosen = chooseProbedWorkspace(found,
@@ -5451,26 +5540,11 @@ async function enterApp(user, skipQuick = false) {
     ownBudgetChoice(user.uid);
   const approvedGrant = !DEMO_MODE
     ? await claimGroceriesGrant(user) : null;
-  if (approvedGrant && !approvedGrant.tabs?.groceries &&
-      !wantOwn) {
-    // Loan / Petrol / Money / Bank / Will only: shared
-    // copy by default — unless they chose My own budget.
-    // Never Aafir's owner sheet either way.
-    if (approvedGrant.shareToken) {
-      const q = new URLSearchParams({
-        loan: approvedGrant.shareToken,
-        family: approvedGrant.familyId,
-        owner: approvedGrant.ownerUid || "" });
-      location.replace(location.pathname + "?" + q.toString() +
-        "#loan=" + encodeURIComponent(approvedGrant.shareToken));
-      return;
-    }
-    renderLoanShareViewer([], null,
-      "✓ Approved email: " + normEmail(user.email) + " · " +
-        accessTabsSummary(accessTabsWithModes(
-          approvedGrant.tabs, approvedGrant.modes)),
-      "", null, accessTabsWithModes(
-        approvedGrant.tabs, approvedGrant.modes));
+  if (!approvedGrant && !isOwnerSheetUser(user) &&
+      loanShareTokenFromUrl(location.search, location.hash)) {
+    // Not approved for this link: request-access page only.
+    loanShareViewerKey = "";
+    loanShareViewerBoot();
     return;
   }
   if (wantOwn) setExplicitWorkspace(user.uid, user.uid);
@@ -5485,6 +5559,12 @@ async function enterApp(user, skipQuick = false) {
   else { state.familyId = "demo"; state.role = "owner"; }
   subscribeAll();
   if (isOwner()) void loadAccessControl();
+  // v322: sharing link / app link, same main window — land
+  // on the first tab given to this email.
+  if (approvedGrant && !wantOwn &&
+      state.familyId === approvedGrant.familyId &&
+      !canViewSection(state.section))
+    state.section = firstSharedSection();
   // v319: tapped My own budget — land on Money to build.
   if (linkParams.get("own") && wantOwn &&
       state.familyId === user.uid) state.section = "money";
@@ -5581,28 +5661,15 @@ async function openSharedTabs() {
   const g = state.sharedGrant;
   if (!g || !state.user) return;
   setOwnBudgetChoice(state.user.uid, false);
-  const tabs = accessTabsWithModes(g.tabs, g.modes);
-  // From their own budget, Groceries opens first; already
-  // in shared Groceries, the copy tabs open on the link.
-  if (tabs.groceries && state.familyId !== g.familyId) {
-    state.showShare = false;
+  state.showShare = false;
+  // v322: shared tabs are in the main window, same place
+  // as Groceries — never another window/link page.
+  if (state.familyId !== g.familyId)
     await switchWorkspace(g.familyId);
-    return;
+  if (state.familyId === g.familyId) {
+    state.section = firstSharedSection();
+    render();
   }
-  if (anySharedCopyTab(tabs) && g.shareToken) {
-    const q = new URLSearchParams({ loan: g.shareToken,
-      family: g.familyId, owner: g.ownerUid || "" });
-    location.href = location.pathname + "?" + q.toString() +
-      "#loan=" + encodeURIComponent(g.shareToken);
-    return;
-  }
-  if (tabs.groceries) {
-    state.showShare = false; state.section = "groceries";
-    render(); return;
-  }
-  renderLoanShareViewer([], null,
-    "✓ Approved email: " + normEmail(state.user.email) +
-      " · " + accessTabsSummary(tabs), "", null, tabs);
 }
 
 // v313: two things, separate. (1) Owner ACTUAL tabs —
@@ -6334,7 +6401,7 @@ async function handleLogout() {
   state.memberProfiles = {}; state.showShare = false;
   state.accessGrants = []; state.accessRequests = [];
   state.sharedOnly = false; state.sharedGrant = null;
-  state.myAccessModes = null;
+  state.myAccessModes = null; state.myAccessTabs = null;
   state.accessLoadedFor = null; state.accessError = "";
   state.accessRetryAt = 0; state.accessAttempts = 0; state.will = null;
   state.modifiedSummaryItems = null;
@@ -6805,6 +6872,7 @@ let segregationQueued = false;
 // category list. Idempotent; safe to call on every snapshot.
 const segregatedAttempted = new Set(); // v235
 async function segregateGroceries() {
+  if (!canEditSection("groceries")) return; // v322 View/no tab
   if (!DEMO_MODE && quotaBlocked()) return; // v235
   if (!state.user || !state.familyDocLoaded) return;
   if (!DEMO_MODE && !state.members.includes(state.user.uid)) return;
@@ -6896,10 +6964,16 @@ function bindInlineEdits(root = document) {
   $$("[data-inline]", root).forEach((el) => {
     el.classList.add("inline-editable");
     el.title = "Tap to edit";
-    el.onclick = (e) => { e.stopPropagation(); startInlineEdit(el); };
+    el.onclick = (e) => { e.stopPropagation();
+      if (!canEditSection(state.section)) {
+        toast("👁 View only"); return; }
+      startInlineEdit(el); };
   });
   $$("[data-rename-cat]", root).forEach((el) => {
-    el.onclick = (e) => { e.stopPropagation(); startCategoryRename(el); };
+    el.onclick = (e) => { e.stopPropagation();
+      if (!canEditSection(state.section)) {
+        toast("👁 View only"); return; }
+      startCategoryRename(el); };
   });
 }
 
@@ -8321,7 +8395,7 @@ async function saveBudget(value) {
 // Groceries/Dine Out collections — same card, same numbers.
 function foodPoolStatus(ym = selectedFoodMonth()) {
   const food = foodBreakdown(ym);
-  if (isOwner() && state.moneyLoaded) {
+  if ((isOwner() || moneyAccessMode()) && state.moneyLoaded) {
     const c = computePlanRows(ym, null);
     return { ...c.foodDetail, spent: c.foodDetail.actual,
              remaining: c.foodDetail.budget - c.foodDetail.actual };
@@ -8724,6 +8798,26 @@ function bindBudget() {
   });
 }
 
+// v322: modified tabs in the SAME main window / top tab
+// bar as Groceries and every original tab.
+function modifiedLoanView() {
+  const rows = state.moneyLoaded
+    ? loanShareRows(computeAllMonths())
+    : (cleanOwnerTabs(state.sharedGrant?.ownerTabs)
+        ?.modifiedLoan?.rows || []);
+  return `<div class="card"><div class="share-sum-head">🤝 Modified Loan</div>${
+    state.moneyLoaded || rows.length
+      ? loanShareTableHtml(rows)
+      : `<p class="hint">Loading…</p>`}</div>`;
+}
+function modifiedSummaryView() {
+  const data = state.moneyLoaded ? modifiedSummaryData()
+    : cleanOwnerTabs(state.sharedGrant?.ownerTabs)
+        ?.modifiedSummary;
+  return `<div class="card">${modifiedSummaryHtml(data,
+    isOwner())}</div>`;
+}
+
 // ============================================================
 //  Rendering
 // ============================================================
@@ -8747,13 +8841,13 @@ function render(opts) {
   // v64: restore saved tab/month once role is known (editor-safe),
   // before the editor guard below.
   applyPendingNavRestore();
-  // Editors never see Petrol/Money (Money rules enforce it
-  // server-side too; Petrol records live in Money).
+  // v322: shared person sees ONLY the tabs given to their
+  // email, all in this main window (Dashboard/Preview stay
+  // owner-only; rules enforce the same server-side).
   if (!isOwner() && (state.section === "dashboard" ||
-      state.section === "money" || state.section === "petrol" ||
-      state.section === "bank" || state.section === "loan" ||
-      state.section === "will" || state.section === "preview"))
-    state.section = "groceries";
+      state.section === "preview" ||
+      !canViewSection(state.section)))
+    state.section = firstSharedSection();
   // v50: List/Products tabs removed — old state lands on Add.
   if (state.tab === "list" || state.tab === "products")
     state.tab = "add";
@@ -8768,13 +8862,9 @@ function render(opts) {
   const topSection = (state.section === "groceries" ||
     state.section === "dineout") ? "food" : state.section;
   $$("[data-section]").forEach((b) => {
-    b.hidden = (b.dataset.section === "dashboard" ||
-      b.dataset.section === "money" ||
-      b.dataset.section === "petrol" ||
-      b.dataset.section === "bank" ||
-      b.dataset.section === "loan" ||
-      b.dataset.section === "will" ||
-      b.dataset.section === "preview") && !isOwner();
+    b.hidden = !isOwner() && (b.dataset.section ===
+        "dashboard" || b.dataset.section === "preview" ||
+      !canViewSection(b.dataset.section));
     b.classList.toggle("active", b.dataset.section === topSection);
   });
   const switcher = $(".section-switcher");
@@ -8787,7 +8877,9 @@ function render(opts) {
     state.section === "dineout" || state.section === "dashboard" ||
     state.section === "money" || state.section === "petrol" ||
     state.section === "bank" || state.section === "loan" ||
-    state.section === "will" || state.section === "preview");
+      state.section === "will" || state.section === "preview" ||
+    state.section === "modifiedLoan" ||
+    state.section === "modifiedSummary");
 
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
@@ -8809,6 +8901,8 @@ function render(opts) {
       state.section === "money" || state.section === "petrol" ||
       state.section === "bank" || state.section === "loan" ||
       state.section === "will" ||
+      state.section === "modifiedLoan" ||
+      state.section === "modifiedSummary" ||
       state.section === "preview") ? "" :
     foodMonthSelectorHtml() +
     foodPoolCardHtml() +
@@ -8850,6 +8944,11 @@ function render(opts) {
     contentHtml = loanView(); binder = bindLoan;
   } else if (state.section === "will") {
     contentHtml = willView(); binder = bindWill;
+  } else if (state.section === "modifiedLoan") {
+    contentHtml = modifiedLoanView(); binder = null;
+  } else if (state.section === "modifiedSummary") {
+    contentHtml = modifiedSummaryView();
+    binder = bindModifiedSummary;
   } else if (state.section === "preview") {
     contentHtml = previewView(); binder = bindPreview;
   } else if (state.tab === "shop") {
@@ -8929,8 +9028,10 @@ function render(opts) {
   const view = $("#view");
   view.innerHTML = viewHtml;
   if (binder) binder();
-  // v312: 🛒 Groceries 👁 View for this email — look, no edit.
-  if (groceriesReadOnly() && isFoodSection) {
+  // v322: 👁 View for this email — original view, look
+  // only, every tab. Navigation/month/search stay usable;
+  // rules also deny the writes server-side.
+  if (!isOwner() && !canEditSection(state.section)) {
     document.querySelectorAll(
       "#view button, #view input, #view textarea, #view select," +
       "#budget-slot button, #budget-slot input")
@@ -8939,7 +9040,16 @@ function render(opts) {
             "[data-food-month],[data-food-month-set]," +
             "[data-month-picker],[data-month-year],[data-month-delta]," +
             "[data-month-set],[data-switch-workspace]," +
-            "[data-dismiss-workspace-notice]")) return;
+            "[data-dismiss-workspace-notice]," +
+            "[data-money-month],[data-money-month-set]," +
+            "[data-loan-month],[data-bank-month]," +
+            "[data-dash-month],[data-petrol-month]," +
+            "[data-open-shared-tabs],[data-open-own-budget]," +
+            "[data-share-close]") ||
+            /search/i.test(el.id || "") ||
+            el.dataset?.moneyCatTab != null ||
+            el.closest?.(".month-picker,.money-cat-tabs," +
+              ".share-window,.preview-people")) return;
         el.disabled = true;
         el.classList.add("view-only-off");
       });
@@ -10197,6 +10307,7 @@ let seedRetryAt = 0;
 // the family's price/shop edits (matched by normalized name).
 let seedMergeDone235 = false;
 async function maybeMergeSeed() {
+  if (!canEditSection("groceries")) return; // v322
   if (seedMergeDone235 || quotaBlocked()) return; // v235 once
   if (!state.user || !state.familyDocLoaded || !state.productsLoaded)
     return;
@@ -12755,7 +12866,7 @@ function readAccountsBackup() {
   return readAccountsBackupFor(state.familyId);
 }
 function backupAccounts() {
-  if (DEMO_MODE || !state.familyId ||
+  if (DEMO_MODE || !isOwner() || !state.familyId ||
       !hasAccountAnchors(state.accounts)) return;
   try {
     // Never downgrade a fuller backup: a partial in-memory list
@@ -17433,7 +17544,7 @@ function loanShareRows(all, includeHidden = false) {
   const cur = currentMonthKey();
   const rows = [];
   for (const person of loanPersons()) { // fixed position
-    // v321: Selma and Other are NOT visible in Modified
+    // v322: Selma and Other are NOT visible in Modified
     // Loan (original Loan tab keeps them).
     if (!includeHidden && MODIFIED_LOAN_HIDDEN.has(
         String(person).trim().toLowerCase())) continue;
@@ -19384,6 +19495,20 @@ function loanShareViewerBoot() {
     const ownerUid = q.get("owner") || "";
     const access = await loanShareFetchOwnAccess(u,
       familyId, ownerUid);
+    if (access.status === "approved" ||
+        access.status === "owner") {
+      // v322: approved — all shared tabs in the main window,
+      // same as Groceries. No summary-card window.
+      const box = $("#loan-share-view"); if (box) box.hidden = true;
+      delete document.documentElement.dataset.shareView;
+      enterApp({ uid: u.uid,
+        username: u.displayName ||
+          (u.email || "").split("@")[0] || "family",
+        email: u.email || "",
+        emailVerified: !!u.emailVerified,
+        displayName: u.displayName || "" });
+      return;
+    }
     if (access.checked || !loanShareViewerAccess ||
         loanShareViewerAccess.email !== access.email)
       loanShareViewerAccess = access;
