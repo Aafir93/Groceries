@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v304";
+const APP_VERSION = "v305";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2915,9 +2915,14 @@ async function deleteDocById(collection, id) {
 
 
 // ============================================================
-//  v303: opening the LOGIN page (owner app or shared
-//  link) starts Face ID by itself for the person set up
-//  on this device — no hunting for a button. If the
+//  v305: login window (owner + shared) opens Face ID
+//  AUTOMATICALLY for the email set up on this device —
+//  direct to that one Face ID, NO passkey list to click
+//  (the login field no longer asks for passkey autofill,
+//  and new setups are not discoverable passkeys). If
+//  Face ID does not open, PIN for that email (if set up)
+//  or email + password are right there. v303: opening
+//  the LOGIN page starts Face ID by itself; if the
 //  phone/browser refuses auto-start without a tap, the
 //  first tap anywhere on the lock screen opens Face ID.
 //  v299: Face ID / PIN quick unlock, owner-approved access
@@ -3050,7 +3055,7 @@ function showQuickLock(user, onUnlock) {
   quickUnlockCallback = onUnlock || null;
   const c = quickConfig(user.uid) || {};
   $("#quick-lock-user").textContent =
-    user.displayName || user.email || user.username || "";
+    user.email || user.displayName || user.username || "";
   $("#quick-face").hidden = !c.credId;
   $("#quick-pin-form").hidden = !c.pin;
   const err = $("#quick-lock-error"); if (err) err.hidden = true;
@@ -3063,15 +3068,13 @@ function showQuickLock(user, onUnlock) {
       : "Enter your PIN to open.";
     hint.hidden = false;
   }
-  // v303: Face ID starts by itself the moment this lock
+  // v305: Face ID starts AT ONCE the moment this lock
   // shows — owner login, shared-link login and reopen
-  // alike. PIN-only focuses the PIN box so the number
-  // pad opens straight away.
-  setTimeout(() => {
-    if (box.hidden) return;
-    if (c.credId) void unlockWithFaceId(true);
-    else if (c.pin) $("#quick-pin")?.focus();
-  }, 120);
+  // alike, straight to this email's Face ID (no passkey
+  // to click). PIN-only focuses the PIN box so the
+  // number pad opens straight away.
+  if (c.credId) void unlockWithFaceId(true);
+  else if (c.pin) $("#quick-pin")?.focus();
 }
 // v303: some phones/browsers refuse Face ID auto-start
 // until the person taps once (browser rule — no web page
@@ -3081,11 +3084,15 @@ function showQuickLock(user, onUnlock) {
 function armFaceOnFirstTap() {
   const box = $("#quick-lock");
   if (!box || box.hidden) return;
+  const cfg = quickConfig(box.dataset.uid) || {};
   const hint = $("#quick-lock-hint");
   if (hint) {
-    hint.textContent = "Tap anywhere — Face ID will open.";
+    hint.textContent = cfg.pin
+      ? "Tap anywhere for Face ID — or enter PIN below."
+      : "Tap anywhere — Face ID will open.";
     hint.hidden = false;
   }
+  if (cfg.pin) $("#quick-pin")?.focus();
   if (armFaceOnFirstTap._armed) return;
   armFaceOnFirstTap._armed = true;
   const go = (e) => {
@@ -3118,8 +3125,12 @@ async function setupFaceId() {
         displayName: user.displayName || user.email || "Family Basket" },
       pubKeyCredParams: [{ type: "public-key", alg: -7 },
         { type: "public-key", alg: -257 }],
+      // v305: NOT a discoverable passkey — the app keeps
+      // the credential id for this email and asks Face ID
+      // directly, so no passkey list appears to click.
       authenticatorSelection: { authenticatorAttachment: "platform",
-        userVerification: "required", residentKey: "required" },
+        userVerification: "required", residentKey: "discouraged",
+        requireResidentKey: false },
       timeout: 60000, attestation: "none" } });
     const cfg = quickConfig(user.uid) || {};
     cfg.credId = b64url(cred.rawId);
@@ -3140,10 +3151,14 @@ async function unlockWithFaceId(auto = false) {
   if (!cfg?.credId || unlockWithFaceId._busy) return;
   unlockWithFaceId._busy = true;
   try {
+    // v305: ask THIS device's Face ID for THIS email
+    // directly (allowCredentials + internal transport) —
+    // no passkey picker / click in between.
     await navigator.credentials.get({ publicKey: {
       challenge: crypto.getRandomValues(new Uint8Array(32)),
       rpId: location.hostname,
-      allowCredentials: [{ type: "public-key", id: unb64url(cfg.credId) }],
+      allowCredentials: [{ type: "public-key",
+        id: unb64url(cfg.credId), transports: ["internal"] }],
       userVerification: "required", timeout: 60000 } });
     setQuickUnlocked(uid);
     hideQuickLock();
@@ -3153,8 +3168,11 @@ async function unlockWithFaceId(auto = false) {
     // of leaving a silent button (v303).
     if (auto) { armFaceOnFirstTap(); return; }
     const err = $("#quick-lock-error");
-    if (err) { err.textContent = "Face ID did not unlock — try again or use PIN.";
+    if (err) { err.textContent = cfg.pin
+        ? "Face ID did not unlock — enter PIN below, or use email + password."
+        : "Face ID did not unlock — use email + password below.";
       err.hidden = false; }
+    if (cfg.pin) $("#quick-pin")?.focus();
   } finally { unlockWithFaceId._busy = false; }
 }
 async function setupPin(pin) {
@@ -3188,6 +3206,7 @@ function bindQuickLock() {
     }
   });
   $("#quick-password")?.addEventListener("click", async () => {
+    const cfg = quickConfig($("#quick-lock")?.dataset.uid) || {};
     setQuickUnlocked(null);
     $("#quick-lock").hidden = true;
     quickUnlockCallback = null;
@@ -3198,6 +3217,7 @@ function bindQuickLock() {
     catch (e) {}
     if (!authCurrentUser && !fb?.auth?.currentUser) {
       showLogin();
+      if (cfg.email) $("#login-username").value = cfg.email;
       $("#login-password")?.focus();
       return;
     }
@@ -3234,6 +3254,17 @@ function bindQuickLock() {
   let hiddenAt = 0;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { hiddenAt = Date.now(); return; }
+    // v305: came back to the login/lock window — Face ID
+    // opens by itself again (no passkey click).
+    const lockBox = $("#quick-lock");
+    if (hiddenAt && Date.now() - hiddenAt > 1000 &&
+        lockBox && !lockBox.hidden &&
+        quickConfig(lockBox.dataset.uid)?.credId &&
+        !faceAutoSuppressed()) {
+      hiddenAt = 0;
+      void unlockWithFaceId(true);
+      return;
+    }
     const user = authCurrentUser || state.user;
     if (user?.uid && hiddenAt && Date.now() - hiddenAt > 5 * 60 * 1000 &&
         quickEnabled(user.uid) && $("#quick-lock")?.hidden &&
@@ -3317,10 +3348,11 @@ async function quickLoginFallback(uid) {
     }
   } catch (e) { /* fall through to password box */ }
   showLogin();
+  if (email) $("#login-username").value = email;
   const hint = $("#login-face-hint");
   if (hint) {
-    hint.textContent = "Face ID done ✓ — tap the password " +
-      "box and your phone fills it with Face ID.";
+    hint.textContent = "Enter the password for " +
+      (email || "your email") + " to finish signing in.";
     hint.hidden = false;
   }
   $("#login-password")?.focus();
@@ -3705,8 +3737,12 @@ function showLogin() {
       location.hash);
     idInput.type = shared || state.authMode === "signup"
       ? "email" : "text";
-    idInput.autocomplete = (shared || state.authMode === "signup"
-      ? "email" : "username") + " webauthn";
+    // v305: NO "webauthn" token here — that made the phone
+    // show a passkey that had to be clicked. Face ID opens
+    // automatically above; this field is email/username +
+    // password only (phone may still fill the password).
+    idInput.autocomplete = shared || state.authMode === "signup"
+      ? "email" : "username";
     if (!idInput.value) {
       try { idInput.value =
         localStorage.getItem("fgLastLoginId") || ""; } catch (e) {}
