@@ -1825,14 +1825,12 @@ button.end-full-row:active{transform:none}
 .loan-simple-amt{width:100%;min-height:34px;padding:3px 6px;border-radius:8px;font-size:16px;text-align:right}
 .loan-simple-total{font-weight:900;border-top:1.5px solid var(--sage-200)}
 .loan-simple-records{padding:2px 0 6px 12px;border-top:1px dashed var(--sage-200)}
-@media(max-width:520px){.loan-simple-row{grid-template-columns:minmax(0,1.1fr) .8fr .8fr .85fr 32px;font-size:.8rem;gap:4px}}
+@media(max-width:520px){.loan-simple-row{grid-template-columns:minmax(0,.85fr) .68fr .68fr 1.45fr 30px;font-size:.76rem;gap:3px}}
 
-/* v79 Loan: Borrow/Settle + Balance/Received/Paid under the
-   name; amount box edits the total, ＋ adds to current total. */
+/* v79/v252 Loan: name alone (info in Details column);
+   amount box edits the total, ＋ adds to current total. */
 .loan-simple-person-wrap{display:grid;min-width:0}
 .loan-simple-person-wrap .loan-simple-person{padding:4px 0 1px}
-.loan-person-info{display:grid;gap:0;color:var(--muted);font-size:.72rem;font-weight:600;line-height:1.3;font-variant-numeric:tabular-nums}
-.loan-person-info>span{white-space:normal;overflow-wrap:anywhere}
 /* v226: remaining to pay / to adjust in expense totals (Loan tab + End Balance window). */
 .loan-remaining-total{display:flex;flex-wrap:wrap;gap:2px 14px;padding:5px 0 2px;border-top:1px dashed var(--sage-200);font-size:.78rem;font-weight:800;font-variant-numeric:tabular-nums}
 .loan-amt-wrap{display:grid;grid-template-columns:minmax(0,1fr) 26px;gap:2px;align-items:center}
@@ -1840,7 +1838,7 @@ button.end-full-row:active{transform:none}
 .loan-add-amt-btn{width:26px;height:34px;padding:0;border:1.5px solid var(--sage-200,#d8e2da);border-radius:8px;background:var(--surface,#fff);color:inherit;font:inherit;font-size:1rem;font-weight:900;line-height:1;cursor:pointer}
 .loan-add-amt-btn:active{transform:scale(.96)}
 .loan-cf-row .loan-add-amt-btn{height:32px}
-@media(max-width:520px){.loan-person-info{font-size:.68rem}.loan-amt-wrap{grid-template-columns:minmax(0,1fr) 24px}.loan-add-amt-btn{width:24px}}
+@media(max-width:520px){.loan-amt-wrap{grid-template-columns:minmax(0,1fr) 24px}.loan-add-amt-btn{width:24px}}
 
 /* v81: unselected grocery tabs/items must stay readable.
    Root cause: in dark mode --ink turns near-white (#e8f3ec), but
@@ -2998,15 +2996,15 @@ button.net-badge{background:none;border:0;padding:6px 2px;cursor:pointer;font:in
 .loan-budget-first-row .field select{min-height:34px;padding:4px 6px;font-size:16px;width:100%}
 @media(max-width:640px){.loan-budget-first-row{grid-template-columns:1fr 1fr}.loan-budget-first-row .btn{grid-column:1/-1}}
 
-/* v250 Loan: fixed position, Taken/Given/Projected dates
-   column (no End column), click-to-edit amounts (Money
+/* v250/v252 Loan: fixed position, Details column (pending/
+   balances/remaining + Taken/Given/Projected, no End column,
+   no description under the name), click-to-edit amounts (Money
    method), owner dashboard + view-only share summary. */
-.loan-simple-row{grid-template-columns:minmax(0,1.15fr) .78fr .78fr 1.2fr 32px}
-.loan-cf-row{grid-template-columns:minmax(0,1.15fr) .78fr .78fr 1.2fr 36px}
-.loan-dates{display:grid;gap:0;text-align:left;color:var(--muted);font-size:.68rem;font-weight:600;line-height:1.35;font-variant-numeric:tabular-nums}
-.loan-dates>span{white-space:normal;overflow-wrap:anywhere}
-.loan-dates-cell{text-align:left!important;white-space:normal!important}
-.loan-bal-sub{display:block;color:var(--muted);font-size:.66rem;font-weight:700}
+.loan-simple-row{grid-template-columns:minmax(0,.9fr) .72fr .72fr 1.55fr 32px}
+.loan-cf-row{grid-template-columns:minmax(0,.9fr) .72fr .72fr 1.55fr 36px}
+.loan-details{display:grid;gap:0;text-align:left;color:var(--muted);font-size:.68rem;font-weight:600;line-height:1.35;font-variant-numeric:tabular-nums}
+.loan-details>span{white-space:normal;overflow-wrap:anywhere}
+.loan-details-cell{text-align:left!important;white-space:normal!important}
 .loan-amt-click{display:inline-block;min-width:0;text-align:right}
 .loan-dashboard,.loan-share-box{margin-top:14px;border-top:1.5px solid var(--sage-200);padding-top:8px}
 .loan-dash-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px}
@@ -3028,8 +3026,8 @@ button.net-badge{background:none;border:0;padding:6px 2px;cursor:pointer;font:in
 .loan-share-view-card{background:var(--card);border:1.5px solid var(--sage-200);border-radius:16px;padding:16px}
 .loan-share-view-card h1{margin:0 0 4px;font-size:1.15rem}
 @media(max-width:520px){
-  .loan-simple-row{grid-template-columns:minmax(0,1fr) .72fr .72fr 1.15fr 30px;font-size:.76rem;gap:3px}
-  .loan-cf-row{grid-template-columns:minmax(0,1fr) .72fr .72fr 1.15fr 32px;font-size:.76rem;gap:3px}
+  .loan-simple-row{grid-template-columns:minmax(0,.85fr) .68fr .68fr 1.45fr 30px;font-size:.76rem;gap:3px}
+  .loan-cf-row{grid-template-columns:minmax(0,.85fr) .68fr .68fr 1.45fr 32px;font-size:.76rem;gap:3px}
   .loan-dash-grid{grid-template-columns:repeat(2,1fr)}
-  .loan-dates{font-size:.62rem}
+  .loan-details{font-size:.62rem}
 }

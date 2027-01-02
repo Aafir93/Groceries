@@ -1,4 +1,6 @@
-# Our Family Basket — v251 (Loan pending amounts only)
+# Our Family Basket — v252 (Loan Details column, no description under name)
+
+> **v252:** No description under a Loan person's name — the name stands alone in the Loan tab and the End Balance window Loan rows. All information that sat under the name (Pending/Settled, Planned balance / Budget balance, Actual balance, Remaining to pay · To adjust in expense) moved into the dates column with Taken / Given / Projected, and that column is renamed **Dates → Details** because it now holds balances and remaining amounts, not only dates. The duplicate "bal" subtext under Actual is gone (Actual balance is in Details). Details column widened, name column narrowed. Entries/equations/sync/share unchanged.
 
 > **v251:** Loan tab shows pending amounts only — not all persons. A person shows only while actual money is still to pay or a planned take/give-back is still ahead; settled and overpaid persons are hidden from the Loan list, the 📊 My Loan summary (pending only, no settled count, totals from pending persons) and the 👁️ share summary. Total row is Total pending; empty list shows “No pending loan amounts ✓”. The add form still accepts any name, so a settled person can be recorded again and then appears as pending. End Balance window Loan unchanged (previous month still checkable/editable there).
 

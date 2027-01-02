@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v251";
+const APP_VERSION = "v252";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -12273,11 +12273,11 @@ function expenseWindowHtml(ym) {
     const rows = people.map((pp) => {
       const mv = loanPersonMonth(pp.person, m, allMonths);
       const sw = /splitwise/i.test(pp.person);
-      return `<div class="loan-cf-row"><span class="expense-name">🤝 ${esc(pp.person)}<small class="loan-person-info">${loanBalancesHtml(pp)}${loanRemainingHtml(pp)}</small></span>
+      return `<div class="loan-cf-row"><span class="expense-name">🤝 ${esc(pp.person)}</span>
         <span class="expense-cell">${cell(pp.person, "budget", mv.budget)}</span>
         <span class="expense-cell">${cell(pp.person, "actual", mv.actual)}</span>
-        <span class="expense-cell loan-dates-cell">${
-          loanDatesHtml(pp.person, allMonths, m)}</span>
+        <span class="expense-cell loan-details-cell">${
+          loanDetailsHtml(pp, allMonths, m, true)}</span>
         <button type="button" class="loan-delete-btn"
           data-del-loan-sched="${esc(m)}|${esc(pp.person)}"
           ${!editable || sw ? "disabled" : ""}
@@ -12291,7 +12291,7 @@ function expenseWindowHtml(ym) {
       <div class="expense-section-head"><span>${heading}</span>
         <span>End Balance ${mny(mEnd)}</span></div>
       <div class="loan-cf-row loan-cf-head"><span>Person · Month</span>
-        <span>Planned</span><span>Actual</span><span>Dates</span><span></span></div>
+        <span>Planned</span><span>Actual</span><span>Details</span><span></span></div>
       ${rows}
       <div class="loan-cf-row loan-cf-total"><span>Loan total · ${esc(planLabel(m))}</span>
         <span>${mny(comp49.budget || 0)}</span>
@@ -12890,10 +12890,6 @@ function loanIsPending(p) {
     round2(p.forecastBorrow || 0) > 0.004 ||
     round2(p.forecastRepay || 0) > 0.004;
 }
-function loanBalancesHtml(p) {
-  return `<span>Budget balance ${mny(p.budgetBalance || 0)} · Actual balance ${
-    mny(p.actualBalance ?? p.cumulative ?? 0)}</span>`;
-}
 function loanRemainingHtml(p) {
   const r = loanRemaining(p);
   return `<span>Remaining to pay ${mny(r.toPay)} · To adjust in expense ${
@@ -12909,18 +12905,6 @@ function loanRemainingTotalHtml(people) {
   return `<div class="loan-remaining-total"><span>Budget balance ${mny(bb)}</span><span>Actual balance ${mny(ab)}</span><span>Remaining balance to be paid ${
     mny(round2(t.toPay))}</span><span>Remaining to adjust in expense ${
     mny(round2(t.toAdjust))}</span></div>`;
-}
-// v79: borrow/settle information under every loan person's
-// name (Loan tab + End Balance window, same line):
-//   Borrow +plan · Settle −plan   (Budget, selected month on)
-//   Balance · Received · Paid     (Actual totals to selected)
-// Signs follow the sheet: received/borrow +, paid/settle −.
-function loanPersonInfoHtml(p) {
-  return `<small class="loan-person-info"><span>Borrow ${
-    mnySigned(p.forecastBorrow || 0)} · Settle ${
-    mnySigned(-(p.forecastRepay || 0))}</span><span>Balance ${
-    mny(p.cumulative || 0)} · Received ${mny(p.borrowed || 0)} · Paid ${
-    mny(p.repaid || 0)}</span></small>`;
 }
 // v250: Taken / Given / Projected dates for one person, in
 // their OWN column (End column removed). Exact record date
@@ -13006,30 +12990,38 @@ function loanPersonDates(person, all, ym) {
   }
   return { taken, given, projected };
 }
-function loanDatesHtml(person, all, ym) {
+function loanDateLinesHtml(person, all, ym) {
   const d = loanPersonDates(person, all, ym);
   const line = (label, x, signed) => `<span>${label} ${x
     ? `${signed ? mnySigned(x.amount) : mny(x.amount)} · ${esc(x.date)}`
     : "—"}</span>`;
-  return `<small class="loan-dates">${line("Taken", d.taken)}${
-    line("Given", d.given)}${line("Projected", d.projected, true)}</small>`;
+  return `${line("Taken", d.taken)}${line("Given", d.given)}${
+    line("Projected", d.projected, true)}`;
 }
-// v243/v250: under the name only the pending not-settled
-// balance + planned/actual balances. Planned balance END is
-// 0 once take and give-back are equalled; Actual balance
-// carries every month until settled. Dates are their own
-// column now, so they are not repeated here.
-function loanTabInfoHtml(p, all, ym) {
+// v252: NO description under the person's name. Every piece
+// of information that sat there (pending/settled, planned /
+// budget + actual balances, remaining to pay / to adjust)
+// now lives in the Details column with Taken / Given /
+// Projected dates. Column renamed Dates -> Details because
+// it holds balances and remaining amounts, not only dates.
+// window=true keeps the End Balance window's Budget balance
+// (to selected month); the Loan tab keeps Planned balance
+// end (0.00 ✓ once take = give-back equalled).
+function loanDetailsHtml(p, all, ym, window = false) {
   const pending = round2(p.cumulative || 0);
   const plannedEnd = round2(p.plannedEndBalance || 0);
-  const balances = `<span>Planned balance ${
-    Math.abs(plannedEnd) <= 0.004 ? "0.00 ✓" : mny(plannedEnd)
-    } · Actual balance ${mny(p.actualBalance ?? pending)}</span>`;
-  if (pending <= 0.004)
-    return `<small class="loan-person-info"><span>Settled ✓ · Balance ${
-      mny(pending)}</span>${balances}${loanRemainingHtml(p)}</small>`;
-  return `<small class="loan-person-info"><span>Pending ${
-    mny(pending)}</span>${balances}${loanRemainingHtml(p)}</small>`;
+  const status = window ? ""
+    : pending <= 0.004
+      ? `<span>Settled ✓ · Balance ${mny(pending)}</span>`
+      : `<span>Pending ${mny(pending)}</span>`;
+  const balances = window
+    ? `<span>Budget balance ${mny(p.budgetBalance || 0)} · Actual balance ${
+        mny(p.actualBalance ?? p.cumulative ?? 0)}</span>`
+    : `<span>Planned balance ${
+        Math.abs(plannedEnd) <= 0.004 ? "0.00 ✓" : mny(plannedEnd)
+        } · Actual balance ${mny(p.actualBalance ?? pending)}</span>`;
+  return `<small class="loan-details">${status}${balances}${
+    loanRemainingHtml(p)}${loanDateLinesHtml(p.person, all, ym)}</small>`;
 }
 // v79: Budget/Actual cell — the amount input edits the TOTAL
 // (type the full total); the ＋ beside it ADDS an amount to the
@@ -14393,14 +14385,11 @@ function loanView() {
     return `<div class="loan-simple-row">
         <span class="loan-simple-person-wrap"><button type="button" class="loan-simple-person"
           data-loan-person-toggle="${esc(p.person)}"
-          aria-expanded="${open}">${mine.length ? (open ? "▾ " : "▸ ") : ""}${esc(p.person)}</button>${loanTabInfoHtml(p, all, ym)}</span>
+          aria-expanded="${open}">${mine.length ? (open ? "▾ " : "▸ ") : ""}${esc(p.person)}</button></span>
         <span class="expense-cell">${cell("budget", v.budget)}</span>
-        <span class="expense-cell">${cell("actual", v.actual)}${
-          Math.abs((p.actualBalance ?? p.cumulative ?? 0) - v.actual) > 0.004
-            ? `<small class="loan-bal-sub">bal ${
-                mny(p.actualBalance ?? p.cumulative ?? 0)}</small>` : ""}</span>
-        <span class="expense-cell loan-dates-cell">${
-          loanDatesHtml(p.person, all, ym)}</span>
+        <span class="expense-cell">${cell("actual", v.actual)}</span>
+        <span class="expense-cell loan-details-cell">${
+          loanDetailsHtml(p, all, ym)}</span>
         <button type="button" class="loan-delete-btn"
           data-del-loan-person="${esc(p.person)}"
           aria-label="Delete ${esc(p.person)}"
@@ -14424,7 +14413,7 @@ function loanView() {
     ${loanTopAddHtml(ym)}
     <div class="loan-simple-list">
       <div class="loan-simple-row loan-simple-head-row">
-        <span>Person</span><span>Planned</span><span>Actual</span><span>Dates</span><span></span>
+        <span>Person</span><span>Planned</span><span>Actual</span><span>Details</span><span></span>
       </div>
       ${rows || `<p class="hint">No pending loan amounts ✓</p>`}
       <div class="loan-simple-row loan-simple-total">
