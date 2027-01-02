@@ -4730,3 +4730,11 @@ html[data-theme="dark"] .will-released{background:#123a36;color:#99f6e4}
 .will-confirm{border-color:#be123c}
 .will-passed-btn:disabled{opacity:.55;box-shadow:none;cursor:not-allowed}
 html[data-theme="dark"] .will-confirm{border-color:#fb7185}
+
+/* v336 Will custom categories + hidden button every line */
+.will-line-row{display:flex;gap:8px;align-items:flex-start}
+.will-line-main{flex:1;min-width:0}
+.will-line-btn{flex:none;min-width:42px;min-height:38px;font-size:1rem}
+.will-cat-head h3{min-width:0;overflow-wrap:anywhere}
+.will-cat .will-line-row>input{padding:11px 12px;border:1.5px solid var(--border);border-radius:12px;background:var(--card);color:var(--ink);font:inherit;font-weight:800}
+@media(max-width:380px){.will-line-btn{min-width:38px;padding:6px}}

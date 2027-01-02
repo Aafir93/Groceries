@@ -190,17 +190,20 @@ service cloud.firestore {
       return isOwner(familyId) || !hasOwnGrant(familyId)
         || tabCanView(familyId, 'groceries');
     }
-    // v334: grant Will copy = shown fields only. Hidden
-    // items/fields/passwords never in here (willvault).
+    // v336: grant Will copy = shown lines/categories only.
+    // Hidden lines/categories/passwords never in here
+    // (willvault). No Will document section.
     function validWillCopy(w) {
-      return w is map && w.size() <= 18
+      return w is map && w.size() <= 19
         && w.keys().hasOnly(
              ['reference', 'date', 'location', 'copyLocation',
               'executor', 'executorContact', 'witnesses',
               'lawyer', 'notes', 'ownerName', 'ownerEmail',
               'instantConfirmerEmail', 'fieldVisibility',
-              'items', 'hidden', 'bankVisibility',
+              'categories', 'items', 'hidden', 'bankVisibility',
               'loanVisibility', 'auto', 'updatedAt'])
+        && w.get('categories', []) is list
+        && w.get('categories', []).size() <= 30
         && w.get('items', []) is list
         && w.get('items', []).size() <= 100
         && w.get('hidden', []) is list
