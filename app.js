@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v260";
+const APP_VERSION = "v261";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3735,7 +3735,7 @@ function applyTheme(choice) {
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   document.documentElement.dataset.themeChoice = c;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = dark ? "#101418" : "#ffffff";
+  if (meta) meta.content = dark ? "#1e2430" : "#ffffff";
   $$("[data-theme-choice]").forEach((b) => {
     const on = b.dataset.themeChoice === c;
     b.classList.toggle("active", on);

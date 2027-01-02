@@ -3261,3 +3261,272 @@ html[data-theme="dark"] .dash-chip.low{background:#451a03;color:#fde68a}
 .forecast-list-row>span:nth-child(2){font-variant-numeric:tabular-nums;white-space:nowrap}
 .loan-gold-part-row{display:flex;gap:6px;align-items:center;font-size:.72rem;font-weight:700}
 .loan-gold-part-row input{width:auto}
+
+/* ============================================================
+   v261: FONT COLOUR + BACKGROUND contrast fix, ALL tabs.
+   Complaint: black background with blue font. Root cause: the
+   v256 dark palette sat on a near-black navy page (#0d1026)
+   with indigo/blue accents, and older hardcoded colours
+   (white surfaces, dark-green/blue text, bright cyan selected
+   ends) leaked through on several tabs in one theme or the
+   other. This final layer re-pins every surface + font pairing
+   in BOTH themes (Dashboard, Groceries & Dine Out, Petrol,
+   Money, Loan, Bank, login, settings, dialogs, share view):
+   - Dark page is lifted slate (#1e2430, not black), cards are
+     clearly lighter (#2a3242), ink is white, muted is pale
+     slate — no blue font on black anywhere.
+   - Light page keeps white cards with dark navy ink.
+   - Selected/active states are white text on blue-700/teal-800
+     (the old cyan end was only 3.68:1).
+   Contrast-audited (WCAG): dark ink 12.86:1, dark muted
+   8.66:1, dark accent 7.13:1, light ink 16.27:1, light muted
+   7.58:1, selected white 6.70:1, hero sub 9.43:1 — every
+   text pairing >= 5.02:1. Layout/handlers/data unchanged.
+   ============================================================ */
+:root{
+  --ink:#172033;--muted:#475569;--card:#ffffff;--bg:#f3f6fc;
+  --surface:#ffffff;--surface-2:#e8eef7;--border:#b6c2d4;
+  --sage-100:#e8eef7;--sage-200:#c3cfe0;--sage-300:#94a3b8;
+  --green-900:#1e3a5f;--green-700:#1d4ed8;--green-600:#1d4ed8;
+  --green-500:#0f766e;--accent:#1d4ed8;--accent-2:#0f766e;
+  --danger:#be123c;--glass:#ffffff;--glass-border:#b6c2d4;
+  --dash-teal:#0f766e;--dash-coral:#be123c;--dash-amber:#b45309;
+  --dash-violet:#6d28d9;--dash-blue:#1d4ed8;--dash-pink:#be185d;
+  --shadow:0 1px 3px rgba(23,32,51,.10),0 6px 18px rgba(23,32,51,.07);
+}
+html[data-theme="dark"]{
+  --ink:#ffffff;--muted:#cbd5e1;--card:#2a3242;--bg:#1e2430;
+  --surface:#2a3242;--surface-2:#333d4f;--border:#55657c;
+  --sage-100:#333d4f;--sage-200:#46536a;--sage-300:#64748b;
+  --green-900:#dbeafe;--green-700:#93c5fd;--green-600:#93c5fd;
+  --green-500:#5eead4;--accent:#93c5fd;--accent-2:#5eead4;
+  --danger:#fda4af;--glass:#2a3242;--glass-border:#55657c;
+  --dash-teal:#5eead4;--dash-coral:#fda4af;--dash-amber:#fcd34d;
+  --dash-violet:#c4b5fd;--dash-blue:#93c5fd;--dash-pink:#f9a8d4;
+  --shadow:0 1px 3px rgba(0,0,0,.35),0 6px 18px rgba(0,0,0,.30);
+}
+html{background:var(--bg)}
+body{background:linear-gradient(180deg,#e3ebfb 0,var(--bg) 220px);color:var(--ink)}
+html[data-theme="dark"] body{background:linear-gradient(180deg,#28324a 0,var(--bg) 240px);color:var(--ink)}
+::selection{background:#bfdbfe;color:#172033}
+a{color:var(--accent)}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+
+/* Header + top section tabs */
+.app-top,.app-header{background:linear-gradient(120deg,#1e3a5f,#1d4ed8 55%,#155e75)!important;color:#ffffff}
+.header-title strong{color:#ffffff}
+.header-title small,.net-badge{color:#dbeafe}
+.section-switcher{background:transparent}
+.section-switcher button{background:rgba(255,255,255,.16);color:#ffffff;border:1px solid rgba(255,255,255,.45)}
+.section-switcher button.active{background:#ffffff;color:#172033;border-color:#ffffff}
+.btn-ghost-light{background:rgba(255,255,255,.16);color:#ffffff;border:1px solid rgba(255,255,255,.45)}
+
+/* Headings, body text, muted text — every tab */
+.view{color:var(--ink)}
+.view h2,.view h3,.group-title,.section-label,.field,.budget-head,
+.trip-head .date,.suggest-name,.progress-text,.amount-title,
+.account-name,.invite-code,.forecast-strip-title,.search-results-head,
+.money-month-nav strong,.dash-card-head,.loan-simple-head h2{color:var(--ink)}
+.row .meta,.hint,.empty,.suggest-meta,.login-sub,.hero-sub,.freeze-status,
+.food-top-budget-nums,.group-count,.trip-items,.money-area,.search-more,
+.fc-month,.fc-budget,.dash-stat span,.dash-stat small,.dash-row small,
+.dash-label,.dash-legend,.dash-open,.dash-chip span,.dash-chip small,
+.dash-cat-top small,.money-ie-label,.money-ie-sub,.money-ie-bal,
+.money-ie-eq,.tpl-ref,.tpl-sar,.tpl-hint,.forecast-hint,.quick-preview,
+.loan-more summary,.month-option-tag,.end-full-head,.forecast-list-head,
+.settings-label,.header-title small{color:var(--muted)}
+.dash-open{color:var(--accent)}
+
+/* Cards and surfaces — no white surface left in dark, no dark
+   surface left in light */
+.card,.row,.login-card,.suggest-row,.live-badge,.dash-card,.empty,
+.freeze-pane,.food-top-budget,.bank-transfer-panel,.loan-edit,
+.tpl-new-item,.direct-quick-panel,.expense-summary>div,.month-popover,
+.money-search-results,.share-panel,.loan-share-box,.loan-share-view-card,
+.settings-dialog,.expense-dialog,.summary-card,.money-summary-card,
+.money-budget-card,.accounts-card,.budget-card,.sheet-head-card,
+.loan-person-card,.dash-stat,.dash-flow>div,.dash-chip,.loan-dash-card,
+.money-ie-card,dialog,.confirm-dialog,.template-dialog{
+  background:var(--card);color:var(--ink);border-color:var(--border)}
+.dash-stat,.dash-flow>div,.dash-chip,.loan-dash-card,.hero-mini span{
+  background:var(--surface-2);color:var(--ink)}
+.row .name,.row-tap,.need-buy-chip,.chip,.suggest-name,.account-bal,
+.loan-simple-person,.loan-person-toggle,.end-full-row,.food-mini-row,
+.petrol-chart-row,.loan-cf-month,.forecast-list-row,.dash-row,
+.dash-cat-top,.money-ie-eq b{color:var(--ink)}
+
+/* Frozen panes stay opaque in the page colour */
+.budget-slot,.budget-slot.food-sticky-slot,.money-sticky,.money-freeze,
+.freeze-pane,.food-top-budget,.cat-tabs,.money-cat-tabs{
+  background:var(--bg);color:var(--ink)}
+html[data-theme="dark"] .budget-slot,html[data-theme="dark"] .budget-slot.food-sticky-slot,
+html[data-theme="dark"] .money-sticky,html[data-theme="dark"] .money-freeze,
+html[data-theme="dark"] .cat-tabs,html[data-theme="dark"] .money-cat-tabs{
+  background:var(--bg);color:var(--ink)}
+
+/* Buttons */
+.btn{background:var(--surface-2);color:var(--ink);border:1px solid var(--border)}
+.btn-primary,.add-btn{background:linear-gradient(120deg,#1d4ed8,#155e75)!important;color:#ffffff!important;border-color:transparent}
+.btn-ghost{background:var(--card);color:var(--ink);border:1.5px solid var(--border)}
+.btn-danger{background:#be123c;color:#ffffff;border-color:#be123c}
+.icon-btn,.stepper button,.live-refresh,.loan-drag-handle,.money-icon-btn,
+.loan-add-amt-btn,.rename-btn{background:var(--surface-2);color:var(--ink);border:1px solid var(--border)}
+.shop-delete,.loan-delete-btn,.account-del-btn{background:var(--card);color:var(--ink);border:1px solid var(--border)}
+button:disabled{opacity:.7}
+
+/* Tabs / chips / toggles: unselected readable, selected white
+   on blue-700 to teal-800 in both themes */
+.food-inner-switch,.quick-mode,.living-toggle,.grocery-tabs,.theme-switch{
+  background:var(--surface-2);border:1px solid var(--border)}
+.food-inner-switch button,.cat-tab,.chip,.need-buy-chip,.grocery-tabs button,
+.living-toggle button,.quick-mode button,.ledger-scope button,
+.theme-switch button,.settings-toggle button{
+  background:var(--card);color:var(--ink);border:1.5px solid var(--border)}
+.food-inner-switch button.active,.cat-tab.selected,.chip.selected,
+.grocery-tabs button.active,.living-toggle button.active,
+.quick-mode button.active,.ledger-scope button.active,
+.theme-switch button.active,.settings-toggle button.active{
+  background:linear-gradient(120deg,#1d4ed8,#155e75)!important;color:#ffffff!important;border-color:transparent!important}
+.cat-count{background:var(--surface-2);color:var(--ink)}
+.cat-tab.selected .cat-count{background:rgba(255,255,255,.28);color:#ffffff}
+#food-bottom-slot .food-inner-switch.food-bottom-nav,
+.budget-slot.food-sticky-slot .food-inner-switch.food-bottom-nav{
+  background:var(--card);border:1px solid var(--border)}
+#food-bottom-slot .food-bottom-nav button,
+.budget-slot.food-sticky-slot .food-bottom-nav button{
+  background:var(--surface-2);color:var(--ink)}
+#food-bottom-slot .food-bottom-nav button.active,
+.budget-slot.food-sticky-slot .food-bottom-nav button.active{
+  background:linear-gradient(120deg,#1d4ed8,#155e75);color:#ffffff}
+
+/* Bottom tab bar */
+.tab-bar{background:var(--card);color:var(--ink);border-top:1px solid var(--border)}
+.tab-bar button{color:var(--muted);background:transparent}
+.tab-bar button.active{color:#1d4ed8;background:#dbeafe}
+html[data-theme="dark"] .tab-bar button{color:#cbd5e1}
+html[data-theme="dark"] .tab-bar button.active{color:#ffffff;background:#1d4ed8}
+.tab-bar button.active::before{background:#1d4ed8}
+.tab-badge,.grocery-tab-badge{background:#be123c;color:#ffffff}
+
+/* Groceries boxes + shop */
+.grocery-box{background:var(--card);color:var(--ink);border-color:var(--border)}
+.grocery-box .name,.grocery-box .row-tap,.grocery-box .stepper .qty{color:var(--ink)}
+.grocery-box .meta{color:var(--muted)}
+.grocery-box .meta strong{color:var(--dash-teal)}
+.grocery-box .emoji{background:var(--surface-2)}
+.grocery-box .stepper button{background:var(--surface-2);color:var(--ink)}
+.grocery-box .add-btn{color:#ffffff}
+.shop-row .check{background:var(--card);border-color:var(--muted);color:transparent}
+.shop-row.done .check,.grocery-box.shop-row.done .check{
+  background:#0f766e;border-color:#0f766e;color:#ffffff}
+.row.done .name,.grocery-box.shop-row.done .name{color:var(--muted)}
+
+/* Month controls + balance/forecast/loan chips */
+.month-arrow,.month-year-arrow,.month-option,.month-year-pill,.month-short,
+.month-special,.month-chip,.forecast-chip,.forecast-list-row,
+.forecast-add-row,.expense-fc-chip,.loan-end-chip,.month-today{
+  background:var(--card);color:var(--ink);border:1.5px solid var(--border)}
+.month-chip strong,.month-chip-name,.forecast-chip .fc-end,
+.loan-end-chip strong{color:var(--ink)}
+.month-chip.selected,.forecast-chip.selected,.forecast-list-row.selected,
+.expense-fc-chip.selected,.loan-end-chip.selected,.end-full-row.selected,
+.food-mini-row.selected,.petrol-chart-row.selected,.loan-cf-month.selected{
+  background:var(--surface-2);color:var(--ink);border-color:var(--accent);
+  box-shadow:inset 0 0 0 1px var(--accent)}
+.month-pill{color:#ffffff}
+.month-pill.current,.month-year-pill.selected,.month-option.selected.current,
+.month-short.selected.current{background:#0f766e;color:#ffffff;border-color:#0f766e}
+.month-pill.forecast,.month-option.selected.forecast,
+.month-short.selected.forecast{background:#6d28d9;color:#ffffff;border-color:#6d28d9}
+.month-pill.past,.month-option.selected.past,.month-short.selected.past,
+.month-special.selected{background:#33526b;color:#ffffff;border-color:#33526b}
+.month-option.selected,.month-short.selected{color:#ffffff}
+.month-option.selected .month-option-tag{color:#ffffff}
+.month-today,.month-now-btn{background:#1d4ed8;color:#ffffff;border-color:#1d4ed8}
+.month-pill-tag,.month-option-check{background:rgba(0,0,0,.28);color:#ffffff;border-color:rgba(255,255,255,.5)}
+
+/* Tables and lists (Money, Loan, Bank, End Balance, template) */
+.bva-head,.expense-head,.expense-top,.template-dialog-head,.tpl-head,
+.loan-simple-head-row,.end-full-head,.loan-share-head,.loan-cf-head,
+.loan-sched-head{
+  background:var(--surface-2);color:var(--ink);border-bottom:2px solid var(--border)}
+.bva-row,.expense-row,.account-row,.loan-simple-row,.loan-person-row,
+.end-full-row,.food-mini-row,.petrol-chart-row,.loan-share-row,
+.ledger-row,.tpl-row,.cat-manage-row{color:var(--ink);border-color:var(--border)}
+.bva-row:nth-child(even),.expense-row:nth-child(even){background:var(--surface-2)}
+.bva-strong,.expense-section-head,.loan-cf-month,.loan-one-line,
+.money-tally-compact,.bva-total-under,.loan-simple-total{
+  background:var(--surface-2);color:var(--ink);border-color:var(--border)}
+.expense-total,.total-bar{
+  background:linear-gradient(120deg,#1e3a5f,#155e75);color:#ffffff;border-color:transparent}
+.money-tally-compact.tally-neg{background:#ffe4e6;color:#881337}
+.money-tally-compact.tally-pos{background:#ccfbf1;color:#134e4a}
+html[data-theme="dark"] .money-tally-compact.tally-neg{background:#4c0519;color:#fecdd3}
+html[data-theme="dark"] .money-tally-compact.tally-pos{background:#134e4a;color:#99f6e4}
+.ledger-manual{background:#fef3c7;color:#92400e}
+.ledger-linked{background:#dbeafe;color:#1e3a8a}
+.ledger-imported{background:var(--surface-2);color:var(--ink)}
+html[data-theme="dark"] .ledger-manual{background:#451a03;color:#fde68a}
+html[data-theme="dark"] .ledger-linked{background:#1e3a5f;color:#bfdbfe}
+
+/* Hero / End Balance bar / Dashboard hero */
+.hero-card,.summary-hero,.dash-hero,.endbar{
+  background:linear-gradient(125deg,#1e3a5f,#1d4ed8 55%,#155e75)!important;color:#ffffff}
+.hero-label,.dash-hero span,.endbar .endbar-cell>span:first-child{color:#dbeafe}
+.hero-amount,.dash-hero-main>strong,.dash-hero-side strong{color:#ffffff}
+.hero-sub,.dash-hero small,.endbar-adj{color:#dbeafe}
+.hero-mini span{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);color:#ffffff}
+.hero-mini strong{color:#ffffff}
+.dash-flow-end{background:linear-gradient(125deg,#1e3a5f,#155e75)!important;color:#ffffff}
+.dash-flow-end span{color:#dbeafe}
+
+/* Money header summary */
+.money-ie-income .money-ie-main{color:var(--dash-teal)}
+.money-ie-expense .money-ie-main{color:var(--dash-coral)}
+.money-ie-eq{background:var(--surface-2);color:var(--muted)}
+
+/* Amount inputs stay distinct amber, text always readable */
+input,select,textarea{background:#fff7e6!important;color:#172033!important;border:2px solid #b45309!important}
+input::placeholder,textarea::placeholder{color:#5b4a1f!important;opacity:1}
+input:focus,select:focus,textarea:focus{background:#ffffff!important;border-color:#1d4ed8!important;outline:3px solid rgba(29,78,216,.35)}
+input[readonly],input:disabled{background:var(--surface-2)!important;color:var(--muted)!important;border-color:var(--border)!important}
+html[data-theme="dark"] input,html[data-theme="dark"] select,html[data-theme="dark"] textarea{
+  background:#4a3a12!important;color:#ffffff!important;border-color:#fcd34d!important}
+html[data-theme="dark"] input::placeholder,html[data-theme="dark"] textarea::placeholder{color:#e7d9b0!important}
+html[data-theme="dark"] input:focus,html[data-theme="dark"] select:focus,html[data-theme="dark"] textarea:focus{
+  background:#333d4f!important;border-color:#93c5fd!important;outline:3px solid rgba(147,197,253,.45)}
+.bva-amt,.inline-editable{background:#fff7e6;color:#172033;border:1.5px dashed #b45309}
+.bva-amt:hover,.inline-editable:hover{background:#ffffff;border-color:#1d4ed8}
+html[data-theme="dark"] .bva-amt,html[data-theme="dark"] .inline-editable{
+  background:#4a3a12;color:#ffffff;border-color:#fcd34d}
+.plain-text-edit{color:inherit;background:none!important}
+.money-searchbar{background:var(--card);color:var(--ink);border:1.5px solid var(--border)}
+.money-searchbar input{background:transparent!important;color:var(--ink)!important;border:0!important}
+.money-searchbar input::placeholder{color:var(--muted)!important}
+.search-result-row{background:var(--surface-2);color:var(--ink)}
+
+/* Positive / negative / status colours per theme */
+.pos,.money-in{color:var(--dash-teal)!important}
+.neg,.money-over,.form-error{color:var(--dash-coral)!important}
+.hero-card .pos,.dash-hero .pos,.endbar .pos,.endbar .money-in{color:#6ee7b7!important}
+.hero-card .neg,.dash-hero .neg,.endbar .neg,.endbar .money-over{color:#fda4af!important}
+.budget-remaining{color:var(--dash-teal)}
+.budget-remaining.over{color:var(--dash-coral)}
+.progress-wrap,.dash-bar,.dash-cat-bar,.money-ie-bar{background:var(--sage-200)}
+.progress-bar{background:linear-gradient(90deg,#1d4ed8,#0f766e)}
+.progress-bar.over{background:#e11d48}
+.demo-banner,.expense-frozen{background:#fef3c7;color:#92400e;border:1px solid #d97706}
+html[data-theme="dark"] .demo-banner,html[data-theme="dark"] .expense-frozen{
+  background:#451a03;color:#fde68a;border-color:#d97706}
+.dash-chip.low{background:#fef3c7;color:#78350f;border-color:#d97706}
+html[data-theme="dark"] .dash-chip.low{background:#451a03;color:#fde68a}
+
+/* Login, dialogs, toast, save indicator */
+.login-screen{background:linear-gradient(160deg,#1e3a5f,#1d4ed8 55%,#155e75)!important}
+.login-card h1{color:var(--ink)}
+dialog::backdrop,.confirm-dialog::backdrop,.template-dialog::backdrop{
+  background:rgba(15,23,42,.62)}
+.toast,.save-indicator{background:#172033;color:#ffffff;border:1px solid #55657c}
+.save-indicator.saving{background:#92400e;color:#ffffff}
+.save-indicator.saved{background:#0f766e;color:#ffffff}
+.save-indicator.save-error{background:#be123c;color:#ffffff}
