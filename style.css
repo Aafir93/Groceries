@@ -4601,3 +4601,9 @@ html[data-theme="dark"] .msum-item.over{border-color:#fb7185}
   .msum-item{padding:11px 12px;border-radius:16px}
   .msum-diff{margin-left:0}
 }
+
+/* v325: one Modified tab + tab drag reorder */
+.modified-tabs{margin-top:0}
+.section-switcher.tab-reordering,.modified-tabs.tab-reordering{cursor:grabbing;scroll-snap-type:none}
+.section-switcher .tab-dragging,.modified-tabs .tab-dragging{opacity:.85;transform:scale(1.06);box-shadow:0 8px 22px rgba(0,0,0,.35);touch-action:none;position:relative;z-index:3}
+.section-switcher button,.modified-tabs button{-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}

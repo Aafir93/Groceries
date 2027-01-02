@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v324";
+const APP_VERSION = "v325";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -147,7 +147,7 @@ const state = {
   memberProfiles: {},      // {uid: {username, email, joinedAt}}
   accessGrants: [], accessRequests: [], accessLoadedFor: null,
   accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, // v299-v301 email access + My Will
-  showShare: false, previewPerson: "", previewTab: "",
+  showShare: false, modifiedTab: "modifiedLoan", // v325 inner tab under 🔗 Modified
   sharingTab: "modifiedLoan", // v320 tab shown in Sharing window
   modifiedSummaryItems: null, // v322 owner-picked Money expense items
   modifiedSummaryAddOpen: false,
@@ -206,18 +206,28 @@ const state = {
 // resolves (a loading render must not overwrite the saved tab).
 const NAV_STATE_KEY = "fgNavState";
 const NAV_SECTIONS = ["dashboard", "groceries", "dineout",
-  "petrol", "money", "bank", "loan", "will", "preview"];
+  "petrol", "money", "bank", "loan", "modified", "will"];
 const NAV_OWNER_SECTIONS = ["dashboard", "petrol", "money",
-  "bank", "loan", "will", "preview"];
+  "bank", "loan", "will"];
 const navMonth = (v) =>
   v === null || /^\d{4}-(0[1-9]|1[0-2])$/.test(v || "") ? v : undefined;
 function loadNavState() {
   try {
     const raw = JSON.parse(localStorage.getItem(NAV_STATE_KEY) || "null");
     if (!raw || typeof raw !== "object" || !raw.uid) return null;
-    if (raw.section === "sharing") raw.section = "preview"; // v313
+    // v325: Preview removed; modified tabs live under the
+    // one 🔗 Modified tab. Old saved tabs land there.
+    if (raw.section === "sharing" || raw.section === "preview")
+      raw.section = "modified";
+    if (raw.section === "modifiedLoan" ||
+        raw.section === "modifiedSummary") {
+      raw.modifiedTab = raw.section; raw.section = "modified";
+    }
     if (!NAV_SECTIONS.includes(raw.section)) return null;
     const nav = { uid: String(raw.uid), section: raw.section,
+      modifiedTab: ["modifiedLoan", "modifiedSummary"]
+        .includes(raw.modifiedTab) ? raw.modifiedTab
+        : "modifiedLoan",
       foodInner: raw.foodInner === "dineout" ? "dineout" : "groceries",
       tab: ["add", "shop", "history"].includes(raw.tab) ? raw.tab : "add",
       foodMonth: navMonth(raw.foodMonth),
@@ -261,6 +271,7 @@ function applyPendingNavRestore() {
   startTabAppliedFor = state.user.uid;
   if (nav.uid !== state.user.uid) return; // another user on this browser
   state.foodInner = nav.foodInner;
+  state.modifiedTab = nav.modifiedTab;
   state.tab = nav.tab;
   state.foodMonth = nav.foodMonth;
   state.moneyCatTab = nav.moneyCatTab;
@@ -287,6 +298,7 @@ function applyPendingNavRestore() {
 function persistNavState() {
   if (!state.user || !state.role || pendingNavRestore) return;
   const nav = { uid: state.user.uid, section: state.section,
+    modifiedTab: state.modifiedTab,
     foodInner: state.foodInner, tab: state.tab,
     foodMonth: state.foodMonth, moneyMonth: state.moneyMonth,
     petrolMonth: state.petrolMonth, loanMonth: state.loanMonth,
@@ -307,7 +319,7 @@ let renderPending = false;
 let lastTypingAt = 0;
 let deferredRenderTimer = null;
 function isMoneyTypingField(el) {
-  return !!(el && (state.section === "money" || state.section === "petrol" || state.section === "bank" || state.section === "loan" || state.section === "will" || state.section === "preview") &&
+  return !!(el && (state.section === "money" || state.section === "petrol" || state.section === "bank" || state.section === "loan" || state.section === "will" || state.section === "modified") &&
     (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ||
      el.isContentEditable) &&
     document.querySelector("#view")?.contains(el));
@@ -347,7 +359,7 @@ function scrollViewKey() {
   if (sec === "loan")
     return "loan|" + (state.loanMonth || currentMonthKey()) + "|" + state.loanPerson;
   if (sec === "will") return "will";
-  if (sec === "preview") return "preview";
+  if (sec === "modified") return "modified|" + state.modifiedTab;
   if (sec === "dineout")
     return "dineout|" + (state.foodMonth || currentMonthKey());
   return "groceries|" + state.tab + "|" +
@@ -3146,6 +3158,15 @@ function sharedAccessTabs() {
 }
 function sectionAccessMode(section) {
   if (DEMO_MODE || isOwner()) return "edit";
+  if (section === "modified") {
+    // v325: one 🔗 Modified tab; access is per inner
+    // modified tab (whatever modified goes under it).
+    const tabs = sharedAccessTabs();
+    if (!tabs) return "";
+    return tabs.modes[state.modifiedTab] ||
+      MODIFIED_ACCESS_TABS.map((k) => tabs.modes[k])
+        .find(Boolean) || "";
+  }
   const key = SECTION_ACCESS_KEY[section];
   if (!key) return "";
   const tabs = sharedAccessTabs();
@@ -3160,6 +3181,9 @@ function firstSharedSection() {
   if (!tabs) return "groceries";
   const key = ACCESS_TAB_DEFS.map(([k]) => k)
     .find((k) => tabs[k]);
+  if (MODIFIED_ACCESS_TABS.includes(key)) {
+    state.modifiedTab = key; return "modified";
+  }
   return key === "groceries" ? "groceries" : key || "groceries";
 }
 function moneyAccessMode() {
@@ -5751,22 +5775,9 @@ async function openSharedTabs() {
   }
 }
 
-// v313: two things, separate. (1) Owner ACTUAL tabs —
-// Dashboard / Groceries & Dine Out / Petrol / Money /
-// Loan / Bank / My Will — owner only (swatchat4).
-// (2) Sharing-purpose copies: once the owner gives a
-// person 👁 View or ✏️ Edit for a tab, that person opens
-// that shared copy (Edit = they can edit that copy).
-// Sharing itself is NOT a tab: 👥 opens the Sharing
-// WINDOW (people, email, View/Edit select, link).
-// 👁 Preview is the new owner tab: pick a person and
-// see exactly how their shared tabs will be.
-function sharingPeopleFor(tabKey) {
-  return accessPeople().filter((person) => person.tabs?.[tabKey])
-    .map((person) => (person.username || person.email || "Editor") +
-      " " + ACCESS_MODE_LABEL[accessModeFor(person.tabs, tabKey)]);
-}
-function previewWillHtml(editable) {
+// v325: Preview tab removed. Sharing is the 👥 window;
+// modified tabs live under the one 🔗 Modified tab.
+function sharingWillHtml(editable) {
   const w = state.will || {};
   if (editable)
     return `<div class="share-sum-head">📜 Aafir's My Will</div>
@@ -5791,7 +5802,7 @@ function previewWillHtml(editable) {
       ? rows || `<p class="hint">—</p>`
       : `<p class="hint">Loading…</p>`}`;
 }
-function previewGroceriesHtml() {
+function sharingGroceriesHtml() {
   const items = (state.items || []).filter((i) => i && i.name);
   const rows = items.map((i) => `<div class="sharing-will-row">
       <span>${i.checked ? "✓ " : ""}${esc(i.name)}</span>
@@ -5799,132 +5810,12 @@ function previewGroceriesHtml() {
   return `<div class="share-sum-head">🛒 Groceries &amp; Dine Out</div>
     ${rows || `<p class="hint">—</p>`}`;
 }
-function previewView() {
-  void loadAccessControl();
-  const people = accessPeople();
-  const allTabs = accessTabsWithModes(Object.fromEntries(
-    ACCESS_TAB_DEFS.map(([k]) => [k, true])));
-  let person = people.find((x) =>
-    (x.email || x.username) === state.previewPerson) || null;
-  if (!person && state.previewPerson !== "__all__")
-    person = people[0] || null;
-  const tabs = person ? accessTabsWithModes(person.tabs)
-    : allTabs;
-  const keys = ACCESS_TAB_DEFS.map(([k]) => k)
-    .filter((k) => tabs[k]);
-  const tab = keys.includes(state.previewTab)
-    ? state.previewTab : keys[0] || "";
-  const personChip = (value, label, on) =>
-    `<button type="button" class="preview-chip${on ? " selected" : ""}"
-      data-preview-person="${esc(value)}"
-      aria-pressed="${on}">${esc(label)}</button>`;
-  const tabBtn = (key, label) =>
-    `<button type="button" role="tab"
-      aria-selected="${tab === key}"
-      class="share-tab${tab === key ? " selected" : ""}"
-      data-preview-tab="${key}" title="${label}">${sharedTabLabel(key, label)}
-      <small>${ACCESS_MODE_LABEL[tabs.modes[key]]}</small></button>`;
-  let body = `<p class="hint">No tabs</p>`;
-  if (tab === "groceries") body = previewGroceriesHtml();
-  else if (tab === "will")
-    body = previewWillHtml(tabs.modes.will === "edit");
-  else if (OWNER_COPY_TABS.includes(tab)) {
-    body = ownerCopyHtml(tab, ownerTabsSnapshot(
-      person ? (state.accessGrants || []).find((g) =>
-        normEmail(g.email) === normEmail(person.email))
-        ?.ownerTabs : null),
-      tabs.modes[tab] === "edit", true);
-  } else if (tab === "modifiedLoan") {
-    // Recipient sees 🤝 Loan (no Selma/Other); real
-    // Modified name is owner-only (tab title tooltip).
-    body = `<div class="share-sum-head">🤝 Loan</div>` +
-      loanShareTableHtml(loanShareRows(computeAllMonths()));
-  } else if (tab === "modifiedSummary") {
-    body = modifiedSummaryHtml(null, true, true);
-  }
-  const who = person
-    ? (person.username || person.email || "Editor") +
-      (person.email ? " · " + person.email : "")
-    : "👥 All";
-  return `<div class="sharing-tab preview-tab">
-    <div class="sharing-hero">
-      <div class="sharing-hero-icon" aria-hidden="true">👁</div>
-      <div><strong>Preview</strong></div>
-      <button type="button" class="btn btn-small"
-        data-preview-sharing>👥 Sharing</button>
-    </div>
-    <div class="preview-people" role="group" aria-label="Person">
-      ${personChip("__all__", "👥 All", !person)}
-      ${people.map((x) => personChip(x.email || x.username,
-        x.username || x.email || "Editor", x === person)).join("")}
-    </div>
-    <div class="loan-share-view-card preview-card">
-      <h1>${tab === "groceries"
-        ? "🛒 Groceries &amp; Dine Out"
-        : esc(sharedTabsTitle())}</h1>
-      <p class="hint">✓ ${esc(who)}</p>
-      ${keys.length ? `<div class="share-tabs" role="tablist">
-        ${ACCESS_TAB_DEFS.filter(([k]) => tabs[k])
-          .map(([k, label]) =>
-          tabBtn(k, sharedTabLabel(k, label))).join("")}
-      </div>` : ""}
-      ${body}
-    </div>
-  </div>`;
-}
-function bindPreview() {
-  bindModifiedSummary();
-  $$("[data-preview-person]").forEach((b) => b.onclick = () => {
-    state.previewPerson = b.dataset.previewPerson;
-    state.previewTab = ""; render();
-  });
-  $$("[data-preview-tab]").forEach((b) => b.onclick = () => {
-    state.previewTab = b.dataset.previewTab; render();
-  });
-  $$("[data-preview-sharing]").forEach((b) => b.onclick = () => {
-    state.showShare = true; render();
-    state.accessRetryAt = 0;
-    void loadAccessControl(true);
-  });
-  // Shared Dashboard month selector, same as their link.
-  $$("[data-share-month]").forEach((b) => b.onclick = () => {
-    loanShareViewerMonth = b.dataset.shareMonth;
-    loanShareMonthPickerOpen = false;
-    loanShareMonthPickerYear = null; render();
-  });
-  $$("[data-share-month-picker]").forEach((b) =>
-    b.onclick = () => {
-      loanShareMonthPickerOpen = !loanShareMonthPickerOpen;
-      if (loanShareMonthPickerOpen)
-        loanShareMonthPickerYear = null;
-      render();
-    });
-  $$("[data-share-month-year]").forEach((b) => b.onclick = () => {
-    loanShareMonthPickerYear =
-      Number(b.dataset.shareMonthYear) || null; render();
-  });
-  $$("[data-share-month-delta]").forEach((b) => b.onclick = () => {
-    const shared = loanShareSharedClean(
-      loanShareSharedData(computeAllMonths()));
-    const keys = (shared?.dashboard?.months || [])
-      .map((m) => m.month);
-    const cur = keys.includes(loanShareViewerMonth)
-      ? loanShareViewerMonth : shared?.dashboard?.month;
-    const target = keys[keys.indexOf(cur) +
-      Number(b.dataset.shareMonthDelta)];
-    if (!target) return;
-    loanShareViewerMonth = target;
-    loanShareMonthPickerOpen = false;
-    loanShareMonthPickerYear = null; render();
-  });
-}
-
-// v318: one tab bar — the same tabs, in the Sharing
-// window. Loan shows its sharing format (Pending Loan
-// Summary, no Note). No Dashboard tab here.
+// v318/v325: one tab bar in the Sharing window; the
+// modified tabs are grouped under one 🔗 Modified tab
+// there too (inner Modified Loan | Modified Summary).
 function sharingTabBodyHtml(tab) {
-  if (tab === "groceries") return previewGroceriesHtml();
-  if (tab === "will") return previewWillHtml(false);
+  if (tab === "groceries") return sharingGroceriesHtml();
+  if (tab === "will") return sharingWillHtml(false);
   if (tab === "modifiedSummary")
     return modifiedSummaryHtml(null, true);
   if (OWNER_COPY_TABS.includes(tab))
@@ -5934,26 +5825,52 @@ function sharingTabBodyHtml(tab) {
     loanShareTableHtml(loanShareRows(computeAllMonths()));
 }
 function sharingTabsHtml() {
-  const keys = ACCESS_TAB_DEFS.map(([k]) => k);
-  const tab = keys.includes(state.sharingTab)
-    ? state.sharingTab : "modifiedLoan";
+  const original = ACCESS_TAB_DEFS.filter(([k]) =>
+    ORIGINAL_ACCESS_TABS.includes(k));
+  const inModified = MODIFIED_ACCESS_TABS
+    .includes(state.sharingTab);
+  const tab = inModified ? "modified"
+    : original.some(([k]) => k === state.sharingTab)
+      ? state.sharingTab : "modified";
+  const inner = inModified ? state.sharingTab
+    : "modifiedLoan";
+  const btn = (k, label, on, attr) =>
+    `<button type="button" role="tab" aria-selected="${on}"
+      class="share-tab${on ? " selected" : ""}"
+      ${attr}="${k}">${label}</button>`;
   return `<section class="sharing-card sharing-diff">
     <div class="share-tabs sharing-link-tabs" role="tablist"
       aria-label="Tabs">
-      ${ACCESS_TAB_DEFS.map(([k, label]) =>
-        `<button type="button" role="tab"
-          aria-selected="${tab === k}"
-          class="share-tab${tab === k ? " selected" : ""}"
-          data-sharing-tab="${k}">${label}</button>`).join("")}
+      ${original.map(([k, label]) =>
+        btn(k, label, tab === k, "data-sharing-tab")).join("")}
+      ${btn("modified", "🔗 Modified", tab === "modified",
+        "data-sharing-tab")}
     </div>
-    <div class="sharing-link-body">${sharingTabBodyHtml(tab)}</div>
+    ${tab === "modified" ? `<div class="share-tabs modified-tabs"
+      role="tablist" aria-label="Modified">
+      ${ACCESS_TAB_DEFS.filter(([k]) =>
+          MODIFIED_ACCESS_TABS.includes(k))
+        .map(([k, label]) => btn(k, label, inner === k,
+          "data-sharing-modified-tab")).join("")}
+    </div>` : ""}
+    <div class="sharing-link-body">${sharingTabBodyHtml(
+      tab === "modified" ? inner : tab)}</div>
   </section>`;
 }
 function bindSharingTabs() {
   bindModifiedSummary();
   $$("[data-sharing-tab]").forEach((b) => b.onclick = () => {
-    state.sharingTab = b.dataset.sharingTab; render();
+    state.sharingTab = b.dataset.sharingTab === "modified"
+      ? (MODIFIED_ACCESS_TABS.includes(state.sharingTab)
+          ? state.sharingTab : "modifiedLoan")
+      : b.dataset.sharingTab;
+    render();
   });
+  $$("[data-sharing-modified-tab]").forEach((b) =>
+    b.onclick = () => {
+      state.sharingTab = b.dataset.sharingModifiedTab;
+      render();
+    });
 }
 // v313: shared link lives in the Sharing window now.
 function sharingLinkHtml() {
@@ -8901,6 +8818,48 @@ function modifiedSummaryView() {
   return `<div class="card">${modifiedSummaryHtml(data,
     isOwner(), !isOwner())}</div>`;
 }
+// v325: ONE 🔗 Modified tab — whatever is modified goes
+// under it (Modified Loan, Modified Summary, future
+// modified tabs in MODIFIED_ACCESS_TABS). Inner tabs
+// show only what this email was given; recipient labels
+// never say Modified (🤝 Loan / 📊 Summary).
+function modifiedTabKeys() {
+  const tabs = isOwner() ? null : sharedAccessTabs();
+  const keys = MODIFIED_ACCESS_TABS.filter((k) =>
+    !tabs || tabs[k]);
+  let order = [];
+  try { order = JSON.parse(localStorage.getItem(
+    "fgModifiedTabOrder") || "[]"); } catch (e) {}
+  const sorted = [...keys].sort((a, b) =>
+    (order.indexOf(a) < 0 ? 99 : order.indexOf(a)) -
+    (order.indexOf(b) < 0 ? 99 : order.indexOf(b)));
+  return sorted;
+}
+function modifiedView() {
+  const keys = modifiedTabKeys();
+  if (!keys.includes(state.modifiedTab))
+    state.modifiedTab = keys[0] || "modifiedLoan";
+  const label = (k) => isOwner()
+    ? (ACCESS_TAB_DEFS.find(([x]) => x === k)?.[1] || k)
+    : sharedTabLabel(k,
+        ACCESS_TAB_DEFS.find(([x]) => x === k)?.[1] || k);
+  const bar = keys.length > 1 ? `<div class="share-tabs modified-tabs"
+      role="tablist" aria-label="${isOwner() ? "Modified" : "Tabs"}">
+      ${keys.map((k) => `<button type="button" role="tab"
+        aria-selected="${state.modifiedTab === k}"
+        class="share-tab${state.modifiedTab === k
+          ? " selected" : ""}"
+        data-modified-tab="${k}">${label(k)}</button>`).join("")}
+    </div>` : "";
+  return bar + (state.modifiedTab === "modifiedSummary"
+    ? modifiedSummaryView() : modifiedLoanView());
+}
+function bindModified() {
+  bindModifiedSummary();
+  $$("[data-modified-tab]").forEach((b) => b.onclick = () => {
+    state.modifiedTab = b.dataset.modifiedTab; render();
+  });
+}
 
 // ============================================================
 //  Rendering
@@ -8925,11 +8884,18 @@ function render(opts) {
   // v64: restore saved tab/month once role is known (editor-safe),
   // before the editor guard below.
   applyPendingNavRestore();
+  // v325: Preview gone; old modified sections land
+  // under the one 🔗 Modified tab.
+  if (state.section === "preview" ||
+      state.section === "sharing") state.section = "modified";
+  if (MODIFIED_ACCESS_TABS.includes(state.section)) {
+    state.modifiedTab = state.section;
+    state.section = "modified";
+  }
   // v322: shared person sees ONLY the tabs given to their
-  // email, all in this main window (Dashboard/Preview stay
+  // email, all in this main window (Dashboard stays
   // owner-only; rules enforce the same server-side).
   if (!isOwner() && (state.section === "dashboard" ||
-      state.section === "preview" ||
       !canViewSection(state.section)))
     state.section = firstSharedSection();
   // v50: List/Products tabs removed — old state lands on Add.
@@ -8945,19 +8911,20 @@ function render(opts) {
   persistNavState(); // v64: refresh returns to this tab + month
   const topSection = (state.section === "groceries" ||
     state.section === "dineout") ? "food" : state.section;
+  applyTabOrder();
   $$("[data-section]").forEach((b) => {
-    // v324: recipient top bar never says Modified —
-    // 🤝 Loan / 📊 Summary. Owner own bar keeps the
-    // real Modified names only he knows.
-    if (b.dataset.section === "modifiedLoan")
-      b.textContent = isOwner()
-        ? "🤝 Modified Loan" : "🤝 Loan";
-    if (b.dataset.section === "modifiedSummary")
-      b.textContent = isOwner()
-        ? "📊 Modified Summary" : "📊 Summary";
+    // v324/v325: one 🔗 Modified tab for the owner;
+    // recipient top bar never says Modified — the group
+    // is 🤝 Loan / 📊 Summary by what they were given.
+    if (b.dataset.section === "modified") {
+      const keys = modifiedTabKeys();
+      b.textContent = isOwner() ? "🔗 Modified"
+        : keys.length > 1 ? "🤝 Loan · Summary"
+        : keys[0] === "modifiedSummary" ? "📊 Summary"
+        : "🤝 Loan";
+    }
     b.hidden = !isOwner() && (b.dataset.section ===
-        "dashboard" || b.dataset.section === "preview" ||
-      !canViewSection(b.dataset.section));
+        "dashboard" || !canViewSection(b.dataset.section));
     b.classList.toggle("active", b.dataset.section === topSection);
   });
   const switcher = $(".section-switcher");
@@ -8970,9 +8937,8 @@ function render(opts) {
     state.section === "dineout" || state.section === "dashboard" ||
     state.section === "money" || state.section === "petrol" ||
     state.section === "bank" || state.section === "loan" ||
-      state.section === "will" || state.section === "preview" ||
-    state.section === "modifiedLoan" ||
-    state.section === "modifiedSummary");
+      state.section === "will" ||
+    state.section === "modified");
 
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
@@ -8994,9 +8960,7 @@ function render(opts) {
       state.section === "money" || state.section === "petrol" ||
       state.section === "bank" || state.section === "loan" ||
       state.section === "will" ||
-      state.section === "modifiedLoan" ||
-      state.section === "modifiedSummary" ||
-      state.section === "preview") ? "" :
+      state.section === "modified") ? "" :
     foodMonthSelectorHtml() +
     foodPoolCardHtml() +
     (state.section === "groceries" ? groceryTabsHtml() : "") +
@@ -9037,13 +9001,8 @@ function render(opts) {
     contentHtml = loanView(); binder = bindLoan;
   } else if (state.section === "will") {
     contentHtml = willView(); binder = bindWill;
-  } else if (state.section === "modifiedLoan") {
-    contentHtml = modifiedLoanView(); binder = null;
-  } else if (state.section === "modifiedSummary") {
-    contentHtml = modifiedSummaryView();
-    binder = bindModifiedSummary;
-  } else if (state.section === "preview") {
-    contentHtml = previewView(); binder = bindPreview;
+  } else if (state.section === "modified") {
+    contentHtml = modifiedView(); binder = bindModified;
   } else if (state.tab === "shop") {
     contentHtml = shopView(); binder = bindShop;
   } else if (state.tab === "history") {
@@ -9138,11 +9097,12 @@ function render(opts) {
             "[data-loan-month],[data-bank-month]," +
             "[data-dash-month],[data-petrol-month]," +
             "[data-open-shared-tabs],[data-open-own-budget]," +
+            "[data-modified-tab],[data-sharing-modified-tab]," +
             "[data-share-close]") ||
             /search/i.test(el.id || "") ||
             el.dataset?.moneyCatTab != null ||
             el.closest?.(".month-picker,.money-cat-tabs," +
-              ".share-window,.preview-people")) return;
+              ".share-window")) return;
         el.disabled = true;
         el.classList.add("view-only-off");
       });
@@ -19005,11 +18965,16 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       SHARED_COPY_TABS.includes(loanShareViewerTab)
     ? loanShareViewerTab
     : SHARED_COPY_TABS.find((k) => tabs[k]) || "modifiedLoan";
-  const tabBtn = (id, label) =>
-    `<button type="button" role="tab"
-      aria-selected="${tab === id}"
-      class="share-tab${tab === id ? " selected" : ""}"
+  const tabBtn = (id, label) => {
+    const on = tab === id ||
+      (MODIFIED_ACCESS_TABS.includes(tab) &&
+       MODIFIED_ACCESS_TABS.includes(id) &&
+       label.includes("·"));
+    return `<button type="button" role="tab"
+      aria-selected="${on}"
+      class="share-tab${on ? " selected" : ""}"
       data-share-tab="${id}">${label}</button>`;
+  };
   // v304: show the approved email inside after one login.
   // Request access shows ONLY to a person with no approval
   // (or rejected) — never to an approved / waiting /
@@ -19052,10 +19017,33 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
     <h1>${esc(sharedTabsTitle())}</h1>
     ${approvedLine}
     ${message ? "" : `<div class="share-tabs" role="tablist">
-      ${ACCESS_TAB_DEFS.filter(([k]) =>
-          SHARED_COPY_TABS.includes(k) && tabs[k])
-        .map(([k, label]) => tabBtn(k, label)).join("")}
-    </div>`}
+      ${(() => {
+        // v325: modified tabs under ONE tab here too;
+        // recipient name never says Modified.
+        const out = []; let grouped = false;
+        for (const [k, label] of ACCESS_TAB_DEFS) {
+          if (!SHARED_COPY_TABS.includes(k) || !tabs[k])
+            continue;
+          if (MODIFIED_ACCESS_TABS.includes(k)) {
+            if (grouped) continue; grouped = true;
+            const keys = MODIFIED_ACCESS_TABS
+              .filter((x) => tabs[x]);
+            out.push(tabBtn(keys[0], keys.length > 1
+              ? "🤝 Loan · Summary"
+              : sharedTabLabel(keys[0], label)));
+          } else out.push(tabBtn(k, label));
+        }
+        return out.join("");
+      })()}
+    </div>
+    ${MODIFIED_ACCESS_TABS.includes(tab) &&
+        MODIFIED_ACCESS_TABS.filter((k) => tabs[k]).length > 1
+      ? `<div class="share-tabs modified-tabs" role="tablist">
+          ${ACCESS_TAB_DEFS.filter(([k]) =>
+              MODIFIED_ACCESS_TABS.includes(k) && tabs[k])
+            .map(([k, label]) =>
+              tabBtn(k, sharedTabLabel(k, label))).join("")}
+        </div>` : ""}`}
     ${body}
     ${showRequest || showRecheck ? `      <div class="share-auth-actions">
       ${showRequest ? `<button type="button"
@@ -22051,6 +22039,106 @@ const DRAG_SCROLL_SELECTOR = ".cat-tabs, .section-switcher, " +
   ".living-toggle, .month-special-row, .food-month-bar, " +
   ".expense-fc-strip, .loan-end-strip, .end-full-scroll, " +
   ".loan-budget-scroll";
+
+// v325: tab drag change position — long-press a top tab
+// (or an inner Modified tab), drag it to its new place,
+// release. Position is saved on this device per user and
+// restored on refresh. Normal tap still selects; normal
+// drag still scrolls the tab bar.
+let tabReorderActive = false;
+const tabOrderKey = () =>
+  "fgTabOrder" + (state.user?.uid ? ":" + state.user.uid : "");
+function applyTabOrder() {
+  const bar = $(".section-switcher");
+  if (!bar) return;
+  const btns = $$("[data-section]", bar);
+  const current = btns.map((b) => b.dataset.section);
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(
+    tabOrderKey()) || "[]"); } catch (e) {}
+  if (!Array.isArray(saved) || !saved.length) return;
+  const wanted = saved.filter((k) => current.includes(k));
+  for (const k of current)
+    if (!wanted.includes(k))
+      wanted.splice(Math.min(current.indexOf(k),
+        wanted.length), 0, k);
+  if (wanted.join() === current.join()) return;
+  const byKey = Object.fromEntries(
+    btns.map((b) => [b.dataset.section, b]));
+  wanted.forEach((k) => bar.appendChild(byKey[k]));
+}
+function bindTabReorder() {
+  if (bindTabReorder.done) return;
+  bindTabReorder.done = true;
+  let pending = null;
+  document.addEventListener("pointerdown", (e) => {
+    if (e.button != null && e.button !== 0) return;
+    const btn = e.target.closest?.(
+      ".section-switcher [data-section], " +
+      ".modified-tabs [data-modified-tab]");
+    if (!btn) return;
+    const bar = btn.parentElement;
+    pending = { btn, bar, x: e.clientX, y: e.clientY,
+      id: e.pointerId, active: false,
+      timer: setTimeout(() => {
+        if (!pending || pending.btn !== btn) return;
+        pending.active = true;
+        tabReorderActive = true;
+        btn.classList.add("tab-dragging");
+        bar.classList.add("tab-reordering");
+        try { btn.setPointerCapture(e.pointerId); }
+        catch (err) {}
+        if (navigator.vibrate) navigator.vibrate(15);
+      }, 350) };
+  }, true);
+  document.addEventListener("pointermove", (e) => {
+    if (!pending || e.pointerId !== pending.id) return;
+    if (!pending.active) {
+      if (Math.hypot(e.clientX - pending.x,
+          e.clientY - pending.y) > 8) {
+        clearTimeout(pending.timer); pending = null;
+      }
+      return;
+    }
+    e.preventDefault();
+    const { btn, bar } = pending;
+    const siblings = [...bar.children].filter((el) =>
+      el !== btn && !el.hidden &&
+      (el.dataset.section || el.dataset.modifiedTab));
+    const before = siblings.find((el) => {
+      const r = el.getBoundingClientRect();
+      return e.clientX < r.left + r.width / 2;
+    });
+    if (before) bar.insertBefore(btn, before);
+    else bar.appendChild(btn);
+  }, { passive: false });
+  const finish = (e) => {
+    if (!pending || e.pointerId !== pending.id) return;
+    clearTimeout(pending.timer);
+    if (pending.active) {
+      const { btn, bar } = pending;
+      btn.classList.remove("tab-dragging");
+      bar.classList.remove("tab-reordering");
+      tabReorderActive = false;
+      suppressDragClickUntil = Date.now() + 350;
+      try {
+        if (bar.classList.contains("section-switcher"))
+          localStorage.setItem(tabOrderKey(), JSON.stringify(
+            $$("[data-section]", bar)
+              .map((b) => b.dataset.section)));
+        else
+          localStorage.setItem("fgModifiedTabOrder",
+            JSON.stringify($$("[data-modified-tab]", bar)
+              .map((b) => b.dataset.modifiedTab)));
+      } catch (err) {}
+      toast("Tab position saved ✓");
+    }
+    pending = null;
+  };
+  document.addEventListener("pointerup", finish, true);
+  document.addEventListener("pointercancel", finish, true);
+}
+
 let dragScrollBound = false;
 function isVerticalDragEl(el) {
   return el.id === "forecast-chips" ||
@@ -22090,6 +22178,7 @@ function bindDragScroll() {
              top: el.scrollTop, vertical, moved: false };
   });
   document.addEventListener("pointermove", (e) => {
+    if (tabReorderActive) return;
     if (touchDrag && Math.abs(e.clientX - touchDrag.x) > 8 &&
         Math.abs(e.clientX - touchDrag.x) >
           Math.abs(e.clientY - touchDrag.y))
@@ -22213,6 +22302,7 @@ function bindGlobalTaps() {
   if (globalTapsBound) return;
   globalTapsBound = true;
   bindDragScroll();
+  bindTabReorder();
   document.addEventListener("click", async (e) => {
     if (!state.user) return;
     if (e.target.closest(".inline-editor")) return;
@@ -22564,7 +22654,7 @@ async function boot() {
   const shareBtn = $("#share-button");
   if (shareBtn) shareBtn.addEventListener("click", () => {
     // v313: Sharing is a WINDOW when 👥 is clicked —
-    // no Sharing tab. Preview is the separate tab.
+    // no Sharing tab, no Preview tab (v325).
     state.showShare = !state.showShare; render();
     // v301: opening Sharing always checks for new
     // ⏳ Waiting approval requests (they arrive here).
