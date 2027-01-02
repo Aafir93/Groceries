@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v288";
+const APP_VERSION = "v289";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -15850,6 +15850,12 @@ function loanDashboardHtml(all, ym) {
   return `<div class="loan-dashboard">
     <div class="section-label">📊 My Loan summary</div>
     <div class="loan-dash-grid">
+      ${card("Budget · Planned give", mny(pendingForecastRepay),
+        `Planned take ${mny(pendingForecastBorrow)}`)}
+      ${card("Budget · Planned balance",
+        Math.abs(plannedEnd) <= 0.004 ? "0.00 ✓" : mny(plannedEnd),
+        Math.abs(plannedEnd) <= 0.004
+          ? "take = give-back" : "not equalled yet")}
       ${card("Actual to pay", mny(round2(rem.toPay + goldSettleTotal)),
         goldSettleTotal > 0.004
           ? `cash ${mny(rem.toPay)} · 🪙 gold ${mny(goldSettleTotal)} current rate`
@@ -15858,14 +15864,8 @@ function loanDashboardHtml(all, ym) {
         goldSettleTotal > 0.004
           ? "cash only · 🪙 gold separate"
           : "pending only · shows every month until settled")}
-      ${card("Planned give", mny(pendingForecastRepay),
-        `Planned take ${mny(pendingForecastBorrow)}`)}
-      ${card("Planned balance",
-        Math.abs(plannedEnd) <= 0.004 ? "0.00 ✓" : mny(plannedEnd),
-        Math.abs(plannedEnd) <= 0.004
-          ? "take = give-back" : "not equalled yet")}
       ${card("To adjust in expense", mny(rem.toAdjust))}
-      ${card("Next projected", upcoming.length
+      ${card("Next planned", upcoming.length
           ? `${esc(upcoming[0].name)} ${mnySigned(upcoming[0].amount)}`
           : "—",
         upcoming.length
@@ -16195,11 +16195,17 @@ function dashboardView() {
   const daysLeft = isCurMonth
     ? Math.max(1, daysInMonth - dayNo + 1) : daysInMonth;
   const monthPct = Math.round(dayNo / daysInMonth * 100);
+  // v289: Dashboard is Budget first, then Actual — same
+  // cash-flow order everywhere so it can be identified.
+  const startB = ms.starting?.budget || 0;
+  const incB = ms.totalIncome?.budget || 0;
+  const expB = ms.totalExpenses?.budget || 0;
+  const endB = ms.endBalance?.budget || 0;
   const startA = ms.starting?.actual || 0;
   const incA = ms.totalIncome?.actual || 0;
   const expA = ms.totalExpenses?.actual || 0;
   const endA = ms.endBalance?.actual || 0;
-  const endB = ms.endBalance?.budget || 0;
+  const netB = incB - expB;
   const net = incA - expA;
   const pct = (a, b) => b > 0
     ? Math.max(0, Math.min(100, Math.round(a / b * 100))) : 0;
@@ -16263,13 +16269,21 @@ function dashboardView() {
           data-dash-goto="${a.goto}">${a.text}</button>`).join("")}</div>`
     : `<div class="dash-alerts"><span class="dash-alert ok">✓ All clear</span></div>`;
 
-  // --- Cash-flow equation ---
-  const flow = `<div class="dash-flow">
-    <div><span>Starting</span><strong>${mny(startA)}</strong></div><b>+</b>
-    <div><span>Income</span><strong class="pos">${mny(incA)}</strong></div><b>−</b>
-    <div><span>Expenses</span><strong class="neg">${mny(expA)}</strong></div><b>=</b>
-    <div class="dash-flow-end"><span>End Balance</span><strong>${mny(endA)}</strong></div>
-  </div>`;
+  // --- Cash-flow equation: 1 Budget, then 2 Actual ---
+  const flowRow = (tag, cls, start, inc, exp, end) =>
+    `<div class="dash-flow-row ${cls}">
+      <span class="dash-flow-tag">${tag}</span>
+      <div class="dash-flow">
+        <div><span>Starting</span><strong>${mny(start)}</strong></div><b>+</b>
+        <div><span>Income</span><strong class="pos">${mny(inc)}</strong></div><b>−</b>
+        <div><span>Expenses</span><strong class="neg">${mny(exp)}</strong></div><b>=</b>
+        <div class="dash-flow-end"><span>End Balance</span><strong>${mny(end)}</strong></div>
+      </div></div>`;
+  const flow = flowRow("1 · Budget", "budget",
+      startB, incB, expB, endB)
+    + flowRow("2 · Actual", "actual", startA, incA, expA, endA)
+    + `<div class="dash-row"><span>Actual − Budget · End</span>
+        <strong class="${endA >= endB ? "pos" : "neg"}">${mnySigned(endA - endB)}</strong></div>`;
 
   // --- Where money went: top categories Actual vs Budget ---
   const catDefs = [[55,"🏠 Home"],[64,"🧺 Daily Living"],[75,"🚗 Transportation"],
@@ -16280,14 +16294,15 @@ function dashboardView() {
     label, actual: ms.comp[row]?.actual || 0,
     budget: ms.comp[row]?.budget || 0 }))
     .filter((c) => Math.abs(c.actual) > 0.004 || Math.abs(c.budget) > 0.004)
-    .sort((a, b) => Math.abs(b.actual) - Math.abs(a.actual)).slice(0, 6);
+    .sort((a, b) => Math.max(Math.abs(b.budget), Math.abs(b.actual))
+      - Math.max(Math.abs(a.budget), Math.abs(a.actual))).slice(0, 6);
   const catMax = Math.max(1, ...cats.map((c) =>
     Math.max(Math.abs(c.actual), Math.abs(c.budget))));
   const catsHtml = cats.map((c) => {
     const left = c.budget - c.actual;
     return `<div class="dash-cat">
       <div class="dash-cat-top"><span>${c.label}</span>
-        <strong>${mny(c.actual)} <small>/ ${mny(c.budget)}</small></strong></div>
+        <strong><small>Budget</small> ${mny(c.budget)} <small>· Actual</small> ${mny(c.actual)}</strong></div>
       <div class="dash-cat-bar"><span class="budget" style="width:${Math.round(Math.abs(c.budget)/catMax*100)}%"></span><span class="actual ${c.actual > c.budget && c.budget >= 0 ? "over" : ""}" style="width:${Math.round(Math.abs(c.actual)/catMax*100)}%"></span></div>
       <small class="${left < 0 ? "neg" : "pos"}">${left < 0
         ? "over " + mny(-left) : "left " + mny(left)}${c.budget > 0
@@ -16300,7 +16315,7 @@ function dashboardView() {
   for (let i = 5; i >= 0; i--) {
     const k = shiftMonth(ym, -i), c = all[k]?.comp || {};
     trend.push({ k, inc: c[3]?.actual || 0, exp: c[4]?.actual || 0,
-      end: c[5]?.actual || 0 });
+      end: c[5]?.actual || 0, endB: c[5]?.budget || 0 });
   }
   const tMax = Math.max(1, ...trend.map((r) =>
     Math.max(Math.abs(r.inc), Math.abs(r.exp))));
@@ -16315,18 +16330,20 @@ function dashboardView() {
     <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
       <polyline points="${pts}" fill="none" stroke="var(--dash-violet)" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
     </svg>
-    ${trend.map((r) => `<div class="dash-trend-col" title="${esc(planLabel(r.k))} · Income ${mny(r.inc)} · Expenses ${mny(r.exp)} · End ${mny(r.end)}">
+    ${trend.map((r) => `<div class="dash-trend-col" title="${esc(planLabel(r.k))} · Budget End ${mny(r.endB)} · Actual Income ${mny(r.inc)} · Actual Expenses ${mny(r.exp)} · Actual End ${mny(r.end)}">
       <div class="dash-trend-bars">
         <span class="inc" style="height:${Math.max(2, Math.round(Math.abs(r.inc)/tMax*100))}%"></span>
         <span class="exp" style="height:${Math.max(2, Math.round(Math.abs(r.exp)/tMax*100))}%"></span>
       </div>
       <small>${esc(planLabel(r.k).slice(0, 3))}</small>
-      <strong class="${r.end < 0 ? "neg" : ""}">${mny(r.end)}</strong>
+      <small>B ${mny(r.endB)}</small>
+      <strong class="${r.end < 0 ? "neg" : ""}">A ${mny(r.end)}</strong>
     </div>`).join("")}
   </div>
-  <div class="dash-legend"><span><i class="inc"></i>Income</span>
-    <span><i class="exp"></i>Expenses</span>
-    <span><i class="line"></i>End Balance</span></div>`;
+  <div class="dash-legend"><span>B = Budget End</span>
+    <span><i class="inc"></i>Actual Income</span>
+    <span><i class="exp"></i>Actual Expenses</span>
+    <span><i class="line"></i>A = Actual End</span></div>`;
 
   const forecast = forecastRows.map((r) =>
     `<button type="button" class="dash-chip ${r.k === ym ? "selected" : lowest && r.k === lowest.k ? "low" : ""}"
@@ -16355,8 +16372,11 @@ function dashboardView() {
     <div class="dash-hero">
       <div class="dash-hero-main">
         <span>📊 Dashboard · ${esc(planLabel(ym))}${isCurMonth ? ` · day ${dayNo}/${daysInMonth}` : ""}</span>
+        <span>1 · Budget End Balance</span>
+        <strong class="dash-hero-budget">${mny(endB)} <small>SAR</small></strong>
+        <span>2 · Actual End Balance</span>
         <strong>${mny(endA)} <small>SAR</small></strong>
-        <small>End Balance · Budget ${mny(endB)} · <b class="${endA >= endB ? "pos" : "neg"}">${mnySigned(endA - endB)} vs budget</b></small>
+        <small>Actual − Budget · <b class="${endA >= endB ? "pos" : "neg"}">${mnySigned(endA - endB)}</b></small>
         <div class="dash-monthbar"><span style="width:${monthPct}%"></span></div>
         ${isCurMonth ? `<small>Month ${monthPct}% · ${daysLeft} day${daysLeft === 1 ? "" : "s"} left</small>` : ""}
       </div>
@@ -16368,30 +16388,35 @@ function dashboardView() {
           ? (tally < 0 ? "neg" : "pos") : ""}">${
           tally == null ? "—"
             : Math.abs(tally) <= 0.004 ? "0.00 ✓" : mnySigned(tally)}</strong>
-        <span>Net this month</span>
+        <span>Budget net</span>
+        <strong class="${netB < 0 ? "neg" : "pos"}">${mnySigned(netB)}</strong>
+        <span>Actual net</span>
         <strong class="${net < 0 ? "neg" : "pos"}">${mnySigned(net)}</strong>
       </div>
     </div>
     ${alertsHtml}
     <div class="dash-kpis">
-      ${stat("Starting Balance", mny(startA), `Budget ${mny(ms.starting?.budget || 0)}`)}
-      ${stat("Income", mny(incA), `Budget ${mny(ms.totalIncome?.budget || 0)}`, "pos")}
-      ${stat("Expenses", mny(expA), `Budget ${mny(ms.totalExpenses?.budget || 0)} · ${pct(expA, ms.totalExpenses?.budget || 0)}%`, "neg")}
-      ${stat("Budget left", mny((ms.totalExpenses?.budget || 0) - expA),
-        isCurMonth ? `${daysLeft} days left` : "",
-        (ms.totalExpenses?.budget || 0) - expA < 0 ? "neg" : "pos")}
+      ${stat("Starting · Budget", mny(startB), `Actual ${mny(startA)}`)}
+      ${stat("Income · Budget", mny(incB), `Actual ${mny(incA)}`, "pos")}
+      ${stat("Expenses · Budget", mny(expB),
+        `Actual ${mny(expA)} · ${pct(expA, expB)}% used`, "neg")}
+      ${stat("End · Budget", mny(endB),
+        `Actual ${mny(endA)} · ${mnySigned(endA - endB)}`,
+        endA >= endB ? "pos" : "neg")}
     </div>
-    ${card("money", "💰 Money — cash flow", `
+    ${card("money", "💰 Money — Budget → Actual cash flow", `
       ${flow}
-      ${bar(expA, ms.totalExpenses?.budget || 0, "expenses")}
-      <div class="dash-row"><span>Expenses budget used</span>
-        <strong>${pct(expA, ms.totalExpenses?.budget || 0)}% · month ${monthPct}%</strong></div>
+      ${bar(expA, expB, "expenses")}
+      <div class="dash-row"><span>Expenses · Budget → Actual</span>
+        <strong>${mny(expB)} → ${mny(expA)} · ${pct(expA, expB)}% · month ${monthPct}%</strong></div>
+      <div class="dash-row"><span>Budget left</span>
+        <strong class="${expB - expA < 0 ? "neg" : "pos"}">${mny(expB - expA)}${isCurMonth ? ` · ${daysLeft} days left` : ""}</strong></div>
       <div class="dash-row"><span>Budget Adjustment (variance)</span>
         <strong>${mnySigned(adj.carry || 0)} ${adj.pending ? "⏳ pending" : "✓ frozen"}</strong></div>
-      <div class="dash-label">Where money went</div>
+      <div class="dash-label">Where money went · Budget → Actual</div>
       ${catsHtml || `<p class="hint">No expenses recorded yet.</p>`}`)}
     <section class="dash-card">
-      <div class="dash-card-head static"><span>📈 Last 6 months</span>
+      <div class="dash-card-head static"><span>📈 Last 6 months · Budget → Actual</span>
         <span class="dash-open">${esc(planLabel(trend[0].k))} → ${esc(planLabel(ym))}</span></div>
       ${trendHtml}
       <div class="dash-label">Forecast End Balance</div>
@@ -16403,7 +16428,7 @@ function dashboardView() {
     ${card("food", "🛒 Groceries &amp; 🍽️ Dine Out", `
       <div class="dash-grid two">
         ${stat("Budget (one pool)", money(food.budget || 0))}
-        ${stat("Spent", money(foodSpent), pct(foodSpent, food.budget || 0) + "% used")}
+        ${stat("Actual spent", money(foodSpent), pct(foodSpent, food.budget || 0) + "% used")}
         ${stat("Remaining", money(food.remaining || 0),
           (food.remaining || 0) < 0 ? "over budget"
             : isCurMonth && (food.remaining || 0) > 0

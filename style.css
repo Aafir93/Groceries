@@ -3632,3 +3632,12 @@ form[data-loan-kind="money"] .loan-f-grams,form[data-loan-kind="money"] .loan-f-
 form[data-loan-kind="gold"] .loan-f-budget,form[data-loan-kind="gold"] .loan-f-actual,form[data-loan-kind="gold"] .loan-f-bmonth{display:none}
 form[data-loan-kind="gold"] .loan-f-grams,form[data-loan-kind="gold"] .loan-f-rate{grid-column:span 3}
 form[data-loan-kind="gold"] .loan-f-grams input{font-size:1.15rem;font-weight:900}
+
+/* v289: Dashboard Budget first, then Actual cash flow */
+.dash-hero-main>strong.dash-hero-budget{font-size:1.4rem;opacity:.96}
+.dash-flow-row{display:grid;grid-template-columns:76px 1fr;gap:8px;align-items:center;margin-bottom:8px}
+.dash-flow-row .dash-flow{margin-bottom:0}
+.dash-flow-tag{font-size:.78rem;font-weight:900;text-align:center;padding:8px 4px;border-radius:12px;background:var(--surface-2);color:var(--ink)}
+.dash-flow-row.budget .dash-flow-tag{border:2px solid var(--dash-violet,#7c3aed)}
+.dash-flow-row.actual .dash-flow-tag{border:2px solid var(--dash-teal,#0d9488)}
+@media(max-width:640px){.dash-flow-row{grid-template-columns:58px 1fr;gap:5px}.dash-flow-tag{font-size:.68rem;padding:7px 2px}}
