@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v250";
+const APP_VERSION = "v251";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -12878,6 +12878,18 @@ function loanRemaining(p) {
   return { toPay, planned,
     toAdjust: Math.max(round2(toPay - planned), 0) };
 }
+// v251: Loan tab shows PENDING amounts only — a person is
+// pending while actual money is still to pay, or a planned
+// take/give-back is still ahead. Settled (and overpaid)
+// persons are hidden from the Loan list, the owner summary
+// and the share summary; they can still be re-added with
+// the add form (datalist keeps every name), and then they
+// appear again as pending.
+function loanIsPending(p) {
+  return round2(p.cumulative || 0) > 0.004 ||
+    round2(p.forecastBorrow || 0) > 0.004 ||
+    round2(p.forecastRepay || 0) > 0.004;
+}
 function loanBalancesHtml(p) {
   return `<span>Budget balance ${mny(p.budgetBalance || 0)} · Actual balance ${
     mny(p.actualBalance ?? p.cumulative ?? 0)}</span>`;
@@ -13982,6 +13994,8 @@ function loanShareRows(all) {
   const rows = [];
   for (const person of persons) {
     const summary = loanPersonSummary(person, all, cur);
+    // v251: share summary = pending amounts only.
+    if (!loanIsPending(summary)) continue;
     const pending = summary.cumulative > 0.004;
     let latestTaken = null;
     for (const ym of availableMoneyMonths()) {
@@ -14173,10 +14187,16 @@ function loanShareSectionHtml(all) {
 // Owner-only dashboard summary (never in the shared view).
 function loanDashboardHtml(all, ym) {
   const t = loanTotals(all, ym);
-  const people = t.people;
+  // v251: summary for pending amounts only — settled persons
+  // are not counted or listed anywhere in the summary.
+  const people = t.people.filter(loanIsPending);
   const active = people.filter((p) => p.cumulative > 0.004);
-  const settled = people.filter((p) =>
-    p.cumulative <= 0.004 && p.borrowed > 0.004);
+  const pendingActual = round2(active.reduce((a, p) =>
+    a + (p.cumulative || 0), 0));
+  const pendingForecastBorrow = round2(people.reduce((a, p) =>
+    a + (p.forecastBorrow || 0), 0));
+  const pendingForecastRepay = round2(people.reduce((a, p) =>
+    a + (p.forecastRepay || 0), 0));
   const rem = people.reduce((a, p) => {
     const r = loanRemaining(p);
     return { toPay: a.toPay + r.toPay,
@@ -14193,14 +14213,14 @@ function loanDashboardHtml(all, ym) {
     `<div class="loan-dash-card"><span>${label}</span>
       <strong>${value}</strong>${sub ? `<small>${sub}</small>` : ""}</div>`;
   return `<div class="loan-dashboard">
-    <div class="section-label">📊 My Loan summary</div>
+    <div class="section-label">📊 My Loan summary — pending only</div>
     <div class="loan-dash-grid">
       ${card("Actual to pay", mny(rem.toPay),
-        `${active.length} pending · ${settled.length} settled`)}
-      ${card("Actual balance", mny(t.cumulative),
-        "shows every month until settled")}
-      ${card("Planned give", mny(t.forecastRepay),
-        `Planned take ${mny(t.forecastBorrow)}`)}
+        `${active.length} pending`)}
+      ${card("Actual balance", mny(pendingActual),
+        "pending only · shows every month until settled")}
+      ${card("Planned give", mny(pendingForecastRepay),
+        `Planned take ${mny(pendingForecastBorrow)}`)}
       ${card("Planned balance",
         Math.abs(plannedEnd) <= 0.004 ? "0.00 ✓" : mny(plannedEnd),
         Math.abs(plannedEnd) <= 0.004
@@ -14349,14 +14369,12 @@ function loanView() {
         data-loan-end-month="${esc(k)}"><span>${k === prevYm ? "◀ " : k === cur ? "📍 " : ""}${esc(shortLabel(k))}</span>
         <strong class="${v < 0 ? "neg" : ""}">${mny(v)}</strong></button>`;
     }).join("") + `</div>`;
-  // One list: persons with Budget/Actual this month, a balance,
-  // or Borrow/Settle still planned from this month onward.
+  // v251: pending amounts only. Settled / overpaid persons
+  // and persons with only past history are hidden — not all
+  // persons. (Add form above still accepts any name.)
   const rowsData = t.people.map((p) => ({
       p, v: loanPersonMonth(p.person, ym, all) }))
-    .filter(({ p, v }) => Math.abs(v.budget) > 0.004 ||
-      Math.abs(v.actual) > 0.004 || Math.abs(p.cumulative) > 0.004 ||
-      Math.abs(p.forecastBorrow) > 0.004 ||
-      Math.abs(p.forecastRepay) > 0.004);
+    .filter(({ p }) => loanIsPending(p));
   // v250: FIXED position — sheet/person order only. Changing
   // an amount never moves a person up or down the list.
   const details = loanDetailRecords().filter((e) =>
@@ -14408,9 +14426,9 @@ function loanView() {
       <div class="loan-simple-row loan-simple-head-row">
         <span>Person</span><span>Planned</span><span>Actual</span><span>Dates</span><span></span>
       </div>
-      ${rows}
+      ${rows || `<p class="hint">No pending loan amounts ✓</p>`}
       <div class="loan-simple-row loan-simple-total">
-        <span>Total</span>
+        <span>Total pending</span>
         <span class="expense-cell ${totBudget < 0 ? "neg" : ""}">${mnySigned(totBudget)}</span>
         <span class="expense-cell ${totActual < 0 ? "neg" : ""}">${mnySigned(totActual)}</span>
         <span></span>
