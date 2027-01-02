@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v332";
+const APP_VERSION = "v333";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3261,8 +3261,11 @@ const accessGrantId = (fid, email) => fid + "__" + normEmail(email);
 // flag only). A shared person taps
 // "Confirmed passed away" → owner is alerted in the app
 // (and can be emailed); owner can Deny, or if there is no
-// response in 10 minutes Firestore rules themselves let
+// response in 24 hours Firestore rules themselves let
 // that exact email read the vault (releaseAt passed).
+// v333: Selma confirming opens passwords IMMEDIATELY —
+// for Selma herself, and for anyone already waiting
+// (rules check Selma's confirmation on her own grant).
 const WILL_SHARE_FIELDS = ["reference", "date", "location",
   "copyLocation", "executor", "executorContact", "witnesses",
   "lawyer", "notes"];
@@ -3275,7 +3278,33 @@ const WILL_CATEGORIES = [
 const willCategoryLabel = (k) =>
   (WILL_CATEGORIES.find(([c]) => c === k) || [])[1] ||
   "📦 Other";
-const WILL_RELEASE_MS = 10 * 60 * 1000;
+const WILL_RELEASE_MS = 24 * 3600 * 1000;
+// v333: Selma = immediate confirm. Owner can set her exact
+// email in My Will; otherwise a grant email containing
+// "selma" is detected and saved as the instant confirmer.
+function willInstantConfirmerEmail(src) {
+  const explicit = normEmail(src?.instantConfirmerEmail);
+  if (explicit) return explicit;
+  const g = (state.accessGrants || []).find((x) =>
+    normEmail(x.email).includes("selma"));
+  return normEmail(g?.email);
+}
+function isWillInstantConfirmer(email, src) {
+  const e = normEmail(email);
+  return !!e && (e.includes("selma") ||
+    e === willInstantConfirmerEmail(src));
+}
+function willReleaseDelayMs(email, src) {
+  return isWillInstantConfirmer(email, src)
+    ? 0 : WILL_RELEASE_MS;
+}
+function willCountdownText(ms) {
+  const secs = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(secs / 3600);
+  return h + ":" + String(Math.floor(secs / 60) % 60)
+    .padStart(2, "0") + ":" +
+    String(secs % 60).padStart(2, "0");
+}
 function cleanWillItems(raw) {
   return (Array.isArray(raw) ? raw : []).slice(0, 100)
     .filter((i) => i && (i.title || i.detail || i.secret))
@@ -3361,6 +3390,8 @@ function willShareSnapshot(w) {
   out.ownerName = willOwnerName(src).slice(0, 60);
   out.ownerEmail = String(src.ownerEmail ||
     (isOwner() ? state.user?.email || "" : "")).slice(0, 120);
+  out.instantConfirmerEmail =
+    willInstantConfirmerEmail(src).slice(0, 120);
   // v332: ALL details show; strip every password.
   out.items = items.map(({ secret, ...i }) =>
     ({ ...i, hasSecret: !!secret }));
@@ -3386,6 +3417,8 @@ function cleanWillShare(raw) {
     out[k] = String(raw[k] || "").slice(0, 2000);
   out.ownerName = String(raw.ownerName || "").slice(0, 60);
   out.ownerEmail = String(raw.ownerEmail || "").slice(0, 120);
+  out.instantConfirmerEmail =
+    normEmail(raw.instantConfirmerEmail).slice(0, 120);
   // v332: details always; strip any password an old
   // (v330/v331) grant copy may still carry.
   out.items = cleanWillItems(raw.items)
@@ -3416,13 +3449,26 @@ function cleanWillRelease(raw) {
     requestedBy: String(raw.requestedBy || "").slice(0, 120),
     decidedAt: Number(raw.decidedAt) || 0 };
 }
-// Derived status: pending past releaseAt = released, even
-// if nobody wrote "released" (owner gave no response).
+// Effective open time: Selma instant (releaseAt ==
+// requestedAt) opens at once; everyone else opens 24
+// hours after confirming if the owner does not deny —
+// an old v332 10-minute pending request also waits the
+// full 24 hours. Rules enforce the same.
+function willEffectiveReleaseAt(rel) {
+  const r = cleanWillRelease(rel);
+  if (!r || !r.requestedAt) return 0;
+  if (r.releaseAt && r.releaseAt <= r.requestedAt)
+    return r.requestedAt;
+  return Math.max(r.releaseAt || 0,
+    r.requestedAt + WILL_RELEASE_MS);
+}
+// Derived status: pending past its open time = released,
+// even if nobody wrote "released" (no owner response).
 function willReleaseStatus(rel, now = Date.now()) {
   const r = cleanWillRelease(rel);
   if (!r) return "";
-  if (r.status === "pending" && r.releaseAt &&
-      now >= r.releaseAt) return "released";
+  if (r.status === "pending" &&
+      now >= willEffectiveReleaseAt(r)) return "released";
   return r.status;
 }
 // v302: verification email removed at the owner's request.
@@ -4718,6 +4764,8 @@ async function saveWillVault(extra = {}) {
       ...extra }),
     ownerEmail: String(state.user?.email ||
       state.will?.ownerEmail || ""),
+    instantConfirmerEmail: willInstantConfirmerEmail(
+      { ...(state.will || {}), ...extra }),
     updatedAt: extra.updatedAt ?? Date.now() };
   state.will = data;
   if (DEMO_MODE) {
@@ -4751,7 +4799,7 @@ async function ensureWillLoaded() {
   } catch (e) { console.warn("will load", e);
     state.willLoadedFor = ""; }
 }
-async function fetchReleasedWillVault(familyId) {
+async function fetchReleasedWillVault(familyId, quiet) {
   if (DEMO_MODE || !fb || !familyId) return null;
   try {
     const snap = await fb.fsMod.getDoc(fb.fsMod.doc(fb.db,
@@ -4760,7 +4808,8 @@ async function fetchReleasedWillVault(familyId) {
     const d = snap.data();
     return { ...d, items: cleanWillItems(d.items),
       auto: cleanWillAuto(d.auto) };
-  } catch (e) { console.warn("will vault", e); return null; }
+  } catch (e) { if (!quiet) console.warn("will vault", e);
+    return null; }
 }
 async function syncWillToGrants() {
   if (DEMO_MODE || !fb || !isOwner() || !state.familyId) return;
@@ -4775,7 +4824,7 @@ async function syncWillToGrants() {
     willAlertedKey = pKey;
     toast("🚨 " + pending[0].email +
       " confirmed passed away — open 📜 My Will to Deny " +
-      "within 10 minutes.", 12000);
+      "within 24 hours.", 12000);
   }
   // ✏️ Edit person edits Will fields in their grant;
   // a newer edit merges those fields only — passwords
@@ -4804,6 +4853,20 @@ async function syncWillToGrants() {
       await saveWillVault({ auto,
         updatedAt: Number(state.will?.updatedAt) || Date.now() });
     } catch (e) { console.warn("will auto", e); }
+  }
+  // v333: save Selma's exact email in the vault once
+  // detected, so rules can let her confirm open the
+  // passwords immediately for anyone already waiting.
+  const instantEmail = willInstantConfirmerEmail(state.will);
+  if (instantEmail &&
+      normEmail(state.will?.instantConfirmerEmail) !==
+        instantEmail) {
+    try {
+      await saveWillVault({ instantConfirmerEmail:
+        instantEmail,
+        updatedAt: Number(state.will?.updatedAt) ||
+          Date.now() });
+    } catch (e) { console.warn("will instant", e); }
   }
   const snap = willShareSnapshot();
   const key = JSON.stringify(snap);
@@ -5225,7 +5288,10 @@ function willRecipientHtml(snapRaw, release, opts = {}) {
   const name = snap.ownerName || "Aafir";
   const status = willReleaseStatus(release);
   const vault = opts.vault || null;
-  const released = status === "released" && vault;
+  // v333: vault readable while still pending means Selma
+  // confirmed — passwords open immediately.
+  const released = !!vault &&
+    (status === "released" || status === "pending");
   // v332: details visible all the time; after release the
   // same items show with their passwords (no duplicates).
   const items = released ? cleanWillItems(vault.items)
@@ -5251,12 +5317,12 @@ function willRecipientHtml(snapRaw, release, opts = {}) {
     body += willLockedHtml(snap);
     if (!opts.preview && hiddenCount && status === "pending") {
       const left = Math.max(0,
-        (cleanWillRelease(release)?.releaseAt || 0) - Date.now());
+        willEffectiveReleaseAt(release) - Date.now());
       body += `<section class="will-cat will-pending">
-        <h3>⏳ Waiting — <span data-will-countdown>${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, "0")}</span></h3>
-        <p class="hint">${esc(name)} is notified. If no deny in 10 minutes, passwords show here.</p>
+        <h3>⏳ Waiting — <span data-will-countdown>${willCountdownText(left)}</span></h3>
+        <p class="hint">${esc(name)} is notified. No deny in 24 hours → passwords show. Selma confirm → immediate.</p>
         <div class="will-actions">
-          ${snap.ownerEmail ? `<a class="btn btn-small" href="mailto:${esc(snap.ownerEmail)}?subject=${encodeURIComponent("My Will — confirmed passed away")}&body=${encodeURIComponent("I confirmed passed away in the app. Will passwords will show in 10 minutes unless you deny in the app.")}">✉️ Email ${esc(name)}</a>` : ""}
+          ${snap.ownerEmail ? `<a class="btn btn-small" href="mailto:${esc(snap.ownerEmail)}?subject=${encodeURIComponent("My Will — confirmed passed away")}&body=${encodeURIComponent("I confirmed passed away in the app. Will passwords will show in 24 hours unless you deny in the app.")}">✉️ Email ${esc(name)}</a>` : ""}
           <button type="button" class="btn btn-small btn-ghost" data-will-release-cancel>Cancel</button>
         </div></section>`;
     } else if (!opts.preview && hiddenCount) {
@@ -5264,7 +5330,7 @@ function willRecipientHtml(snapRaw, release, opts = {}) {
         ${status === "denied" ? `<p class="hint">❌ Denied by ${esc(name)}.</p>` : ""}
         <button type="button" class="btn will-passed-btn" data-will-passed>
           Confirmed passed away</button>
-        <p class="hint">Only if ${esc(name)} has passed away. ${esc(name)} is notified and can deny within 10 minutes. No response in 10 minutes → passwords show.</p>
+        <p class="hint">Only if ${esc(name)} has passed away. No deny in 24 hours → passwords show. Selma confirm → immediate.</p>
       </section>`;
     }
   }
@@ -5282,11 +5348,12 @@ function willOwnerHtml() {
       .includes(willReleaseStatus(g.willRelease)));
   const alertHtml = alerts.map((g) => {
     const st = willReleaseStatus(g.willRelease);
-    const left = Math.max(0, (g.willRelease.releaseAt || 0) - Date.now());
+    const left = Math.max(0,
+      willEffectiveReleaseAt(g.willRelease) - Date.now());
     return `<section class="will-cat will-alert">
       <h3>🚨 ${esc(g.email)}</h3>
       <p class="hint">${st === "pending"
-        ? `Confirmed passed away. Deny within <strong data-will-countdown>${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, "0")}</strong> or passwords show to them.`
+        ? `Confirmed passed away. Deny within <strong data-will-countdown>${willCountdownText(left)}</strong> or passwords show to them.`
         : "Passwords are now shown to them."}</p>
       <div class="will-actions">
         <button type="button" class="btn btn-primary" data-will-deny="${esc(g.email)}">❌ Deny — I am alive</button>
@@ -5311,6 +5378,11 @@ function willOwnerHtml() {
     <section class="will-cat"><h3>👤 Name</h3>
       <label class="field">Your name
         <input data-will-field="ownerName" value="${esc(w.ownerName || willOwnerName(w))}" placeholder="Aafir"></label>
+    </section>
+    <section class="will-cat"><h3>⚡ Immediate confirm</h3>
+      <label class="field">Selma email — confirm = passwords open immediately
+        <input data-will-field="instantConfirmerEmail" type="email" inputmode="email" value="${esc(willInstantConfirmerEmail(w))}" placeholder="selma@…"></label>
+      <p class="hint">Others confirm → 24 hours, deny if alive.</p>
     </section>
     <section class="will-cat"><h3>＋ Add</h3>
       <div class="will-presets">${presets.map(([c, l]) =>
@@ -5343,12 +5415,21 @@ function willView() {
   const grant = state.sharedGrant;
   const snap = grant?.will || null;
   const status = willReleaseStatus(grant?.willRelease);
-  if (status === "released" && !state.willVault &&
-      grant?.familyId && !state.willVaultLoading) {
+  // v333: while pending, probe the vault (throttled) —
+  // rules open it at once if Selma has confirmed.
+  const probeDue = Date.now() -
+    (state.willVaultProbeAt || 0) > 60000;
+  if ((status === "released" ||
+        (status === "pending" && probeDue)) &&
+      !state.willVault && grant?.familyId &&
+      !state.willVaultLoading) {
     state.willVaultLoading = true;
-    void fetchReleasedWillVault(grant.familyId).then((v) => {
-      state.willVault = v; state.willVaultLoading = false;
-      render();
+    state.willVaultProbeAt = Date.now();
+    void fetchReleasedWillVault(grant.familyId,
+        status === "pending").then((v) => {
+      if (v) state.willVault = v;
+      state.willVaultLoading = false;
+      if (v) render();
     });
   }
   return willRecipientHtml(snap, grant?.willRelease,
@@ -5357,6 +5438,7 @@ function willView() {
 }
 let willSaveTimer = null;
 let willCountdownTimer = null;
+let willCountdownTicks = 0;
 function willQueueSave() {
   clearTimeout(willSaveTimer);
   willSaveTimer = setTimeout(async () => {
@@ -5390,8 +5472,8 @@ async function willRequestRelease(grant, familyId) {
   if (!grant || !familyId || !email) return false;
   const now = Date.now();
   const rel = { status: "pending", requestedAt: now,
-    releaseAt: now + WILL_RELEASE_MS, requestedBy: email,
-    decidedAt: 0 };
+    releaseAt: now + willReleaseDelayMs(email, grant?.will),
+    requestedBy: email, decidedAt: 0 };
   await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db, "accessGrants",
     accessGrantId(familyId, email)),
     { willRelease: rel, updatedAt: now });
@@ -5415,14 +5497,19 @@ function bindWillCommon(root) {
   if (q("[data-will-countdown]").length) {
     willCountdownTimer = setInterval(() => {
       let done = false;
+      willCountdownTicks++;
       q("[data-will-countdown]").forEach((el) => {
-        const parts = el.textContent.split(":");
-        let secs = Number(parts[0]) * 60 + Number(parts[1]) - 1;
+        const parts = el.textContent.split(":")
+          .map(Number);
+        let secs = (parts.length === 3
+          ? parts[0] * 3600 + parts[1] * 60 + parts[2]
+          : parts[0] * 60 + parts[1]) - 1;
         if (secs <= 0) { secs = 0; done = true; }
-        el.textContent = Math.floor(secs / 60) + ":" +
-          String(secs % 60).padStart(2, "0");
+        el.textContent = willCountdownText(secs * 1000);
       });
-      if (done) {
+      // v333: once a minute re-check — Selma confirming
+      // opens passwords immediately for a waiting person.
+      if (done || willCountdownTicks % 60 === 0) {
         clearInterval(willCountdownTimer);
         if (document.documentElement.dataset.shareView) {
           loanShareViewerKey = ""; loanShareViewerBoot();
@@ -5435,15 +5522,20 @@ function bindWill() {
   bindWillCommon(document);
   if (!isOwner() && !DEMO_MODE) {
     $$("[data-will-passed]").forEach((b) => b.onclick = async () => {
-      if (!await confirmDialog(
-        "Confirm passed away? Passwords will show in 10 minutes unless denied.",
+      const instant = isWillInstantConfirmer(
+        state.user?.email, state.sharedGrant?.will);
+      if (!await confirmDialog(instant
+        ? "Confirm passed away? Passwords will show immediately."
+        : "Confirm passed away? Passwords will show in 24 hours unless denied.",
         "Confirmed passed away")) return;
       try {
         const rel = await willRequestRelease(
           state.sharedGrant, state.sharedGrant?.familyId);
         if (rel && state.sharedGrant)
           state.sharedGrant.willRelease = rel;
-        toast("Notified. Waiting 10 minutes…", 6000);
+        toast(instant
+          ? "Confirmed. Passwords open now."
+          : "Notified. Waiting 24 hours…", 6000);
         render();
       } catch (e) { console.error(e);
         toast("Could not send — check connection."); }
@@ -19565,12 +19657,21 @@ function loanShareViewerRows(raw) {
 function loanShareWillHtml(editable) {
   const a = loanShareViewerAccess;
   const status = willReleaseStatus(a?.willRelease);
-  if (status === "released" && !state.willVault &&
-      a?.familyId && !state.willVaultLoading) {
+  const probeDue = Date.now() -
+    (state.willVaultProbeAt || 0) > 60000;
+  if ((status === "released" ||
+        (status === "pending" && probeDue)) &&
+      !state.willVault && a?.familyId &&
+      !state.willVaultLoading) {
     state.willVaultLoading = true;
-    void fetchReleasedWillVault(a.familyId).then((v) => {
-      state.willVault = v; state.willVaultLoading = false;
-      loanShareViewerKey = ""; loanShareViewerBoot();
+    state.willVaultProbeAt = Date.now();
+    void fetchReleasedWillVault(a.familyId,
+        status === "pending").then((v) => {
+      if (v) state.willVault = v;
+      state.willVaultLoading = false;
+      if (v) {
+        loanShareViewerKey = ""; loanShareViewerBoot();
+      }
     });
   }
   return willRecipientHtml(a?.will, a?.willRelease,
@@ -19831,13 +19932,18 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
     "click", async () => {
       const a = loanShareViewerAccess;
       if (!a?.familyId || !authCurrentUser?.email) return;
-      if (!await confirmDialog(
-        "Confirm passed away? Passwords will show in 10 minutes unless denied.",
+      const instant = isWillInstantConfirmer(
+        authCurrentUser?.email, a?.will);
+      if (!await confirmDialog(instant
+        ? "Confirm passed away? Passwords will show immediately."
+        : "Confirm passed away? Passwords will show in 24 hours unless denied.",
         "Confirmed passed away")) return;
       try {
         const rel = await willRequestRelease(a, a.familyId);
         loanShareViewerAccess = { ...a, willRelease: rel };
-        toast("Notified. Waiting 10 minutes…", 6000);
+        toast(instant
+          ? "Confirmed. Passwords open now."
+          : "Notified. Waiting 24 hours…", 6000);
         rerender();
       } catch (e) { console.error(e);
         toast("Could not send — check connection."); }

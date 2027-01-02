@@ -193,11 +193,12 @@ service cloud.firestore {
     // v330: grant Will copy = always-show only. Hidden
     // items/passwords are never in here (willvault only).
     function validWillCopy(w) {
-      return w is map && w.size() <= 16
+      return w is map && w.size() <= 17
         && w.keys().hasOnly(
              ['reference', 'date', 'location', 'copyLocation',
               'executor', 'executorContact', 'witnesses',
               'lawyer', 'notes', 'ownerName', 'ownerEmail',
+              'instantConfirmerEmail',
               'items', 'hidden', 'bankVisibility',
               'loanVisibility', 'auto', 'updatedAt'])
         && w.get('items', []) is list
@@ -219,8 +220,40 @@ service cloud.firestore {
         && r.get('releaseAt', 0) is number
         && r.get('requestedBy', '') is string;
     }
-    // Hidden Will opens for this exact email only after
-    // owner Release now, or 10 minutes with no deny.
+    // v333: Selma confirming opens Will passwords
+    // IMMEDIATELY. Her exact email is saved by the owner
+    // in the vault; an email containing 'selma' also
+    // counts for her own confirm.
+    function willVaultData(familyId) {
+      return get(/databases/$(database)/documents/families/$(familyId)/willvault/main).data;
+    }
+    function willInstantConfirmer(familyId) {
+      return hasAuthEmail()
+        && (authEmail().lower().matches('.*selma.*')
+            || (exists(/databases/$(database)/documents/families/$(familyId)/willvault/main)
+                && willVaultData(familyId)
+                     .get('instantConfirmerEmail', '')
+                   == authEmail().lower()));
+    }
+    // Selma has confirmed (her own grant, not denied /
+    // cancelled, within 7 days before this request).
+    function willSelmaConfirmed(familyId) {
+      return exists(/databases/$(database)/documents/families/$(familyId)/willvault/main)
+        && willVaultData(familyId)
+             .get('instantConfirmerEmail', '') != ''
+        && exists(/databases/$(database)/documents/accessGrants/$(familyId + '__' + willVaultData(familyId).get('instantConfirmerEmail', '')))
+        && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + willVaultData(familyId).get('instantConfirmerEmail', ''))).data
+             .get('willRelease', {}).get('status', '')
+           in ['pending', 'released']
+        && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + willVaultData(familyId).get('instantConfirmerEmail', ''))).data
+             .get('willRelease', {}).get('requestedAt', 0)
+           >= ownGrant(familyId).willRelease
+                .get('requestedAt', 0) - 604800000;
+    }
+    // Hidden Will passwords open for this exact email
+    // only after owner Release now, Selma confirming
+    // (immediate), or 24 hours with no deny. An old
+    // 10-minute pending request also waits 24 hours.
     function willReleased(familyId) {
       return tabCanView(familyId, 'will')
         && 'willRelease' in ownGrant(familyId)
@@ -228,9 +261,18 @@ service cloud.firestore {
               == 'released'
             || (ownGrant(familyId).willRelease
                   .get('status', '') == 'pending'
-                && ownGrant(familyId).willRelease
-                     .get('releaseAt', 0)
-                   <= request.time.toMillis()));
+                && (ownGrant(familyId).willRelease
+                      .get('releaseAt', 0)
+                    <= ownGrant(familyId).willRelease
+                         .get('requestedAt', 0)
+                    || (ownGrant(familyId).willRelease
+                          .get('releaseAt', 0)
+                        <= request.time.toMillis()
+                        && ownGrant(familyId).willRelease
+                             .get('requestedAt', 0)
+                           + 86400000
+                           <= request.time.toMillis())
+                    || willSelmaConfirmed(familyId))));
     }
     function changedOnly(keys) {
       return request.resource.data.diff(resource.data)
@@ -432,9 +474,15 @@ service cloud.firestore {
                    == authEmail().lower()
               && ((request.resource.data.willRelease.status
                      == 'pending'
-                   && request.resource.data.willRelease.releaseAt
+                   && (request.resource.data.willRelease.releaseAt
                         == request.resource.data.willRelease
-                             .requestedAt + 600000
+                             .requestedAt + 86400000
+                       || (request.resource.data.willRelease
+                             .releaseAt
+                           == request.resource.data.willRelease
+                                .requestedAt
+                           && willInstantConfirmer(
+                                resource.data.familyId)))
                    && request.resource.data.willRelease.requestedAt
                         <= request.time.toMillis() + 60000
                    && request.resource.data.willRelease.requestedAt
