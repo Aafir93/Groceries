@@ -201,11 +201,13 @@ service cloud.firestore {
       return isOwner(familyId) || !hasOwnGrant(familyId)
         || tabCanView(familyId, 'groceries');
     }
+    // v341: size 20 — the copy has 20 allowed keys;
+    // 19 denied every add-person with My Will.
     // v336: grant Will copy = shown lines/categories only.
     // Hidden lines/categories/passwords never in here
     // (willvault). No Will document section.
     function validWillCopy(w) {
-      return w is map && w.size() <= 19
+      return w is map && w.size() <= 20
         && w.keys().hasOnly(
              ['reference', 'date', 'location', 'copyLocation',
               'executor', 'executorContact', 'witnesses',

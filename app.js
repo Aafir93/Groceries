@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v340";
+const APP_VERSION = "v341";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3512,7 +3512,11 @@ function willShareSnapshot(w) {
   // Legacy keys kept blank for old app copies; the
   // Will document section itself is gone (v336).
   for (const k of WILL_SHARE_FIELDS) out[k] = "";
-  out.fieldVisibility = {};
+  // v341: no fieldVisibility key here — it was always {}
+  // and made the Will copy 20 keys, over the rules limit
+  // of 19, so adding ANY person with My Will (e.g. a
+  // temporary email) failed permission-denied and Will
+  // copies never synced to access people.
   const cats = willCategoriesOf(src);
   const catHidden = new Set(cats.filter((c) => c.hidden)
     .map((c) => c.id));
@@ -3575,7 +3579,6 @@ function cleanWillShare(raw) {
   if (!raw || typeof raw !== "object") return null;
   const out = {};
   for (const k of WILL_SHARE_FIELDS) out[k] = "";
-  out.fieldVisibility = {};
   out.ownerName = String(raw.ownerName || "").slice(0, 60);
   out.ownerEmail = String(raw.ownerEmail || "").slice(0, 120);
   out.instantConfirmerEmail =
@@ -3604,8 +3607,9 @@ function cleanWillShare(raw) {
   out.loanVisibility = willVis(raw.loanVisibility);
   out.auto = cleanWillAuto(raw.auto);
   out.updatedAt = Number(raw.updatedAt) || 0;
-  const empty = !out.items.length && !out.hidden.length;
-  return empty ? { ...out, empty: true } : out;
+  // v341: no extra `empty` key — rules reject unknown
+  // keys in a grant Will copy (add-person failure).
+  return out;
 }
 function cleanWillRelease(raw) {
   if (!raw || typeof raw !== "object") return null;
@@ -4374,7 +4378,7 @@ async function saveAccessGrant(email, tabs, opts = {}) {
   const modes = cleanAccessModes(tabs, opts.modes || tabs?.modes);
   tabs = cleanAccessTabs(tabs);
   if (!validEmail(email)) { toast("Enter a correct email."); return false; }
-  if (!anyAccessTab(tabs)) return false;
+  if (!anyAccessTab(tabs)) { toast("Select View or Edit for a tab."); return false; }
   const id = accessGrantId(state.familyId, email);
   // v336: load the vault first — giving Will access
   // before opening My Will used to write an EMPTY
@@ -5545,7 +5549,7 @@ function bindAccessControl() {
   if (form) form.addEventListener("submit", async (e) => {
     e.preventDefault();
     try { await saveAccessGrant($("#access-email").value, readAccessTabs("new")); }
-    catch (err) { console.error(err); toast("Could not save access."); }
+    catch (err) { console.error(err); toast("Could not save access." + (err?.code ? " (" + err.code + ")" : "")); }
   });
   $$("[data-access-save]").forEach((b) => b.onclick = async () => {
     const i = Number(b.dataset.accessSave);
@@ -5555,7 +5559,7 @@ function bindAccessControl() {
       await saveAccessGrant(email, readAccessTabs("person" + i),
         { memberUid: person.uid, oldEmail: person.email,
           hadGrant: person.hasGrant });
-    } catch (err) { console.error(err); toast("Could not save access."); }
+    } catch (err) { console.error(err); toast("Could not save access." + (err?.code ? " (" + err.code + ")" : "")); }
   });
   $$("[data-access-remove]").forEach((b) => b.onclick = async () => {
     const person = accessPeople()[Number(b.dataset.accessRemove)];
