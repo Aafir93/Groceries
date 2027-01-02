@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v300";
+const APP_VERSION = "v301";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -146,7 +146,7 @@ const state = {
   members: [],
   memberProfiles: {},      // {uid: {username, email, joinedAt}}
   accessGrants: [], accessRequests: [], accessLoadedFor: null,
-  accessError: "", accessRetryAt: 0, accessAttempts: 0, will: null, // v299/v300 email access + My Will
+  accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, // v299-v301 email access + My Will
   showShare: false,
   inviteCode: "",
   authMode: "login",       // "login" | "signup"
@@ -2703,6 +2703,14 @@ function ensureMoneySubscription() {
     // a plain stale boot-cache snapshot does not (it could
     // regress the shared doc before the server snapshot).
     maybeLoanShareSyncFromMoneySnapshot(snap);
+    if (state.accessSyncPending && state.loanShareToken &&
+        state.accessLoadedFor === fid) {
+      state.accessSyncPending = false;
+      loadAccessControl._syncedKey =
+        JSON.stringify(accessByEmailMap());
+      scheduleLoanShareSync(loanShareRows(computeAllMonths()),
+        state.loanShareNote, { force: true });
+    }
     maybeFoodBaselineAndMirror();
     maybeSplitwiseRollover();
     scheduleRender();
@@ -3007,6 +3015,15 @@ function showQuickLock(user, onUnlock) {
   const err = $("#quick-lock-error"); if (err) err.hidden = true;
   box.hidden = false;
   box.dataset.uid = user.uid;
+  // v301: next time is automatic — Face ID starts by itself
+  // (owner and shared viewer alike); if the phone/browser
+  // wants a tap first, the button stays. PIN-only focuses
+  // the PIN box so the number pad opens straight away.
+  setTimeout(() => {
+    if (box.hidden) return;
+    if (c.credId) void unlockWithFaceId(true);
+    else if (c.pin) $("#quick-pin")?.focus();
+  }, 350);
 }
 function hideQuickLock() {
   const box = $("#quick-lock"); if (box) box.hidden = true;
@@ -3042,11 +3059,12 @@ async function setupFaceId() {
     toast("Face ID setup was cancelled or is not available here.");
   }
 }
-async function unlockWithFaceId() {
+async function unlockWithFaceId(auto = false) {
   const box = $("#quick-lock");
   const uid = box?.dataset.uid || state.user?.uid || authCurrentUser?.uid;
   const cfg = uid && quickConfig(uid);
-  if (!cfg?.credId) return;
+  if (!cfg?.credId || unlockWithFaceId._busy) return;
+  unlockWithFaceId._busy = true;
   try {
     await navigator.credentials.get({ publicKey: {
       challenge: crypto.getRandomValues(new Uint8Array(32)),
@@ -3056,10 +3074,13 @@ async function unlockWithFaceId() {
     setQuickUnlocked(uid);
     hideQuickLock();
   } catch (e) {
+    // Auto-start can be refused until a tap (browser rule):
+    // stay quiet then, the Use Face ID button still works.
+    if (auto) return;
     const err = $("#quick-lock-error");
     if (err) { err.textContent = "Face ID did not unlock — try again or use PIN.";
       err.hidden = false; }
-  }
+  } finally { unlockWithFaceId._busy = false; }
 }
 async function setupPin(pin) {
   const user = authCurrentUser || state.user;
@@ -3137,6 +3158,15 @@ function bindQuickLock() {
   });
 }
 // ---- owner-approved access by email ----
+// v301: a Request access tap goes to the OWNER here:
+// 👥 Sharing window -> ⏳ Waiting approval (badge on 👥).
+function updateShareBadge() {
+  const b = $("#share-button"); if (!b) return;
+  const n = (state.accessRequests || []).length;
+  b.textContent = n ? "👥 " + n : "👥";
+  b.title = n ? n + " waiting approval — open Sharing" :
+    "Sharing & people";
+}
 let accessLoadPromise = null;
 async function loadAccessControl(force = false) {
   if (DEMO_MODE || !fb || !state.user || !isOwner() || !state.familyId)
@@ -3180,6 +3210,22 @@ async function loadAccessControl(force = false) {
       state.accessError = "";
       state.accessAttempts = 0;
       state.accessRetryAt = 0;
+      updateShareBadge();
+      // v301: approved emails must reach the SAME shared
+      // link. Before, a sync that ran before this list
+      // loaded wrote allowedEmails=[] and wiped the
+      // approval, and nothing re-synced after the list
+      // arrived — so an approved person (e.g. Selma)
+      // was told "not approved". Push now, every load.
+      const accessKey = JSON.stringify(accessByEmailMap());
+      if (accessKey !== loadAccessControl._syncedKey) {
+        if (state.loanShareToken && state.moneyLoaded) {
+          loadAccessControl._syncedKey = accessKey;
+          state.accessSyncPending = false;
+          scheduleLoanShareSync(loanShareRows(computeAllMonths()),
+            state.loanShareNote, { force: true });
+        } else state.accessSyncPending = true;
+      }
     } else {
       state.accessLoadedFor = null;
       state.accessAttempts = (state.accessAttempts || 0) + 1;
@@ -3225,11 +3271,14 @@ async function saveAccessGrant(email, tabs) {
   }
   state.accessLoadedFor = null;
   await loadAccessControl(true);
-  // Push the new allowed list to the same shared link now.
-  if (state.loanShareToken && state.moneyLoaded)
-    scheduleLoanShareSync(loanShareRows(computeAllMonths()),
-      state.loanShareNote, { force: true });
-  toast("Access saved for " + email + " ✓");
+  // Push the new allowed list to the same shared link now
+  // (loadAccessControl force-syncs; if the link/money is
+  // not ready yet, accessSyncPending pushes it the moment
+  // they are — approval is never lost).
+  if (!state.loanShareToken)
+    toast("Access saved for " + email +
+      " ✓ — copy the approved link in Loan tab");
+  else toast("Access saved for " + email + " ✓");
   return true;
 }
 async function removeAccessGrant(email) {
@@ -3244,9 +3293,6 @@ async function removeAccessGrant(email) {
   if (uid) await removeMember(uid);
   state.accessLoadedFor = null;
   await loadAccessControl(true);
-  if (state.loanShareToken && state.moneyLoaded)
-    scheduleLoanShareSync(loanShareRows(computeAllMonths()),
-      state.loanShareNote, { force: true });
   toast("Access removed for " + email);
 }
 async function decideAccessRequest(req, approve, tabs) {
@@ -3299,12 +3345,19 @@ function readAccessTabs(prefix) {
       `[data-access-tab="${prefix}:${k}"]`)?.checked;
   return out;
 }
+function accessTabsSummary(tabs) {
+  const t = cleanAccessTabs(tabs);
+  const names = ACCESS_TAB_DEFS.filter(([k]) => t[k])
+    .map(([, label]) => label).join(" · ");
+  return names ? names + (ACCESS_TAB_DEFS.filter(([k]) => t[k]).length === 1 ? " only" : "") : "No tabs";
+}
 function accessControlHtml() {
   if (!isOwner()) return "";
   void loadAccessControl();
   const grants = (state.accessGrants || []).map((g, i) =>
     `<div class="access-row">
-      <div class="access-row-head"><strong>${esc(g.email)}</strong>
+      <div class="access-row-head"><span><strong>${esc(g.email)}</strong>
+        <small class="money-area">${esc(accessTabsSummary(g.tabs))}</small></span>
         <span><button type="button" class="btn btn-small"
           data-access-save="${i}">Save</button>
         <button type="button" class="btn btn-small btn-ghost"
@@ -3324,15 +3377,17 @@ function accessControlHtml() {
   return `<div class="access-box">
     <div class="section-label" style="margin:0">🔐 Access by email</div>
     <small class="hint">Add the person's email and choose tabs. They sign up
-      with that email, set their own password, verify the email — then only
-      those tabs open. Loan/Dashboard use the same shared link.</small>
+      with that exact email, set their own password, verify the email — then
+      only those tabs open. Groceries only = they open the app, not the
+      Loan/Dashboard link. Requests from the link arrive here under
+      ⏳ Waiting approval.</small>
     ${state.accessError ? `<small class="hint">${esc(state.accessError)}
       <button type="button" class="btn btn-small" data-access-retry>Retry</button></small>` : ""}
     <form id="access-add-form" class="form-grid">
       <label class="field">Email
         <input id="access-email" type="email" autocomplete="off"
           autocapitalize="none" placeholder="person@email.com"></label>
-      ${accessTabsInputsHtml("new", { groceries: true, loan: true, dashboard: true })}
+      ${accessTabsInputsHtml("new", { groceries: true, loan: false, dashboard: false })}
       <button type="submit" class="btn btn-small btn-primary">Add / save access</button>
     </form>
     ${requests ? `<div class="section-label" style="margin:0">⏳ Waiting approval</div>${requests}` : ""}
@@ -3443,6 +3498,24 @@ function showLogin() {
   syncVersionVisibility(); // role unknown here: version stays hidden
   $("#app-screen").hidden = true;
   $("#login-screen").hidden = false;
+  // v301: phone password saving (iCloud Keychain / Google
+  // Password Manager) — shared link asks the approved
+  // EMAIL, so the field is a real email field there;
+  // owner login keeps username-or-email. Last ID (never
+  // the password) is remembered for one-tap Face ID fill.
+  const idInput = $("#login-username");
+  if (idInput) {
+    const shared = !!loanShareTokenFromUrl(location.search,
+      location.hash);
+    idInput.type = shared || state.authMode === "signup"
+      ? "email" : "text";
+    idInput.autocomplete = shared || state.authMode === "signup"
+      ? "email" : "username";
+    if (!idInput.value) {
+      try { idInput.value =
+        localStorage.getItem("fgLastLoginId") || ""; } catch (e) {}
+    }
+  }
   $("#demo-banner").hidden = !DEMO_MODE;
   $("#demo-button").hidden = !DEMO_MODE;
   renderNet();
@@ -4112,6 +4185,17 @@ async function enterApp(user, skipQuick = false) {
   subscribeAll();
   if (isOwner()) void loadAccessControl();
   render();
+  // v301: owner login changes the same way — Face ID/PIN
+  // next time. One hint only, never repeated.
+  if (!DEMO_MODE && !quickEnabled(user.uid)) {
+    try {
+      if (!localStorage.getItem("fgQuickHint:" + user.uid)) {
+        localStorage.setItem("fgQuickHint:" + user.uid, "1");
+        setTimeout(() => toast(
+          "Tip: ⚙️ Settings → Quick login — set Face ID or PIN for next time"), 1200);
+      }
+    } catch (e) {}
+  }
 }
 function makeInviteCode() {
   const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -4275,8 +4359,15 @@ function sharePanelHtml() {
         data-switch-workspace="${esc(m.familyId)}"
         ${m.familyId === state.familyId ? "disabled" : ""}>
         ${m.familyId === state.familyId ? "● " : ""}${esc(membershipButtonLabel(m))}</button>`).join("")}</div>` : "";
-  return `<div class="card form-grid share-panel">
-    <div class="section-label" style="margin:0">Sharing</div>
+  // v301: Sharing is its own modern window over the tabs.
+  return `<div class="share-window-backdrop" data-share-backdrop>
+   <div class="card form-grid share-panel share-window" role="dialog"
+     aria-modal="true" aria-label="Sharing">
+    <div class="share-window-head">
+      <div class="section-label" style="margin:0">👥 Sharing</div>
+      <button type="button" class="btn btn-small btn-ghost"
+        data-share-close aria-label="Close Sharing">✕</button>
+    </div>
     
     ${switcher}
     
@@ -4302,9 +4393,15 @@ function sharePanelHtml() {
       : (state.familyId !== state.user?.uid ? `<div class="form-row">
         <button type="button" class="btn btn-small btn-ghost" data-own-workspace>
           My workspace</button></div>` : "")}
+   </div>
   </div>`;
 }
 function bindSharePanel() {
+  const closeShare = () => { state.showShare = false; render(); };
+  $$("[data-share-close]").forEach((b) => b.onclick = closeShare);
+  $$("[data-share-backdrop]").forEach((b) => b.onclick = (e) => {
+    if (e.target === b) closeShare();
+  });
   bindAccessControl();
   const ci = $("[data-create-invite]");
   if (ci) ci.onclick = async () => {
@@ -4620,6 +4717,15 @@ async function handleLogin(event) {
     } else {
       await fb.authMod.signInWithEmailAndPassword(fb.auth, email, password);
     }
+    try { localStorage.setItem("fgLastLoginId", email); } catch (e) {}
+    // v301: ask the phone to save the password (Chrome/
+    // Android Credential Manager; iPhone uses the form
+    // autocomplete above for iCloud Keychain + Face ID).
+    try {
+      if (window.PasswordCredential && navigator.credentials?.store)
+        await navigator.credentials.store(new PasswordCredential(
+          { id: email, password, name: email }));
+    } catch (e) { /* user declined / unsupported */ }
     // onAuthStateChanged takes it from here.
   } catch (err) {
     console.error(err);
@@ -16467,14 +16573,16 @@ async function writeLoanShareDoc(token, rows,
   // never reached the shared link, and the saved hash
   // blocked every later re-sync of the same rows+note.
   let noteText = String(note || "").slice(0, 2000);
+  let preservedAccess = null;
   // v288: a sync from a device whose Note has not loaded
   // (empty here) must NEVER wipe the Note already shared —
   // that is why the Note went missing on the link while
   // rows kept updating. Preserve the shared Note unless
   // the owner explicitly cleared it in the Note editor,
   // and heal this device's Note from it.
+  const accessReady = state.accessLoadedFor === state.familyId;
   if ((!noteText && !opts.explicitNoteClear) ||
-      !shared?.dashboard || !shared?.bank) {
+      !shared?.dashboard || !shared?.bank || !accessReady) {
     // Also preserve Dashboard/Bank already shared when this
     // device has not loaded accounts yet (bank null) — an
     // empty sync must never blank a tab viewers can see.
@@ -16488,6 +16596,16 @@ async function writeLoanShareDoc(token, rows,
         shared = { dashboard: shared?.dashboard ||
             prevShared.dashboard,
           bank: shared?.bank || prevShared.bank };
+      // v301: never wipe approved emails from a device
+      // whose access list has not loaded yet.
+      if (!accessReady && prevDoc) {
+        preservedAccess = {
+          allowedEmails: Array.isArray(prevDoc.allowedEmails)
+            ? prevDoc.allowedEmails : [],
+          accessByEmail: prevDoc.accessByEmail &&
+            typeof prevDoc.accessByEmail === "object"
+            ? prevDoc.accessByEmail : {} };
+      }
       const existing = prevDoc
         ? String(prevDoc.note || "").slice(0, 2000) : "";
       if (existing && !noteText && !opts.explicitNoteClear) {
@@ -16502,10 +16620,13 @@ async function writeLoanShareDoc(token, rows,
       }
     } catch (e) { /* write below still tries */ }
   }
-  const accessByEmail = accessByEmailMap();
+  const accessByEmail = accessReady ? accessByEmailMap()
+    : (preservedAccess?.accessByEmail || {});
   const data = { familyId: state.familyId,
     ownerUid: state.user.uid, ownerEmail: normEmail(state.user.email),
-    allowedEmails: Object.keys(accessByEmail), accessByEmail,
+    allowedEmails: accessReady ? Object.keys(accessByEmail)
+      : (preservedAccess?.allowedEmails ||
+         Object.keys(accessByEmail)), accessByEmail,
     rows, active: true,
     note: noteText, shared: shared || null,
     updatedAt: Date.now(), version: 3 };
@@ -16618,7 +16739,8 @@ function scheduleLoanShareSync(rows,
   const shared = opts.shared !== undefined
     ? opts.shared : loanShareSharedData();
   const hash = JSON.stringify({ rows, note: noteText, shared,
-    access: accessByEmailMap(),
+    access: state.accessLoadedFor === state.familyId
+      ? accessByEmailMap() : "not-loaded",
     clear: !!opts.explicitNoteClear });
   if (!opts.force && (hash === loanShareLastHash ||
       loanShareDoneHashes.has(hash))) {
@@ -16845,6 +16967,30 @@ function queueLoanShareNoteSave() {
     void saveLoanShareNote();
   }, 800);
 }
+// v301: add approved people right in Loan shared section.
+function loanSharePeopleHtml() {
+  void loadAccessControl();
+  const people = (state.accessGrants || []).filter((g) =>
+    g.tabs?.loan || g.tabs?.dashboard);
+  const rows = people.map((g) =>
+    `<div class="access-row-head"><span><strong>${esc(g.email)}</strong>
+      <small class="money-area">${esc(accessTabsSummary(g.tabs))}</small></span>
+      <button type="button" class="btn btn-small btn-ghost"
+        data-loan-access-remove="${esc(g.email)}">Remove</button></div>`).join("");
+  const waiting = (state.accessRequests || []).length;
+  return `<div class="access-box">
+    <div class="section-label" style="margin:0">🔐 People who can open this link</div>
+    ${waiting ? `<small class="hint">⏳ ${waiting} waiting approval — open 👥 Sharing to approve.</small>` : ""}
+    <form id="loan-access-add-form" class="form-grid">
+      <label class="field">Email
+        <input id="loan-access-email" type="email" autocomplete="off"
+          autocapitalize="none" placeholder="person@email.com"></label>
+      ${accessTabsInputsHtml("loannew", { groceries: false, loan: true, dashboard: true })}
+      <button type="submit" class="btn btn-small btn-primary">Add person</button>
+    </form>
+    ${rows || `<small class="hint">No approved email yet — add the person above, then copy the link.</small>`}
+  </div>`;
+}
 function loanShareSectionHtml(all) {
   const rows = loanShareRows(all);
   scheduleLoanShareSync(rows, state.loanShareNote,
@@ -16855,9 +17001,11 @@ function loanShareSectionHtml(all) {
   return `<div class="loan-share-box">
     <div class="section-label">👁️ Aafir's Shared Summary ·
       Loan · Dashboard</div>
-    <small class="hint">Approved email only — add people in
-      👥 Sharing → Access by email, choose Loan / Dashboard.
-      They sign up with that email and set their own password.</small>
+    <small class="hint">Approved email only — add people here or in
+      👥 Sharing. They sign up with that exact email, set their
+      own password and verify it. A request from the link goes
+      to 👥 Sharing → ⏳ Waiting approval.</small>
+    ${isOwner() ? loanSharePeopleHtml() : ""}
     ${loanShareTableHtml(rows)}
     <div class="loan-share-note-label">✍️ Note</div>
     ${state.loanShareNoteEditing
@@ -17138,9 +17286,15 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       ${tabs.dashboard ? tabBtn("dashboard", "📊 Dashboard") : ""}
     </div>`}
     ${body}
-    ${message && authCurrentUser ? `<div class="share-auth-actions">
+    ${message && authCurrentUser ? `<p class="hint">Request access sends
+      your email to the owner — it arrives in his 👥 Sharing window
+      under ⏳ Waiting approval. After he approves, tap Check again
+      (this page also re-checks by itself).</p>
+      <div class="share-auth-actions">
       <button type="button" class="btn btn-small btn-primary"
-        data-share-request>Request access</button></div>` : ""}
+        data-share-request>Request access</button>
+      <button type="button" class="btn btn-small"
+        data-share-recheck>↻ Check again</button></div>` : ""}
     <div class="share-auth-actions">
       <button type="button" class="btn btn-small" data-share-face>Set up Face ID</button>
       <button type="button" class="btn btn-small btn-ghost" data-share-pin>Set PIN</button>
@@ -17151,14 +17305,26 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
   box.hidden = false;
   const rerender = () => renderLoanShareViewer(rows,
     updatedAt, message, note, shared, tabs);
+  box.querySelector("[data-share-recheck]")?.addEventListener(
+    "click", async () => {
+      try { await fb?.auth?.currentUser?.reload();
+        await fb?.auth?.currentUser?.getIdToken(true); } catch (e) {}
+      loanShareViewerKey = ""; loanShareViewerBoot();
+    });
   const reqBtn = box.querySelector("[data-share-request]");
   if (reqBtn) reqBtn.onclick = async () => {
     const q = new URLSearchParams(location.search);
     const familyId = q.get("family") || "";
     const ownerUid = q.get("owner") || "";
     const u = authCurrentUser;
-    if (!u || !familyId || !ownerUid) {
-      toast("Ask the owner to add your email in Access by email.");
+    if (!u) return;
+    if (!u.emailVerified && validEmail(u.email)) {
+      showVerifyGate("Verify your email first — tap the link we sent to " +
+        u.email + ", then open this shared link again.");
+      return;
+    }
+    if (!familyId || !ownerUid) {
+      toast("This old link cannot send a request — ask the owner to copy the new approved link from Loan tab.");
       return;
     }
     try {
@@ -17168,10 +17334,13 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         name: u.displayName || "", familyId, ownerUid,
         tabs: { groceries: false, loan: true, dashboard: true },
         status: "pending", createdAt: Date.now() });
-      toast("Request sent — owner must approve ✓");
+      toast("Request sent ✓ — owner approves in 👥 Sharing → ⏳ Waiting approval");
       reqBtn.textContent = "Waiting approval…";
       reqBtn.disabled = true;
-    } catch (e) { console.error(e); toast("Request could not send."); }
+    } catch (e) { console.error(e);
+      toast(e?.code === "permission-denied"
+        ? "Request could not send — verify your email first, then try again."
+        : "Request could not send — check connection."); }
   };
   box.querySelector("[data-share-face]")?.addEventListener("click", setupFaceId);
   box.querySelector("[data-share-pin]")?.addEventListener("click", async () => {
@@ -17263,6 +17432,47 @@ async function loanShareViewerRefreshFromServer() {
       shared, tabs);
   } catch (e) { /* listener / next tick retries */ }
 }
+// v301: when the link denies a signed-in person, check
+// THEIR OWN grant/request so the message is exact:
+// Groceries only (open the app), waiting, or rejected.
+async function loanShareDeniedMessage(u, fallback) {
+  try {
+    const { collection, query, where, getDocs, doc, getDoc } = fb.fsMod;
+    const snap = await getDocs(query(collection(fb.db, "accessGrants"),
+      where("email", "==", normEmail(u.email))));
+    const grant = snap.docs.map((d) => d.data())
+      .find((g) => g.active !== false);
+    if (grant) {
+      const t = cleanAccessTabs(grant.tabs);
+      if (t.groceries && !t.loan && !t.dashboard)
+        return "Your email (" + u.email + ") is approved for " +
+          "🛒 Groceries only — tap “Open my app” below and sign in " +
+          "with this email. Loan/Dashboard are not approved for you.";
+      if (t.loan || t.dashboard)
+        return "Your email (" + u.email + ") IS approved (" +
+          accessTabsSummary(t) + ") — the link is updating. " +
+          "Tap Check again in a moment.";
+    }
+    const q = new URLSearchParams(location.search);
+    const familyId = q.get("family") || "";
+    if (familyId) {
+      const req = await getDoc(doc(fb.db, "accessRequests",
+        u.uid + "__" + familyId));
+      if (req.exists()) {
+        const st = req.data().status;
+        if (st === "pending")
+          return "⏳ Your request is waiting — the owner approves it " +
+            "in 👥 Sharing → ⏳ Waiting approval. This page re-checks " +
+            "by itself; or tap Check again.";
+        if (st === "approved")
+          return "✓ Approved — tap Check again to open your tabs.";
+        if (st === "rejected")
+          return "Your request was not approved. You can request again.";
+      }
+    }
+  } catch (e) { console.warn("share denied check", e); }
+  return fallback;
+}
 function loanShareTabsForDoc(d) {
   const u = authCurrentUser;
   if (!u) return { loan: false, dashboard: false };
@@ -17318,8 +17528,13 @@ function loanShareViewerBoot() {
       if (document.visibilityState === "visible") {
         void loanShareForceLiveUpdate(false);
         void loanShareViewerRefreshFromServer();
+        // v301: waiting/not-approved page re-checks itself
+        // after the owner approves — no reopening the link.
+        if (!loanShareViewerLast && authCurrentUser) {
+          loanShareViewerKey = ""; loanShareViewerBoot();
+        }
       }
-    }, 45000);
+    }, 30000);
   }
   if (hash) {
     // v299: snapshot links carry data in the URL itself, so
@@ -17352,6 +17567,25 @@ function loanShareViewerBoot() {
       return;
     }
     if (needsEmailVerification(u)) { showVerifyGate(); return; }
+    // v301: shared rules need a VERIFIED email even for an
+    // older account (Selma) — reload once in case she just
+    // verified, else show Resend / I verified instead of a
+    // silent "not approved".
+    if (validEmail(u.email) && !u.emailVerified &&
+        !loanShareViewerBoot._verifyChecked) {
+      loanShareViewerBoot._verifyChecked = true;
+      u.reload().then(() => u.getIdToken(true)).then(() => {
+        loanShareViewerKey = ""; loanShareViewerBoot();
+      }).catch(() => showVerifyGate(
+        "Verify your email first — tap the link we sent to " +
+        u.email + ", then open this shared link again."));
+      return;
+    }
+    if (validEmail(u.email) && !u.emailVerified) {
+      showVerifyGate("Verify your email first — tap the link we sent to " +
+        u.email + ", then open this shared link again.");
+      return;
+    }
     if (quickEnabled(u.uid) && !quickUnlocked(u.uid)) {
       showQuickLock(u, () => {
         loanShareViewerKey = "";
@@ -17373,9 +17607,12 @@ function loanShareViewerBoot() {
       }
       const tabs = loanShareTabsForDoc(d);
       if (!tabs.loan && !tabs.dashboard) {
-        renderLoanShareViewer([], d.updatedAt,
-          "Your email (" + (u.email || "") + ") is not approved for Loan or Dashboard yet. Request access or ask the owner to add this email.",
-          "", null, tabs);
+        const fbMsg = "Your email (" + (u.email || "") + ") is not approved for Loan or Dashboard yet. Request access or ask the owner to add this exact email.";
+        renderLoanShareViewer([], d.updatedAt, fbMsg, "", null, tabs);
+        void loanShareDeniedMessage(u, fbMsg).then((m) => {
+          if (m !== fbMsg) renderLoanShareViewer([], d.updatedAt,
+            m, "", null, tabs);
+        });
         return;
       }
       const rows = loanShareViewerRows(d.rows);
@@ -17387,10 +17624,15 @@ function loanShareViewerBoot() {
     }, (err) => {
       console.error("loan share view", err);
       const denied = err?.code === "permission-denied";
-      renderLoanShareViewer([], null, denied
-        ? "Your email (" + (u.email || "") + ") is not approved yet. Request access or ask the owner to add this email in Access by email."
-        : "Could not load this summary — check connection.",
+      const fbMsg = denied
+        ? "Your email (" + (u.email || "") + ") is not approved yet. Request access or ask the owner to add this exact email."
+        : "Could not load this summary — check connection.";
+      renderLoanShareViewer([], null, fbMsg,
         "", null, { loan: false, dashboard: false });
+      if (denied) void loanShareDeniedMessage(u, fbMsg).then((m) => {
+        if (m !== fbMsg) renderLoanShareViewer([], null, m,
+          "", null, { loan: false, dashboard: false });
+      });
     });
   }).catch((err) => {
     console.error("loan share view", err);
@@ -18341,6 +18583,22 @@ function bindLoan() {
     finishLoanShareNoteEdit());
   $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
     createLoanShareLink());
+  const laf = $("#loan-access-add-form");
+  if (laf) laf.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const ok = await saveAccessGrant(
+        $("#loan-access-email").value, readAccessTabs("loannew"));
+      if (ok) render();
+    } catch (err) { console.error(err);
+      toast("Could not add person — tap Add person again."); }
+  });
+  $$("[data-loan-access-remove]").forEach((b) => b.onclick = async () => {
+    const email = b.dataset.loanAccessRemove;
+    if (await confirmDialog("Remove link access for " + email + "?", "Remove"))
+      try { await removeAccessGrant(email); render(); }
+      catch (err) { console.error(err); toast("Could not remove access."); }
+  });
   $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>
     revokeLoanShareLink());
 }
@@ -19933,7 +20191,7 @@ function bindDragScroll() {
 // Total Expenses, confirm, amount) close on backdrop click /
 // Esc via their own handlers. Clicks inside a panel, or on the
 // button that opens/toggles it, never close it.
-const OPEN_PANEL_SELECTOR = ".month-picker-wrap, .share-panel, " +
+const OPEN_PANEL_SELECTOR = ".month-picker-wrap, .share-panel, .share-window-backdrop, " +
   ".money-more, #money-form, .direct-quick-panel, " +
   ".money-search-results, .details-form, #new-item-form, " +
   ".bank-transfer-panel, .transfer-edit, " +
@@ -20365,6 +20623,17 @@ async function boot() {
   const shareBtn = $("#share-button");
   if (shareBtn) shareBtn.addEventListener("click", () => {
     state.showShare = !state.showShare; render();
+    // v301: opening Sharing always checks for new
+    // ⏳ Waiting approval requests (they arrive here).
+    if (state.showShare && isOwner()) {
+      state.accessRetryAt = 0;
+      void loadAccessControl(true);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.showShare) {
+      state.showShare = false; render();
+    }
   });
   const authToggle = $("#auth-toggle");
   if (authToggle) authToggle.addEventListener("click", () => {
@@ -20385,6 +20654,7 @@ async function boot() {
     $("#login-id-label").textContent = signup ? "Email" : "Username or email";
     $("#login-username").placeholder = signup ? "person@email.com" : "Username / email";
     $("#login-username").autocomplete = signup ? "email" : "username";
+    $("#login-username").type = signup ? "email" : "text";
     $("#login-password").autocomplete =
       signup ? "new-password" : "current-password";
   });

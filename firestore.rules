@@ -231,13 +231,26 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(
              ['uid', 'email', 'name', 'familyId', 'ownerUid',
               'tabs', 'status', 'createdAt']);
-      allow update: if signedIn()
-        && resource.data.ownerUid == request.auth.uid
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.email == resource.data.email
-        && request.resource.data.familyId == resource.data.familyId
-        && request.resource.data.ownerUid == resource.data.ownerUid
-        && request.resource.data.status in ['approved', 'rejected'];
+      allow update: if signedIn() && (
+        (resource.data.ownerUid == request.auth.uid
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.email == resource.data.email
+          && request.resource.data.familyId == resource.data.familyId
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.status in ['approved', 'rejected'])
+        // v301: requester may ask again after a rejection
+        // (same doc id) — back to pending, nothing else moves.
+        || (emailVerified()
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.email == authEmail()
+          && request.resource.data.familyId == resource.data.familyId
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.status == 'pending'
+          && validAccessTabs(request.resource.data.tabs)
+          && request.resource.data.keys().hasOnly(
+               ['uid', 'email', 'name', 'familyId', 'ownerUid',
+                'tabs', 'status', 'createdAt'])));
       allow delete: if signedIn()
         && (resource.data.ownerUid == request.auth.uid
             || resource.data.uid == request.auth.uid);
