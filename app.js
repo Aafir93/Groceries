@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v277";
+const APP_VERSION = "v278";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -15009,7 +15009,7 @@ function loanShareTableHtml(rows) {
       : cell(null, true);
   };
   return `<div class="loan-share-table loan-share-cols" role="table"
-      aria-label="Loan shared summary, active only">
+      aria-label="Aafir's Pending Loan Summary, active only">
     <div class="loan-share-row loan-share-head" role="row">
       <span>Name · Pending</span><span>Taken</span>
       <span>Given</span><span>To settle</span></div>
@@ -15204,7 +15204,7 @@ function loanShareSectionHtml(all) {
     (state.loanShareToken
       ? loanShareLinkFor(state.loanShareToken) : "");
   return `<div class="loan-share-box">
-    <div class="section-label">👁️ Loan shared summary</div>
+    <div class="section-label">👁️ Aafir's Pending Loan Summary</div>
     ${loanShareTableHtml(rows)}
     <div class="loan-share-note-label">✍️ Note</div>
     ${state.loanShareNoteEditing
@@ -15393,7 +15393,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note) {
     document.body.appendChild(box);
   }
   box.innerHTML = `<div class="loan-share-view-card">
-    <h1>🤝 Loan shared summary</h1>
+    <h1>🤝 Aafir's Pending Loan Summary</h1>
     <p class="hint">View only${updatedAt
       ? " · updated " + esc(new Date(updatedAt)
           .toLocaleDateString(undefined,

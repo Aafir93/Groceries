@@ -1,4 +1,7 @@
-# Our Family Basket — v277 (Note)
+# Our Family Basket — v278 (Aafir's Pending Loan Summary)
+
+> **v278:** **Loan shared summary → 👁️ Aafir's Pending Loan Summary.** The Loan tab section, shared view-only title and label now read **Aafir's Pending Loan Summary**. Same rows, gold bar, ✍️ Note and live view-only link; nothing else changed.
+>
 
 > **v277:** **Your description → ✍️ Note.** In the Loan shared summary, the click-to-edit live-save text at the bottom is now labelled **✍️ Note** (was Your description). Same text, same live save to the shared view-only link; nothing else changed.
 >
