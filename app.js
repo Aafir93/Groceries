@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v315";
+const APP_VERSION = "v316";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -148,7 +148,6 @@ const state = {
   accessGrants: [], accessRequests: [], accessLoadedFor: null,
   accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, // v299-v301 email access + My Will
   showShare: false, previewPerson: "", previewTab: "",
-  inviteCode: "",
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
   moneyQuickMode: "add", moneyQuickCurrency: "SAR", moneyQuickRate: null,   // search quick-add: "add" on top | "set" total
@@ -4134,7 +4133,15 @@ function accessTabsInputsHtml(prefix, tabs) {
         ${t.modes[k] === value ? "checked" : ""}>
       <span>${label}</span></label>`;
   return `<span class="access-tabs" role="group"
-    aria-label="View or edit">${ACCESS_TAB_DEFS.map(([k, label]) =>
+    aria-label="View or edit">
+    <span class="access-all-row">
+      <button type="button" class="btn btn-small"
+        data-access-all="${prefix}:view">All 👁 View</button>
+      <button type="button" class="btn btn-small"
+        data-access-all="${prefix}:edit">All ✏️ Edit</button>
+      <button type="button" class="btn btn-small btn-ghost"
+        data-access-all="${prefix}:">Clear</button>
+    </span>${ACCESS_TAB_DEFS.map(([k, label]) =>
     `<span class="access-tab-row">
       <span class="access-tab-name">${label}</span>
       <span class="access-mode-seg" role="radiogroup"
@@ -4265,6 +4272,17 @@ function accessControlHtml() {
   </div>`;
 }
 function bindAccessControl() {
+  // v316: one tap gives this email permission for ALL
+  // owner tabs (Dashboard, Groceries, Petrol, Money,
+  // Loan, Bank, My Will) — then Save tabs / Add person.
+  $$("[data-access-all]").forEach((b) => b.onclick = () => {
+    const i = b.dataset.accessAll.lastIndexOf(":");
+    const prefix = b.dataset.accessAll.slice(0, i);
+    const mode = b.dataset.accessAll.slice(i + 1);
+    $$(`[data-access-mode^="${prefix}:"]`).forEach((r) => {
+      r.checked = r.value === mode;
+    });
+  });
   $$("[data-access-retry]").forEach((b) => b.onclick = () => {
     state.accessRetryAt = 0;
     void loadAccessControl(true);
@@ -4437,7 +4455,6 @@ function resetWorkspaceData() {
   state.familyDocLoaded = false; state.productsLoaded = false;
   state.productsFromServer = false;
   state.seedVersion = 0; seedMergeAttempted = false;
-  state.inviteCode = "";
   state.newItemDraft = null;
   state.workspaceLoading = false;
   state.workspaceUnconfirmed = false;
@@ -5095,28 +5112,6 @@ async function enterApp(user, skipQuick = false) {
   render();
   loginMethodChosen = false;
 }
-function makeInviteCode() {
-  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-  let code = "";
-  const buf = new Uint8Array(8);
-  (window.crypto || {}).getRandomValues
-    ? window.crypto.getRandomValues(buf)
-    : buf.forEach((_, i) => buf[i] = Math.random() * 256);
-  for (const b of buf) code += chars[b % chars.length];
-  return code;
-}
-async function createInvite() {
-  if (DEMO_MODE) { toast("Not available."); return; }
-  if (!isOwner()) { toast("Owner only."); return; }
-  const code = makeInviteCode();
-  await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "invites", code), {
-    familyId: activeFamilyId(), ownerUid: state.user.uid,
-    createdBy: state.user.uid, createdAt: Date.now(),
-    expiresAt: Date.now() + 30 * 24 * 3600 * 1000, active: true });
-  state.inviteCode = code;
-  render();
-  toast("Invite code ✓");
-}
 async function switchWorkspace(fid) {
   if (!fid) return;
   if (state.sharedOnly && state.sharedGrant &&
@@ -5159,40 +5154,6 @@ async function switchWorkspace(fid) {
   subscribeAll(); render();
   if (state.familyId)
     toast("Now in " + workspaceLabel() + " — live updates on ✓");
-}
-async function joinWithCode(rawCode) {
-  const code = String(rawCode || "").trim().toUpperCase();
-  if (!code) { toast("Enter the invite code"); return; }
-  if (DEMO_MODE) { toast("Not available."); return; }
-  const { doc, getDoc, updateDoc, arrayUnion } = fb.fsMod;
-  const snap = await getDoc(doc(fb.db, "invites", code));
-  if (!snap.exists()) { toast("That invite code was not found."); return; }
-  const inv = snap.data();
-  if (!inv.active || (inv.expiresAt && inv.expiresAt < Date.now())) {
-    toast("That invite code has expired — ask for a new one."); return;
-  }
-  // Only "already in" if we are truly a MEMBER there — merely
-  // pointing at that familyId (old fallback bug) must still join.
-  if (inv.familyId === state.familyId &&
-      state.members.includes(state.user.uid)) {
-    toast("You are already in " + workspaceLabel() + "."); return;
-  }
-  await updateDoc(doc(fb.db, "families", inv.familyId), {
-    members: arrayUnion(state.user.uid),
-    ["memberProfiles." + state.user.uid]: {
-      username: state.user.username, email: state.user.email || "",
-      joinedAt: Date.now() },
-    lastJoinCode: code });
-  const data = await readFamilyIfMember(inv.familyId, state.user);
-  if (!data) throw new Error("join-not-visible");
-  resetWorkspaceData();
-  state.section = "groceries"; state.showShare = false;
-  setExplicitWorkspace(state.user.uid, inv.familyId);
-  state.workspaceNotice = null;
-  await adoptFamily(inv.familyId, data, state.user);
-  subscribeAll(); render();
-  toast("Joined " + workspaceLabel() +
-        "! Groceries + Dine Out now update live 🎉");
 }
 async function removeMember(uidToRemove) {
   const { updateDoc, arrayRemove, deleteField } = fb.fsMod;
@@ -5475,7 +5436,6 @@ function sharePanelHtml() {
         <span>📊 Dashboard</span><span>🛒 Groceries</span>
         <span>⛽ Petrol</span><span>💰 Money</span>
         <span>🤝 Loan</span><span>🏦 Bank</span><span>📜 My Will</span>
-        <span>👁 Preview</span>
       </div>
     </div>` : "";
   return `<div class="share-window-backdrop" data-share-backdrop>
@@ -5494,17 +5454,6 @@ function sharePanelHtml() {
     ${owner ? accessControlHtml() + sharingLinkHtml() +
         sharingNoteHtml()
       : `<div>${memberRows || `<p class="hint">Loading members…</p>`}</div>`}
-    ${owner ? `<div class="share-more">
-        <button type="button" class="btn btn-small" data-create-invite>
-          🔗 Invite code</button>
-        ${state.inviteCode ? `<span class="invite-code">${esc(state.inviteCode)}</span>` : ""}
-      </div>` : ""}
-    ${state.sharedOnly ? "" : `<form id="join-form" class="share-join">
-      <label class="access-email-field"><span>Join code</span>
-        <input id="join-code" autocomplete="off" autocapitalize="characters"
-          placeholder="e.g. ABCD2345"></label>
-      <button type="submit" class="btn btn-small">Join</button>
-    </form>`}
     ${!owner && !state.sharedOnly ? `<div class="form-row">
         <button type="button" class="btn btn-small btn-ghost" data-leave-workspace>
           Leave</button>
@@ -5570,19 +5519,6 @@ function bindSharePanel() {
     createLoanShareLink());
   $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>
     revokeLoanShareLink());
-  const ci = $("[data-create-invite]");
-  if (ci) ci.onclick = async () => {
-    try { await createInvite(); }
-    catch (e) { console.error(e); toast("Could not create invite."); }
-  };
-  const jf = $("#join-form");
-  if (jf) jf.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    try { await joinWithCode($("#join-code").value); }
-    catch (err) { console.error(err);
-      toast("Could not join (" + (err.code || err.message || "error") +
-            ") — check the code, then tap ↻ Refresh."); }
-  });
   $$("[data-remove-member]").forEach((b) => b.onclick = async () => {
     if (await confirmDialog("Remove this member? They will lose access " +
         "to Groceries + Dine Out here (their own workspace stays).", "Remove")) {
@@ -9886,7 +9822,7 @@ async function importSeed() {
     console.error(err);
     toast(err.code === "not-a-member"
       ? "Import failed: you are not in this workspace yet — " +
-        "tap 👥 and join with the invite code first."
+        "ask the owner to add your email in 👥 Sharing first."
       : err.code === "permission-denied"
         ? "Import failed: permission denied — tap 👥 to check " +
           "you joined the shared workspace, then ↻ Refresh."

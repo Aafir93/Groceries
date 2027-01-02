@@ -397,7 +397,6 @@ body.dineout-section .view {
 .bva-end{color:var(--green-900)}
 .sheet-head-card{border:1.5px solid var(--green-500)}
 .share-panel{margin-bottom:14px}
-.invite-code{font-size:1.3rem;font-weight:800;letter-spacing:.18em;color:var(--green-900);align-self:center}
 .end-chart{display:flex;align-items:flex-end;gap:4px;margin-top:10px;overflow-x:auto}
 .end-bar-wrap{flex:1;min-width:26px;text-align:center}
 .end-bar{background:var(--green-500);border-radius:4px 4px 0 0;margin:0 auto;width:70%}
@@ -3334,7 +3333,7 @@ a{color:var(--accent)}
 .view{color:var(--ink)}
 .view h2,.view h3,.group-title,.section-label,.field,.budget-head,
 .trip-head .date,.suggest-name,.progress-text,.amount-title,
-.account-name,.invite-code,.forecast-strip-title,.search-results-head,
+.account-name,.forecast-strip-title,.search-results-head,
 .money-month-nav strong,.dash-card-head,.loan-simple-head h2{color:var(--ink)}
 .row .meta,.hint,.empty,.suggest-meta,.login-sub,.hero-sub,.freeze-status,
 .food-top-budget-nums,.group-count,.trip-items,.money-area,.search-more,
@@ -3893,9 +3892,6 @@ form[data-loan-kind="gold"] .loan-f-grams input{font-size:1.15rem;font-weight:90
 .access-owner-row{margin-bottom:2px;background:linear-gradient(135deg,rgba(245,158,11,.16),var(--surface-2,var(--card)))}
 .access-owner-tabs{display:flex;flex-wrap:wrap;gap:6px}
 .access-owner-tabs span{padding:7px 10px;border-radius:999px;background:var(--card);border:1px solid var(--border);font-size:.76rem;font-weight:850}
-.share-more{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:2px}
-.share-join{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end;padding-top:4px;border-top:1px solid var(--border)}
-.share-join .btn{min-height:50px;border-radius:16px}
 @media(max-width:380px){.share-window{border-radius:24px;padding:0 10px 12px}.share-window-head{margin:0 -10px 10px;padding:13px;border-radius:24px 24px 19px 19px}.access-person,.access-add-card{padding:12px;border-radius:20px}.access-tab-chip{font-size:.74rem;min-height:48px;padding:7px 2px}.access-status{display:none}.access-avatar{width:42px;height:42px;border-radius:14px}}
 /* v308: 👥 Sharing tab — shared copies, separate + identified */
 .sharing-tab{display:grid;gap:12px;max-width:760px;margin:0 auto;width:100%}
@@ -4072,7 +4068,7 @@ button{color:inherit}
 .view,.dashboard,.sharing-tab,#loan-share-view{color:var(--ink)}
 .view h2,.view h3,.group-title,.section-label,.field,.budget-head,
 .trip-head .date,.suggest-name,.progress-text,.amount-title,
-.account-name,.account-bal,.invite-code,.forecast-strip-title,
+.account-name,.account-bal,.forecast-strip-title,
 .search-results-head,.money-month-nav strong,.dash-card-head,
 .loan-simple-head h2,.row .name,.row-tap,.suggest-name,
 .loan-simple-person,.loan-person-toggle,.end-full-row,.food-mini-row,
@@ -4499,10 +4495,6 @@ html[data-theme="light"] .preview-chip.selected{background:#1d4ed8;border-color:
 .sharing-note-card .loan-share-note-view{min-height:36px;margin-top:0;padding:4px 2px;font-size:.9rem}
 .sharing-note-card .loan-share-note-input{margin-top:0;border-radius:12px}
 .loan-share-note-edit-row{display:flex;justify-content:flex-end}
-.share-more{gap:6px;padding-top:0}
-.share-more .btn{min-height:38px;border-radius:12px}
-.share-join{gap:6px;padding-top:8px}
-.share-join .btn{min-height:40px;border-radius:12px}
 @media(max-width:380px){
   .share-window{border-radius:20px;padding:0 8px 8px}
   .share-window-head{margin:0 -8px 8px;padding:9px 10px;border-radius:20px 20px 14px 14px}
@@ -4512,3 +4504,7 @@ html[data-theme="light"] .preview-chip.selected{background:#1d4ed8;border-color:
   .access-mode-seg{grid-template-columns:24px 1fr 1fr}
   .access-mode-opt span{font-size:.68rem;padding:4px 2px}
 }
+
+/* v316: all owner tabs permission, one tap per person */
+.access-all-row{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap}
+.access-all-row .btn{min-height:34px;border-radius:11px;padding:5px 10px;font-size:.74rem}
