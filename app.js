@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v286";
+const APP_VERSION = "v287";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2663,6 +2663,14 @@ function ensureMoneySubscription() {
         !d.id.startsWith(PLAN_DOC_PREFIX))
       .sort((a, b) => (b.date || 0) - (a.date || 0));
     state.moneyLoaded = true;
+    // v287: keep the shared Loan link live from ANY edit
+    // (Loan tab, End Balance window, Money, gold, Note) —
+    // before, sync only ran when Loan/Dashboard rendered,
+    // so the same shared link stayed stale. Server
+    // snapshots only, in-memory hash dedupes writes.
+    if (!snap.metadata?.fromCache && isOwner() &&
+        state.loanShareToken && !DEMO_MODE)
+      scheduleLoanShareSync(loanShareRows(computeAllMonths()));
     maybeFoodBaselineAndMirror();
     maybeSplitwiseRollover();
     scheduleRender();
@@ -15393,53 +15401,127 @@ function loanShareUpdateServiceWorker() {
 }
 async function writeLoanShareDoc(token, rows,
     note = state.loanShareNote) {
-  const fields = {};
+  // v287: returns { noteShared }. Before, a failed write
+  // WITH the Note silently retried WITHOUT it and was then
+  // marked done in localStorage — rows updated, the Note
+  // never reached the shared link, and the saved hash
+  // blocked every later re-sync of the same rows+note.
+  const noteText = String(note || "").slice(0, 2000);
   const data = { familyId: state.familyId,
     ownerUid: state.user.uid, rows, active: true,
-    note: String(note || "").slice(0, 2000),
-    updatedAt: Date.now(), version: 1 };
+    note: noteText, updatedAt: Date.now(), version: 1 };
+  const fields = {};
   for (const [k, v] of Object.entries(data))
     fields[k] = restValue(v);
   try {
-    await restFetch(restDocUrl(["loanShares", token]),
+    const body = await restFetch(
+      restDocUrl(["loanShares", token]),
       { method: "PATCH", body: JSON.stringify({ fields }) });
+    // Verify the Note really landed in the shared doc.
+    const landed = body?.fields?.note?.stringValue;
+    if (landed === noteText) return { noteShared: true };
+    if (!noteText) return { noteShared: true };
+    throw new Error("loan share note missing in write");
   } catch (e) {
-    // v282: rules published before the Note field reject
-    // the whole write. Retry without note so the short
-    // live view-only link still works (note joins once
-    // updated rules are published).
-    if (!("note" in fields)) throw e;
+    // Second route WITH the Note: Firestore SDK setDoc.
+    try {
+      await withTimeout(fb.fsMod.setDoc(
+        fb.fsMod.doc(fb.db, "loanShares", token), data),
+        8000, "loan share write");
+      return { noteShared: true };
+    } catch (e2) { /* fall through to rows-only */ }
+    // Last resort: rows without the Note, so the link at
+    // least updates — but report noteShared:false so the
+    // caller keeps retrying the Note instead of marking
+    // this rows+note as done forever.
     const retry = { ...fields };
     delete retry.note;
     await restFetch(restDocUrl(["loanShares", token]),
       { method: "PATCH", body: JSON.stringify({ fields: retry }) });
+    return { noteShared: !noteText };
   }
 }
-function scheduleLoanShareSync(rows, note = state.loanShareNote) {
+// v287: share sync is self-healing. The done-hash lives in
+// memory only (a localStorage hash from an earlier session
+// or device blocked re-sync even when the shared doc was
+// stale / note-stripped / never written), failures retry
+// with backoff instead of console-only, and the latest
+// rows+note always wins over an in-flight older write.
+let loanShareLastHash = "";
+let loanSharePendingJob = null;
+let loanShareRetryHash = "";
+let loanShareRetryCount = 0;
+function scheduleLoanShareSync(rows,
+    note = state.loanShareNote, opts = {}) {
   if (DEMO_MODE || !isOwner() || !state.loanShareToken ||
-      !state.moneyLoaded) return;
-  if (loanShareSyncInFlight) { // retry once current write ends
-    clearTimeout(loanShareSyncTimer);
-    loanShareSyncTimer = setTimeout(() =>
-      scheduleLoanShareSync(rows, note), 1000);
+      !state.moneyLoaded) {
+    if (opts.onDone) opts.onDone(false);
     return;
   }
-  const hash = JSON.stringify({ rows,
-    note: String(note || "").slice(0, 2000) });
-  const key = "fgLoanShareHash:" + state.loanShareToken;
-  try {
-    if (localStorage.getItem(key) === hash) return;
-  } catch (e) {}
+  const noteText = String(note || "").slice(0, 2000);
+  const hash = JSON.stringify({ rows, note: noteText });
+  if (!opts.force && hash === loanShareLastHash) {
+    if (opts.onDone) opts.onDone(true);
+    return;
+  }
+  if (opts.force && hash === loanShareRetryHash)
+    loanShareRetryCount = 0; // explicit save: try again
+  const waiters = loanSharePendingJob?.waiters || [];
+  if (opts.onDone) waiters.push(opts.onDone);
+  loanSharePendingJob = { rows, note: noteText, hash, waiters };
   clearTimeout(loanShareSyncTimer);
-  loanShareSyncTimer = setTimeout(async () => {
-    loanShareSyncInFlight = true;
-    try {
-      await writeLoanShareDoc(state.loanShareToken, rows, note);
-      try { localStorage.setItem(key, hash); } catch (e) {}
-    } catch (e) {
-      console.warn("loan share sync", e);
-    } finally { loanShareSyncInFlight = false; }
-  }, 900);
+  loanShareSyncTimer = setTimeout(runLoanShareSync,
+    opts.force ? 0 : 900);
+}
+async function runLoanShareSync() {
+  loanShareSyncTimer = null;
+  if (loanShareSyncInFlight || !loanSharePendingJob) return;
+  const job = loanSharePendingJob;
+  loanSharePendingJob = null;
+  loanShareSyncInFlight = true;
+  let ok = false;
+  try {
+    const res = await writeLoanShareDoc(
+      state.loanShareToken, job.rows, job.note);
+    ok = !!res?.noteShared;
+    if (ok) {
+      loanShareLastHash = job.hash;
+      loanShareRetryHash = "";
+      loanShareRetryCount = 0;
+      if (/not shared|retrying/i.test(state.loanShareStatus || ""))
+        state.loanShareStatus = "";
+    } else {
+      state.loanShareStatus =
+        "Note not shared yet — retrying…";
+    }
+  } catch (e) {
+    console.warn("loan share sync", e);
+    state.loanShareStatus =
+      "Shared link not updated yet — retrying…";
+  } finally {
+    loanShareSyncInFlight = false;
+  }
+  if (!ok && !loanSharePendingJob) {
+    // Retry the same rows+note a few times; a newer edit
+    // replaces the pending job and resets this via hash.
+    if (loanShareRetryHash !== job.hash) {
+      loanShareRetryHash = job.hash;
+      loanShareRetryCount = 0;
+    }
+    if (++loanShareRetryCount <= 4) {
+      loanSharePendingJob = job;
+      clearTimeout(loanShareSyncTimer);
+      loanShareSyncTimer = setTimeout(runLoanShareSync,
+        loanShareRetryCount * 8000);
+      return; // waiters resolve on the retry outcome
+    }
+    state.loanShareStatus = job.note
+      ? "Note could not share — open Loan tab to retry."
+      : "Shared link could not update — open Loan tab to retry.";
+  }
+  job.waiters.forEach((fn) => { try { fn(ok); } catch (e) {} });
+  if (loanSharePendingJob && !loanShareSyncTimer)
+    void runLoanShareSync();
 }
 function loanShareSnapshotLink(rows, note = state.loanShareNote) {
   const compact = rows.map((r) => [r.name, r.pending,
@@ -15465,6 +15547,13 @@ async function copyLoanShareLink(link) {
 }
 async function createLoanShareLink() {
   if (!isOwner()) return;
+  if (!DEMO_MODE && !state.moneyLoaded) {
+    // Token not loaded yet: creating now would mint a NEW
+    // token and orphan the link already shared.
+    state.loanShareStatus = "Loading… try again in a moment.";
+    render();
+    return;
+  }
   const rows = loanShareRows(computeAllMonths());
   if (DEMO_MODE) {
     state.loanShareStatus = "Demo snapshot link (view only).";
@@ -15480,18 +15569,20 @@ async function createLoanShareLink() {
         [b % 64]).join("");
   }
   try {
-    await writeLoanShareDoc(token, rows);
+    const res = await writeLoanShareDoc(token, rows);
     state.loanShareToken = token;
-    try {
-      localStorage.setItem("fgLoanShareHash:" + token,
-        JSON.stringify({ rows,
-          note: String(state.loanShareNote || "").slice(0, 2000) }));
-    } catch (e) {}
+    if (res?.noteShared)
+      loanShareLastHash = JSON.stringify({ rows,
+        note: String(state.loanShareNote || "").slice(0, 2000) });
     await fb.fsMod.setDoc(docRef("money", LOAN_SHARE_DOC_ID),
       { token, note: String(state.loanShareNote || "").slice(0, 2000),
         updatedAt: Date.now() }, { merge: true });
-    state.loanShareStatus =
-      "Live view-only link — updates when Loan changes.";
+    state.loanShareStatus = res?.noteShared
+      ? "Live view-only link — updates when Loan changes."
+      : "Live link copied — Note not shared yet, retrying…";
+    if (!res?.noteShared)
+      scheduleLoanShareSync(rows, state.loanShareNote,
+        { force: true });
     await copyLoanShareLink(loanShareLinkFor(token));
   } catch (e) {
     console.error("loan share create", e);
@@ -15532,8 +15623,18 @@ async function saveLoanShareNote() {
   if (!isOwner()) return;
   const note = String(state.loanShareNote || "").slice(0, 2000);
   setLoanShareNoteSaveState("Saving…");
-  // Live shared view follows at once (hash-checked sync).
-  scheduleLoanShareSync(loanShareRows(computeAllMonths()), note);
+  // v287: force the shared-doc write (no hash can block it)
+  // and only say Saved live once the Note is verified in
+  // the shared doc — before, a note-stripped write still
+  // showed Saved live while viewers never saw the Note.
+  scheduleLoanShareSync(loanShareRows(computeAllMonths()), note, {
+    force: true,
+    onDone: (ok) => {
+      if (String(state.loanShareNote || "").slice(0, 2000) !== note)
+        return; // newer typing already queued
+      setLoanShareNoteSaveState(ok ? "✓ Saved live"
+        : "Note not shared yet — retrying…");
+    } });
   if (DEMO_MODE) {
     setLoanShareNoteSaveState("✓ Saved live");
     return;
@@ -15541,9 +15642,8 @@ async function saveLoanShareNote() {
   try {
     await fb.fsMod.setDoc(docRef("money", LOAN_SHARE_DOC_ID),
       { note, updatedAt: Date.now() }, { merge: true });
-    // Only claim saved if no newer typing is already queued.
-    if (String(state.loanShareNote || "").slice(0, 2000) === note)
-      setLoanShareNoteSaveState("✓ Saved live");
+    // Shared-doc confirmation (onDone above) owns the
+    // Saved live label; the owner doc alone is not sharing.
   } catch (e) {
     console.warn("loan share note", e);
     setLoanShareNoteSaveState("");
@@ -15790,6 +15890,35 @@ function renderLoanShareViewer(rows, updatedAt, message, note) {
 }
 let loanShareViewerKey = "";
 let loanShareViewerUnsub = null;
+let loanShareViewerLast = null; // {token, rows, note, updatedAt}
+// v287: belt-and-braces live refresh. If the Firestore
+// listener dies silently (iOS suspend, socket drop), the
+// open summary re-reads the shared doc from the SERVER
+// every 45s while visible and re-renders only on change —
+// the same link updates without reopening it.
+async function loanShareViewerRefreshFromServer() {
+  if (document.visibilityState !== "visible" || DEMO_MODE)
+    return;
+  const token = loanShareTokenFromUrl(location.search,
+    location.hash) || loanShareSavedView()?.token || "";
+  if (!/^[A-Za-z0-9_-]{18,80}$/.test(token)) return;
+  try {
+    await initFirebase();
+    const ref = fb.fsMod.doc(fb.db, "loanShares", token);
+    const snap = fb.fsMod.getDocFromServer
+      ? await withTimeout(fb.fsMod.getDocFromServer(ref),
+          9000, "loan share refresh")
+      : await fb.fsMod.getDoc(ref);
+    const d = snap.exists() ? snap.data() : null;
+    if (!d || d.active !== true) return;
+    if (loanShareViewerLast?.token === token &&
+        loanShareViewerLast.updatedAt === d.updatedAt) return;
+    const rows = loanShareViewerRows(d.rows);
+    loanShareViewerLast = { token, rows,
+      note: d.note, updatedAt: d.updatedAt };
+    renderLoanShareViewer(rows, d.updatedAt, null, d.note);
+  } catch (e) { /* listener / next tick retries */ }
+}
 function loanShareViewerBoot() {
   if (new URLSearchParams(location.search).get("signin")) {
     loanShareForgetView();
@@ -15840,9 +15969,11 @@ function loanShareViewerBoot() {
     // While the summary stays open, check for a newer app
     // version every minute (small sw.js, no Firestore read).
     setInterval(() => {
-      if (document.visibilityState === "visible")
+      if (document.visibilityState === "visible") {
         void loanShareForceLiveUpdate(false);
-    }, 60000);
+        void loanShareViewerRefreshFromServer();
+      }
+    }, 45000);
   }
   if (hash) {
     try {
@@ -15867,7 +15998,11 @@ function loanShareViewerBoot() {
     renderLoanShareViewer([], null, "This link is not valid.");
     return true;
   }
-  renderLoanShareViewer([], null, "Loading…");
+  if (loanShareViewerLast?.token === token)
+    renderLoanShareViewer(loanShareViewerLast.rows,
+      loanShareViewerLast.updatedAt, null,
+      loanShareViewerLast.note);
+  else renderLoanShareViewer([], null, "Loading…");
   if (DEMO_MODE) {
     renderLoanShareViewer([], null, "This link is not available.");
     return true;
@@ -15885,12 +16020,15 @@ function loanShareViewerBoot() {
           "This link has been stopped.");
         return;
       }
-      renderLoanShareViewer(
-        loanShareViewerRows(d.rows), d.updatedAt, null, d.note);
+      const rows = loanShareViewerRows(d.rows);
+      loanShareViewerLast = { token, rows,
+        note: d.note, updatedAt: d.updatedAt };
+      renderLoanShareViewer(rows, d.updatedAt, null, d.note);
     }, (err) => {
       console.error("loan share view", err);
-      renderLoanShareViewer([], null,
-        "Could not load this summary — check connection.");
+      if (!loanShareViewerLast)
+        renderLoanShareViewer([], null,
+          "Could not load this summary — check connection.");
       // v285: a dropped listener retries by itself.
       setTimeout(() => {
         if (document.visibilityState === "visible") {
