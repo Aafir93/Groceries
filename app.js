@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v269";
+const APP_VERSION = "v270";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -726,11 +726,14 @@ function scopeFromPatch(patch) {
   if ("familyBudget" in patch) scope.familyBudget = true;
   return scope;
 }
-function pushUndoEntry(label, before) {
+function pushUndoEntry(label, before, opts = {}) {
   if (applyingUndo || !before) return;
   // Money undo is owner-only (editors never see Money); grocery /
   // dine-out edit snapshots are fine for whoever made the edit.
+  // v270: loan flag — Undo/Redo of a Loan edit works in a
+  // previous (frozen-for-expenses) month too.
   undoStack.push({ label, before, at: Date.now(),
+                   loan: !!opts.loan,
                    familyId: state.familyId });
   if (undoStack.length > 30) undoStack = undoStack.slice(-30);
   redoStack = [];
@@ -738,7 +741,7 @@ function pushUndoEntry(label, before) {
 }
 // Run fn as one undoable change: snapshot affected docs BEFORE
 // the auto-save, push one stack entry (nested calls fold in).
-async function withMoneyUndo(label, scope, fn) {
+async function withMoneyUndo(label, scope, fn, opts = {}) {
   if (undoTxnDepth > 0 || applyingUndo) return fn();
   const before = captureUndoPatch(scope);
   undoTxnDepth++;
@@ -746,13 +749,13 @@ async function withMoneyUndo(label, scope, fn) {
     const result = await fn();
     const after = captureUndoPatch(scope);
     if (JSON.stringify(before) !== JSON.stringify(after))
-      pushUndoEntry(label, before);
+      pushUndoEntry(label, before, opts);
     return result;
   } catch (err) {
     // Partial writes (e.g. import) still deserve an undo path.
     const after = captureUndoPatch(scope);
     if (JSON.stringify(before) !== JSON.stringify(after))
-      pushUndoEntry(label, before);
+      pushUndoEntry(label, before, opts);
     throw err;
   } finally { undoTxnDepth--; }
 }
@@ -848,7 +851,9 @@ async function doUndoRedo(direction) {
     toast(direction === "undo" ? "Nothing to undo" : "Nothing to redo");
     return;
   }
-  // Undo/redo must not change a frozen month (budget or actual).
+  // Undo/redo must not change a frozen month (budget or
+  // actual) — except a Loan edit (v270 previous Loan editable;
+  // older entries recognised by their Loan label).
   const frozenTouched = [
     ...Object.keys(entry.before.plans || {}),
     ...Object.values(entry.before.docs || {}).flatMap((docs) =>
@@ -859,7 +864,10 @@ async function doUndoRedo(direction) {
           .map((d) => monthKeyOf(d));
       })),
   ].filter((ym) => /^\d{4}-\d{2}$/.test(ym) && isMonthFrozen(ym));
-  if (frozenTouched.length) {
+  const loanUndo = entry.loan ||
+    /^Loan /.test(entry.label || "") ||
+    /^Money edit — row (2[4-9]|3\d|4[0-7]) /.test(entry.label || "");
+  if (frozenTouched.length && !loanUndo) {
     guardMonthOpen(frozenTouched[0]);
     return;
   }
@@ -870,7 +878,7 @@ async function doUndoRedo(direction) {
   try {
     await withSaveIndicator(() => applyUndoPatch(entry.before));
     to.push({ label: entry.label, before: current, at: Date.now(),
-              familyId: state.familyId });
+              loan: !!entry.loan, familyId: state.familyId });
     persistUndoStacks();
     toast((direction === "undo" ? "↩ Undid: " : "↪ Redid: ") +
           entry.label);
@@ -8659,8 +8667,8 @@ async function setPlanLineAmount(ym, group, sub, type, groupName, field, value) 
   await saveMonthPlan(ym);
 }
 async function setPlanRowAmount(ym, row, field, value) {
-  // v243: Loan rows in previous month stay editable even when
-  // that month is frozen for expenses (Loan tab + End Balance).
+  // v270: Loan rows in ANY previous month stay editable even
+  // when frozen for expenses (Loan tab + End Balance).
   const loanRowEdit = row >= 24 && row <= 47 &&
     typeof loanMonthEditable === "function" &&
     loanMonthEditable(ym);
@@ -8676,7 +8684,8 @@ async function setPlanRowAmount(ym, row, field, value) {
   if (undoTxnDepth === 0 && !applyingUndo)
     return withMoneyUndo(
       `Money edit — row ${row} ${field} (${planLabel(ym)})`,
-      { plans: [ym] }, () => setPlanRowAmount(ym, row, field, value));
+      { plans: [ym] }, () => setPlanRowAmount(ym, row, field, value),
+      { loan: loanRowEdit });
   let plan = state.monthPlans[ym];
   if (!plan) {
     plan = { month: ym, label: planLabel(ym),
@@ -9167,7 +9176,9 @@ async function commitNewItemDraft() {
       : "Choose a category for the new item"); return false;
   }
   const ym = d.ym;
-  if (!guardLoanMonthOpen(ym)) return false;
+  // Money new item follows the month freeze — the v270 Loan
+  // exception must not unfreeze expenses/income.
+  if (!guardMonthOpen(ym)) return false;
   const plan0 = state.monthPlans[ym];
   const dup = (plan0?.lines || []).some((l) =>
     l.group === g.key &&
@@ -9231,9 +9242,13 @@ async function commitNewItemDraft() {
           : "") + " · ↩ Undo / Ctrl+Z to recall");
   return true;
 }
-async function updateCustomLine(ym, key, field, value) {
-  if (!guardMonthOpen(ym)) return;
+async function updateCustomLine(ym, key, field, value, opts = {}) {
   let line = findCustomLine(ym, key);
+  // v270: a custom LOAN person line edits in any previous
+  // (frozen) month; every other custom item keeps the freeze.
+  const loanLine = opts.loan && line && line.group === "loan" &&
+    loanMonthEditable(ym);
+  if (!loanLine && !guardMonthOpen(ym)) return;
   if (!line && String(key).startsWith("tpl:")) {
     // v65: editing a template item from search in a month with
     // no line yet creates the Money line there first.
@@ -9262,7 +9277,7 @@ async function updateCustomLine(ym, key, field, value) {
         cleanDecimal((Number(value) || 0));
       state.monthPlans[ym].edited = true;
       await saveMonthPlan(ym);
-    });
+    }, { loan: !!loanLine });
 }
 async function deleteCustomLine(ym, key) {
   if (!guardMonthOpen(ym)) return;
@@ -12361,8 +12376,8 @@ function expenseWindowHtml(ym) {
     ${fcStrip}
     </div>
     ${frozen ? `<p class="expense-frozen">🔒 ${esc(planLabel(ym))} is
-      frozen — expenses are read-only${isPrevLoanMonth(ym)
-        ? "; Loan below is still editable" : ""}. Tap 🔓 Unfreeze in
+      frozen — expenses are read-only; Loan below is still
+      editable. Tap 🔓 Unfreeze in
       Money to edit.</p>`
       : ""}
     <div class="expense-row expense-head"><span>Expense item</span>
@@ -13423,28 +13438,29 @@ function loanMonthEndBalance(all, ym) {
   const c = all?.[ym]?.comp[5] || { budget: 0, actual: 0 };
   return isFutureMonth(ym) ? c.budget : c.actual;
 }
-// v78: Loan / End Balance display is current + forecast ONLY.
-// Past months are frozen history — never shown here, never
-// updated from Loan. (Money history itself is untouched.)
 function isPastLoanMonth(ym) {
   return /^\d{4}-\d{2}$/.test(ym || "") && ym < currentMonthKey();
 }
 function isPrevLoanMonth(ym) {
   return ym === shiftMonth(currentMonthKey(), -1);
 }
+// v270: previous Loan is EDITABLE — every dated month
+// (previous all months, current, forecast), even when that
+// month is frozen for expenses. Freeze still locks Money /
+// Groceries / Petrol; Loan is the one exception, everywhere:
+// Loan tab month view, whole-history rows + records, End
+// Balance window Loan, ＋ Loan form (any date), delete.
+// Splitwise stays Bank-balance-driven (locked at its cells).
+// Only the undated sheet aggregates (previous-1/2) stay shut.
 function loanMonthLocked(ym) {
-  return isPastLoanMonth(ym) && !isPrevLoanMonth(ym);
+  return !/^\d{4}-\d{2}$/.test(ym || "");
 }
-// v240: previous month Loan stays checkable AND editable in
-// End Balance (even if that month is frozen for expenses);
-// older past months stay locked.
 function loanMonthEditable(ym) {
-  return !loanMonthLocked(ym) &&
-    (isPrevLoanMonth(ym) || !isMonthFrozen(ym));
+  return !loanMonthLocked(ym);
 }
 function guardLoanMonthOpen(ym) {
   if (loanMonthEditable(ym)) return true;
-  toast(`🔒 ${planLabel(ym)} loan is frozen — 🔓 Unfreeze in Money to edit`);
+  toast(`🔒 ${planLabel(ym)} — select a month to edit Loan`);
   return false;
 }
 function currentForecastMonths() {
@@ -13908,7 +13924,7 @@ async function updateLoanDetail(id, vals) {
     toast("Loan edit saved on this phone — will sync when online");
   }
   pushUndoEntry(`Loan edit — ${person} ${kind} ${money(Math.abs(signedSar))}`,
-    { plans: beforePlans, docs: { money: undoDocs } });
+    { plans: beforePlans, docs: { money: undoDocs } }, { loan: true });
   toast("✓ Loan saved — Money updated instantly");
   expenseWindowSig = null;
   render();
@@ -13917,8 +13933,7 @@ async function updateLoanDetail(id, vals) {
 // (End Balance window rows + Loan tab schedule). Actual edits
 // adjust the sheet base so recorded entries never double-count.
 async function setLoanPersonAmount(ym, person, field, value) {
-  if (loanMonthLocked(ym)) { toast("🔒 Past month — frozen, no update"); render(); return; }
-  if (!guardLoanMonthOpen(ym)) return;
+  if (!guardLoanMonthOpen(ym)) { render(); return; }
   if (/splitwise/i.test(person)) {
     toast("Splitwise follows its bank-account balance in 🏦 Bank");
     render(); return;
@@ -13941,7 +13956,8 @@ async function setLoanPersonAmount(ym, person, field, value) {
                groupName: "Loan", sub: person, budget: 0, actual: 0 };
       plan.lines.push(line);
     }
-    await updateCustomLine(ym, customLineKey(line), field, value);
+    await updateCustomLine(ym, customLineKey(line), field, value,
+      { loan: true });
   }
   expenseWindowSig = null;
   render();
@@ -13954,10 +13970,7 @@ async function setLoanPersonAmount(ym, person, field, value) {
 // Borrow/Settle, Balance, Received/Paid all move with it and
 // deleting the record reverses exactly this addition.
 async function addToLoanPersonAmount(ym, person, field, current) {
-  if (loanMonthLocked(ym)) {
-    toast("🔒 Past month — frozen, no update"); render(); return;
-  }
-  if (!guardLoanMonthOpen(ym)) return;
+  if (!guardLoanMonthOpen(ym)) { render(); return; }
   if (/splitwise/i.test(person)) {
     toast("Splitwise follows its bank-account balance in 🏦 Bank");
     render(); return;
@@ -14138,10 +14151,10 @@ function loanDefaultDateStr(ym) {
 // + borrow / − repay. The record is a normal loanDetail posted
 // to Money, so it appears in both places instantly.
 function loanMonthOptionsHtml(selected, includePrev=false) {
-  const months = currentForecastMonths();
-  if ((includePrev || isPrevLoanMonth(selected)) &&
-      !months.includes(shiftMonth(currentMonthKey(), -1)))
-    months.unshift(shiftMonth(currentMonthKey(), -1));
+  // v270: every dated month is selectable (previous Loan is
+  // editable, Budget month + Equal month alike).
+  const months = availableMoneyMonths()
+    .filter((k) => /^\d{4}-\d{2}$/.test(k));
   if (selected && !months.includes(selected)) months.unshift(selected);
   return months.map((k) =>
     `<option value="${esc(k)}" ${k === selected ? "selected" : ""}>${
@@ -15315,9 +15328,18 @@ function loanWholeHistoryHtml(person, all) {
         Math.abs(v.actual) > 0.004 || recMonths.has(ym))
       rows.push({ ym, ...v, balance });
   }
-  const signedCell = (v) => Math.abs(v) > 0.004
-    ? `<span class="${v < 0 ? "neg" : "pos"}">${mnySigned(v)}</span>`
-    : "<span>—</span>";
+  // v270: history month Planned/Actual are click-edit cells
+  // (＋ adds) in every previous month, same as the Loan list;
+  // only Splitwise / undated aggregates stay plain text.
+  const signedCell = (r, field) => {
+    const v = r[field];
+    if (!loanMonthEditable(r.ym) || /splitwise/i.test(person))
+      return Math.abs(v) > 0.004
+        ? `<span class="${v < 0 ? "neg" : "pos"}">${mnySigned(v)}</span>`
+        : "<span>—</span>";
+    return `<span class="expense-cell">${loanAmountCellHtml(
+      r.ym, person, field, v, false, "loan-simple-amt")}</span>`;
+  };
   return `<div class="loan-history" aria-label="Whole loan history ${esc(person)}">
     <div class="loan-history-head"><strong>🕘 ${esc(person)} — whole history</strong>
       <span>Taken ${mny(taken)} · Given ${mny(given)} · Balance ${
@@ -15327,7 +15349,7 @@ function loanWholeHistoryHtml(person, all) {
     ${rows.length ? rows.slice().reverse().map((r) =>
       `<div class="loan-history-row">
         <span>${esc(planLabel(r.ym))}</span>
-        ${signedCell(r.budget)}${signedCell(r.actual)}
+        ${signedCell(r, "budget")}${signedCell(r, "actual")}
         <span class="${r.balance < 0 ? "neg" : ""}">${mnySigned(r.balance)}</span>
       </div>`).join("")
       : `<p class="hint">No loan history</p>`}
@@ -15337,9 +15359,9 @@ function loanWholeHistoryHtml(person, all) {
 }
 function loanView() {
   const cur = currentMonthKey();
-  // v268: previous ALL months can be viewed (same view as
-  // current month); older months stay frozen/read-only
-  // except previous-month Loan editing. 📍 Now returns.
+  // v268/v270: previous ALL months, same view as current
+  // month, and EDITABLE (cells, ＋, records, delete, add
+  // form) even when frozen for expenses. 📍 Now returns.
   const prevYm = shiftMonth(cur, -1);
   if (!/^\d{4}-\d{2}$/.test(state.loanMonth || ""))
     state.loanMonth = null;
@@ -15403,7 +15425,7 @@ function loanView() {
         <button type="button" class="loan-delete-btn"
           data-del-loan-person="${esc(p.person)}"
           aria-label="Delete ${esc(p.person)}"
-          title="Delete ${esc(p.person)} (all open months)">🗑️</button>
+          title="Delete ${esc(p.person)} (all months)">🗑️</button>
       </div>${open ? loanWholeHistoryHtml(p.person, all) : ""}`;
   }).join("");
   // v269: Loan month select SAME as Money tab — ‹ › arrows
@@ -15587,7 +15609,8 @@ async function addLoanDetail(form, overrides = null) {
     toast("Loan detail saved on this phone — will sync when online.");
   }
   pushUndoEntry(`Loan detail — ${person} ${kind} ${money(Math.abs(signedSar))}`,
-    { plans: { [ym]: beforePlan }, docs: { money: undoDocs } });
+    { plans: { [ym]: beforePlan }, docs: { money: undoDocs } },
+    { loan: true });
   state.loanMonth = ym;
   state.loanPerson = person;
   toast(post
@@ -15631,7 +15654,8 @@ async function deleteLoanDetail(id) {
   const orphan = state.money.some((e) =>
     e.loanDetailId === id || e.id === detail.linkedEntryId);
   pushUndoEntry("Loan record delete — " + (detail.person || detail.sub),
-    { plans: { [ym]: beforePlan }, docs: { money: undoDocs } });
+    { plans: { [ym]: beforePlan }, docs: { money: undoDocs } },
+    { loan: true });
   toast(orphan ? "⚠️ Loan record deleted — check Money"
     : "Loan record + main Money entry deleted ✓ ↩ Undo recalls");
   render();
@@ -15671,7 +15695,7 @@ async function deleteLoanItems(person, months, label) {
     /^\d{4}-\d{2}$/.test(ym) && loanMonthEditable(ym));
   const frozenCount = [...new Set(months)].length - open.length;
   if (!open.length) {
-    toast("🔒 Frozen month(s) — 🔓 Unfreeze in Money to delete");
+    toast("🔒 Select a month to delete Loan");
     return;
   }
   const all = computeAllMonths();
@@ -15687,7 +15711,7 @@ async function deleteLoanItems(person, months, label) {
     `Actual ${money(actual)} SAR across ${open.length} month(s)` +
     (recordCount ? ` · ${recordCount} record(s)` : "") +
     ". Money posting will be reversed." +
-    (frozenCount ? ` ${frozenCount} frozen month(s) stay untouched.` : "") +
+    (frozenCount ? ` ${frozenCount} undated month(s) stay untouched.` : "") +
     " ↩ Undo brings it back.", "Delete")) return;
   const beforePlans = {}, undoDocs = {}, deleteIds = [];
   for (const ym of open) {
@@ -15722,7 +15746,7 @@ async function deleteLoanItems(person, months, label) {
     for (const id of deleteIds) await deleteDocById("money", id);
   } catch (err) { console.error(err); }
   pushUndoEntry(`Loan delete — ${person} (${label})`,
-    { plans: beforePlans, docs: { money: undoDocs } });
+    { plans: beforePlans, docs: { money: undoDocs } }, { loan: true });
   expenseWindowSig = null;
   toast("Loan item deleted — Money reversed ✓ ↩ Undo recalls");
   render();
@@ -15750,14 +15774,14 @@ function deleteLoanPerson(person) {
     return;
   }
   return deleteLoanItems(person, [...months],
-    "ALL open-month loan items");
+    "ALL loan items");
 }
 function bindLoan() {
   $$("[data-loan-month]").forEach((b) => b.onclick = () => {
     const cur = state.loanMonth || currentMonthKey();
     const next = shiftMonth(cur, Number(b.dataset.loanMonth));
-    // v268: previous ALL months viewable (frozen/read-only
-    // except previous-month Loan); stop at earliest month.
+    // v268/v270: previous ALL months viewable + editable;
+    // stop at earliest month.
     const earliest = availableMoneyMonths()
       .filter((k) => /^\d{4}-\d{2}$/.test(k))[0];
     if (earliest && next < earliest) return;

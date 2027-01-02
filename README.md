@@ -1,4 +1,6 @@
-# Our Family Basket — v269 (Loan month select same as Money)
+# Our Family Basket — v270 (previous Loan editable)
+
+> **v270:** **Previous Loan editable.** Every previous month's Loan can now be edited — not only last month: pick any previous month in the Loan tab (month select same as Money) and Planned/Actual cells, ＋ add, records (tap-edit/delete), person/schedule delete and the ＋ Loan form (any date; Budget + Equal month dropdowns list every month) all work, even when that month is frozen for expenses. Whole-history month rows are click-edit cells too, and the End Balance window Loan section edits in any month. Undo/Redo of a Loan edit works in a frozen month; Money/Groceries/Petrol freeze is unchanged (a Money new item still follows the freeze), Splitwise still follows its Bank balance, and the shared summary stays current pending only. Entries/equations/sync unchanged.
 
 > **v269:** **Loan tab month select same as Money tab.** The Loan header now uses the same month selector as Money: **‹ › arrows** around the tap-to-open month pill (**January 2027 · 📍 Now ▾**) opening the same popover — **📍 Current month** button, year pills with ‹ ›, Jan–Dec grid with Past/This month/Forecast colours and has-data dots — plus **📍 Now** beside it when another month shows. Picking any previous/current/forecast month shows that month's Loan (previous all months, frozen/read-only except previous-month Loan editing, as before). Entries/equations/sync unchanged.
 >
