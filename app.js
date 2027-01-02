@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v263";
+const APP_VERSION = "v264";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -14463,6 +14463,20 @@ function loanShareRows(all) {
   }
   return rows;
 }
+// v264: summary gold shows as its own separate gold bar
+// under the person — not inline in the pending/active line.
+function loanGoldBarHtml(name, gold) {
+  if (!gold || !(Number(gold.grams) > 0)) return "";
+  const diff = Number(gold.diff) || 0;
+  return `<div class="loan-gold-bar" role="row">
+    <span>🪙 Gold · ${esc(name)}</span>
+    <span>${fmtInputDecimal(gold.grams)}g · Malabar ${
+      mny(gold.rateNow)}/g = <strong>${mny(gold.valueNow)}</strong>${
+      Math.abs(diff) > 0.004
+        ? ` · <span class="${diff < 0 ? "neg" : "pos"}">${
+            mnySigned(diff)}</span>` : ""}</span>
+  </div>`;
+}
 function loanShareTableHtml(rows) {
   if (!rows.length)
     return `<p class="hint">No active pending loans ✓</p>`;
@@ -14489,13 +14503,11 @@ function loanShareTableHtml(rows) {
         ? `Pending ${mny(r.pending)}`
         : r.pending < -0.004
           ? `Balance ${mnySigned(r.pending)} · to settle`
-          : "Planned ahead"}${
-        r.gold ? ` · 🪙 part gold ${fmtInputDecimal(r.gold.grams)}g · Malabar ${
-          mny(r.gold.rateNow)}/g = ${mny(r.gold.valueNow)}` : ""}</small></span>
+          : "Planned ahead"}</small></span>
       <span>${cell(r.taken, false)}</span>
       <span>${cell(r.given, false)}</span>
       <span>${plannedCell(r)}</span>
-    </div>`).join("")}
+    </div>${loanGoldBarHtml(r.name, r.gold)}`).join("")}
   </div>`;
 }
 let loanShareSyncTimer = null;
@@ -14697,8 +14709,7 @@ function loanDashboardHtml(all, ym) {
             : "Planned ahead"}${d.taken
             ? ` · Taken ${mny(d.taken.amount)} ${esc(d.taken.date)}` : ""}${d.given
             ? ` · Given ${mny(d.given.amount)} ${esc(d.given.date)}` : ""}${settle
-            ? ` · Settle ${settle}` : ""}${gold
-            ? ` · 🪙 part gold ${fmtInputDecimal(gold.grams)}g · Malabar ${mny(gold.rateNow)}/g = ${mny(gold.valueNow)}` : ""}</span>`;
+            ? ` · Settle ${settle}` : ""}</span>${loanGoldBarHtml(p.person, gold)}`;
       }).join("")}</div>` : ""}
     ${upcoming.length ? `<div class="loan-dash-list">
       <strong>Projected</strong>${upcoming.map((r) =>
