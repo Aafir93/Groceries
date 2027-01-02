@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v328";
+const APP_VERSION = "v329";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3027,8 +3027,8 @@ const ACCESS_TAB_DEFS = [
   ["groceries", "🛒 Groceries & Dine Out"],
   ["petrol", "⛽ Petrol"], ["money", "💰 Money"],
   ["loan", "🤝 Loan"],
-  ["modifiedLoan", "🤝 Modified Loan · Selma"],
-  ["modifiedLoanNoSelma", "🤝 Modified Loan · No Selma"],
+  ["modifiedLoan", "🤝 Loan"],
+  ["modifiedLoanNoSelma", "🤝 Loan"],
   ["modifiedSummary", "📊 Modified Summary"],
   ["bank", "🏦 Bank"], ["will", "📜 My Will"]];
 const ORIGINAL_ACCESS_TABS = ["groceries", "petrol",
@@ -3058,8 +3058,8 @@ const ACCESS_MODE_LABEL = { view: "👁 View", edit: "✏️ Edit" };
 // "Modified": Modified Loan shows as 🤝 Loan (same name
 // as original Loan — Selma included in both, same as
 // the original Loan tab) and Modified Summary as
-// 📊 Summary. Only the owner sees the real Modified
-// names, in 👥 Sharing / his own top tab bar.
+// 📊 Summary. v329: the Loan name is 🤝 Loan only
+// everywhere (owner too) — no Modified, no Selma.
 const SHARED_TAB_LABELS = { modifiedLoan: "🤝 Loan",
   modifiedLoanNoSelma: "🤝 Loan",
   modifiedSummary: "📊 Summary" };
@@ -5844,9 +5844,8 @@ function sharingTabBodyHtml(tab) {
     return ownerCopyHtml(tab, ownerTabsSnapshot(null),
       false, true);
   const noSelma = tab === "modifiedLoanNoSelma";
-  return `<div class="share-sum-head">${noSelma
-      ? "🤝 Modified Loan · No Selma"
-      : "🤝 Modified Loan · Selma"}</div>` +
+  // v329: name is 🤝 Loan only — no Modified, no Selma.
+  return `<div class="share-sum-head">🤝 Loan</div>` +
     loanShareTableHtml(loanShareRows(computeAllMonths(),
       false, noSelma));
 }
@@ -8832,13 +8831,10 @@ function modifiedLoanView(key = "modifiedLoan") {
     ? loanShareRows(computeAllMonths(), false, noSelma)
     : (cleanOwnerTabs(state.sharedGrant?.ownerTabs)
         ?.[key]?.rows || []);
-  // v328: TWO modified Loan tabs — with Selma and
-  // without Selma. Owner sees the real names; shared
-  // recipient sees 🤝 Loan for both, never Modified.
-  return `<div class="card"><div class="share-sum-head">${isOwner()
-      ? (noSelma ? "🤝 Modified Loan · No Selma"
-                 : "🤝 Modified Loan · Selma")
-      : "🤝 Loan"}</div>${
+  // v328/v329: TWO Loan tabs under 🔗 Modified — one
+  // with Selma, one without. Name is 🤝 Loan only for
+  // owner and recipient: no Modified, no Selma wording.
+  return `<div class="card"><div class="share-sum-head">🤝 Loan</div>${
     state.moneyLoaded || rows.length
       ? loanShareTableHtml(rows)
       : `<p class="hint">Loading…</p>`}</div>`;
@@ -17652,8 +17648,8 @@ function loanShareRows(all, includeHidden = false,
   const cur = currentMonthKey();
   const rows = [];
   for (const person of loanPersons()) { // fixed position
-    // v328: Modified Loan · Selma includes Selma;
-    // Modified Loan · No Selma hides Selma + Other.
+    // v328: first 🤝 Loan includes Selma; second
+    // 🤝 Loan hides Selma + Other. Name is Loan only.
     if (!includeHidden && (noSelma
         ? MODIFIED_LOAN_NO_SELMA_HIDDEN
         : MODIFIED_LOAN_HIDDEN).has(
