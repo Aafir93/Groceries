@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v327";
+const APP_VERSION = "v328";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -225,7 +225,8 @@ function loadNavState() {
     }
     if (!NAV_SECTIONS.includes(raw.section)) return null;
     const nav = { uid: String(raw.uid), section: raw.section,
-      modifiedTab: ["modifiedLoan", "modifiedSummary"]
+      modifiedTab: ["modifiedLoan", "modifiedLoanNoSelma",
+        "modifiedSummary"]
         .includes(raw.modifiedTab) ? raw.modifiedTab
         : "modifiedLoan",
       foodInner: raw.foodInner === "dineout" ? "dineout" : "groceries",
@@ -3026,12 +3027,14 @@ const ACCESS_TAB_DEFS = [
   ["groceries", "🛒 Groceries & Dine Out"],
   ["petrol", "⛽ Petrol"], ["money", "💰 Money"],
   ["loan", "🤝 Loan"],
-  ["modifiedLoan", "🤝 Modified Loan"],
+  ["modifiedLoan", "🤝 Modified Loan · Selma"],
+  ["modifiedLoanNoSelma", "🤝 Modified Loan · No Selma"],
   ["modifiedSummary", "📊 Modified Summary"],
   ["bank", "🏦 Bank"], ["will", "📜 My Will"]];
 const ORIGINAL_ACCESS_TABS = ["groceries", "petrol",
   "money", "loan", "bank", "will"];
-const MODIFIED_ACCESS_TABS = ["modifiedLoan", "modifiedSummary"];
+const MODIFIED_ACCESS_TABS = ["modifiedLoan",
+  "modifiedLoanNoSelma", "modifiedSummary"];
 // v314/v320: original-tab copies (Groceries list, Petrol,
 // Money, original Loan list, Bank) live ONLY in that
 // person's grant (owner + that email), never in the
@@ -3041,7 +3044,8 @@ const MODIFIED_ACCESS_TABS = ["modifiedLoan", "modifiedSummary"];
 const OWNER_COPY_TABS = ["groceries", "petrol", "money",
   "loan", "bank"];
 const SHARED_COPY_TABS = ["groceries", "petrol", "money",
-  "loan", "modifiedLoan", "modifiedSummary", "bank", "will"];
+  "loan", "modifiedLoan", "modifiedLoanNoSelma",
+  "modifiedSummary", "bank", "will"];
 // v312: View or Edit is SELECTED per tab, under each
 // email (— / 👁 View / ✏️ Edit). Old grants have no modes:
 // Groceries was Edit, Loan/Dashboard/Will were View only.
@@ -3057,6 +3061,7 @@ const ACCESS_MODE_LABEL = { view: "👁 View", edit: "✏️ Edit" };
 // 📊 Summary. Only the owner sees the real Modified
 // names, in 👥 Sharing / his own top tab bar.
 const SHARED_TAB_LABELS = { modifiedLoan: "🤝 Loan",
+  modifiedLoanNoSelma: "🤝 Loan",
   modifiedSummary: "📊 Summary" };
 const sharedTabLabel = (k, label) =>
   SHARED_TAB_LABELS[k] || label;
@@ -3139,6 +3144,7 @@ const accessModeFor = (tabs, key) =>
 const SECTION_ACCESS_KEY = { groceries: "groceries",
   dineout: "groceries", food: "groceries", petrol: "petrol",
   money: "money", loan: "loan", modifiedLoan: "modifiedLoan",
+  modifiedLoanNoSelma: "modifiedLoanNoSelma",
   modifiedSummary: "modifiedSummary", bank: "bank",
   will: "will" };
 const MONEY_ACCESS_TABS = ["petrol", "money", "loan", "bank",
@@ -4364,7 +4370,16 @@ function ownerTabsSnapshot(existing) {
       rate: shared.bank?.rate || 0, note: note("bank") },
     modifiedSummary: modifiedSummaryData(all),
     modifiedLoan: { rows: loanShareRows(all).slice(0, 100) },
+    modifiedLoanNoSelma: { rows:
+      loanShareRows(all, false, true).slice(0, 100) },
     updatedAt: Date.now() };
+}
+function cleanModifiedLoanCopy(raw, hidden) {
+  return raw && Array.isArray(raw.rows)
+    ? { rows: raw.rows.slice(0, 100)
+        .filter((r) => r && r.name &&
+          !hidden.has(
+            String(r.name).trim().toLowerCase())) } : null;
 }
 function cleanOwnerTabs(raw) {
   if (!raw || typeof raw !== "object") return null;
@@ -4417,12 +4432,11 @@ function cleanOwnerTabs(raw) {
       rate: num(b.rate),
       note: String(b.note || "").slice(0, 2000) } : null,
     modifiedSummary: cleanModifiedSummary(raw.modifiedSummary),
-    modifiedLoan: raw.modifiedLoan &&
-        Array.isArray(raw.modifiedLoan.rows)
-      ? { rows: raw.modifiedLoan.rows.slice(0, 100)
-          .filter((r) => r && r.name &&
-            !MODIFIED_LOAN_HIDDEN.has(
-              String(r.name).trim().toLowerCase())) } : null,
+    modifiedLoan: cleanModifiedLoanCopy(raw.modifiedLoan,
+      MODIFIED_LOAN_HIDDEN),
+    modifiedLoanNoSelma: cleanModifiedLoanCopy(
+      raw.modifiedLoanNoSelma,
+      MODIFIED_LOAN_NO_SELMA_HIDDEN),
     updatedAt: num(raw.updatedAt) };
 }
 function ownerCopyHtml(tab, data, editable, disabled) {
@@ -4492,7 +4506,8 @@ async function syncOwnerTabsToGrants() {
       !state.moneyLoaded) return;
   const targets = (state.accessGrants || []).filter((g) =>
     OWNER_COPY_TABS.some((k) => g.tabs?.[k]) ||
-    g.tabs?.modifiedSummary || g.tabs?.modifiedLoan);
+    g.tabs?.modifiedSummary || g.tabs?.modifiedLoan ||
+    g.tabs?.modifiedLoanNoSelma);
   if (!targets.length) return;
   const snap = ownerTabsSnapshot(null);
   const key = JSON.stringify({ ...snap, updatedAt: 0 }) +
@@ -4501,6 +4516,11 @@ async function syncOwnerTabsToGrants() {
   ownerTabsSyncKey = key;
   for (const g of targets) {
     const mine = ownerTabsSnapshot(g.ownerTabs);
+    // v328: No-Selma person never gets the Selma copy
+    // in their grant (and vice versa).
+    if (!g.tabs?.modifiedLoan) delete mine.modifiedLoan;
+    if (!g.tabs?.modifiedLoanNoSelma)
+      delete mine.modifiedLoanNoSelma;
     try {
       await fb.fsMod.setDoc(fb.fsMod.doc(fb.db,
         "accessGrants", g.id || accessGrantId(state.familyId,
@@ -5823,8 +5843,12 @@ function sharingTabBodyHtml(tab) {
   if (OWNER_COPY_TABS.includes(tab))
     return ownerCopyHtml(tab, ownerTabsSnapshot(null),
       false, true);
-  return `<div class="share-sum-head">🤝 Modified Loan</div>` +
-    loanShareTableHtml(loanShareRows(computeAllMonths()));
+  const noSelma = tab === "modifiedLoanNoSelma";
+  return `<div class="share-sum-head">${noSelma
+      ? "🤝 Modified Loan · No Selma"
+      : "🤝 Modified Loan · Selma"}</div>` +
+    loanShareTableHtml(loanShareRows(computeAllMonths(),
+      false, noSelma));
 }
 function sharingTabsHtml() {
   const original = ACCESS_TAB_DEFS.filter(([k]) =>
@@ -8802,15 +8826,19 @@ function bindBudget() {
 
 // v322: modified tabs in the SAME main window / top tab
 // bar as Groceries and every original tab.
-function modifiedLoanView() {
+function modifiedLoanView(key = "modifiedLoan") {
+  const noSelma = key === "modifiedLoanNoSelma";
   const rows = state.moneyLoaded
-    ? loanShareRows(computeAllMonths())
+    ? loanShareRows(computeAllMonths(), false, noSelma)
     : (cleanOwnerTabs(state.sharedGrant?.ownerTabs)
-        ?.modifiedLoan?.rows || []);
-  // Owner (own budget) sees real name; shared recipient
-  // sees 🤝 Loan only. Selma is included (v326).
+        ?.[key]?.rows || []);
+  // v328: TWO modified Loan tabs — with Selma and
+  // without Selma. Owner sees the real names; shared
+  // recipient sees 🤝 Loan for both, never Modified.
   return `<div class="card"><div class="share-sum-head">${isOwner()
-      ? "🤝 Modified Loan" : "🤝 Loan"}</div>${
+      ? (noSelma ? "🤝 Modified Loan · No Selma"
+                 : "🤝 Modified Loan · Selma")
+      : "🤝 Loan"}</div>${
     state.moneyLoaded || rows.length
       ? loanShareTableHtml(rows)
       : `<p class="hint">Loading…</p>`}</div>`;
@@ -8856,7 +8884,8 @@ function modifiedView() {
         data-modified-tab="${k}">${label(k)}</button>`).join("")}
     </div>` : "";
   return bar + (state.modifiedTab === "modifiedSummary"
-    ? modifiedSummaryView() : modifiedLoanView());
+    ? modifiedSummaryView()
+    : modifiedLoanView(state.modifiedTab));
 }
 function bindModified() {
   bindModifiedSummary();
@@ -8923,8 +8952,10 @@ function render(opts) {
     if (b.dataset.section === "modified") {
       const keys = modifiedTabKeys();
       b.textContent = isOwner() ? "🔗 Modified"
-        : keys.length > 1 ? "🤝 Loan · Summary"
-        : keys[0] === "modifiedSummary" ? "📊 Summary"
+        : keys.includes("modifiedSummary") &&
+            keys.length > 1 ? "🤝 Loan · Summary"
+        : keys[0] === "modifiedSummary" &&
+            keys.length === 1 ? "📊 Summary"
         : "🤝 Loan";
     }
     b.hidden = !isOwner() && (b.dataset.section ===
@@ -9065,6 +9096,14 @@ function render(opts) {
   const selEnd = (activeId || activeName) &&
     active.selectionEnd != null ? active.selectionEnd : null;
 
+  // v328: Sharing window must NOT jump up on any click.
+  // Re-render replaces its DOM, which reset its scroll
+  // to the top — keep and restore its exact position.
+  const shareWinScroll =
+    document.querySelector(".share-window")?.scrollTop;
+  const shareBackdropScroll =
+    document.querySelector(".share-window-backdrop")
+      ?.scrollTop;
   const slot = $("#budget-slot");
   if (slot) {
     slot.innerHTML = slotHtml;
@@ -9131,6 +9170,15 @@ function render(opts) {
         try { el.setSelectionRange(selStart, selEnd); } catch (e) {}
       }
     }
+  }
+  if (shareWinScroll != null) {
+    const w = document.querySelector(".share-window");
+    if (w) w.scrollTop = shareWinScroll;
+  }
+  if (shareBackdropScroll != null) {
+    const bd = document.querySelector(
+      ".share-window-backdrop");
+    if (bd) bd.scrollTop = shareBackdropScroll;
   }
   lastScrollKey = viewKey;
   if (window.scrollY !== scrollY)
@@ -17590,7 +17638,10 @@ function bindLoanDrag(root) {
 // money/sys-loan-share. If rules are not published yet, a
 // snapshot link (#loanview=…) still works view-only.
 const MODIFIED_LOAN_HIDDEN = new Set(["other"]);
-function loanShareRows(all, includeHidden = false) {
+const MODIFIED_LOAN_NO_SELMA_HIDDEN =
+  new Set(["other", "selma"]);
+function loanShareRows(all, includeHidden = false,
+    noSelma = false) {
   // v258/v259/v260: CURRENT pending summary only — ACTIVE
   // loans only: any balance still to settle, give OR take,
   // or a planned take/give ahead (Rayees/Father included;
@@ -17601,9 +17652,11 @@ function loanShareRows(all, includeHidden = false) {
   const cur = currentMonthKey();
   const rows = [];
   for (const person of loanPersons()) { // fixed position
-    // v326: Selma IS included in Modified Loan, same as
-    // the original Loan tab. Only Other stays hidden.
-    if (!includeHidden && MODIFIED_LOAN_HIDDEN.has(
+    // v328: Modified Loan · Selma includes Selma;
+    // Modified Loan · No Selma hides Selma + Other.
+    if (!includeHidden && (noSelma
+        ? MODIFIED_LOAN_NO_SELMA_HIDDEN
+        : MODIFIED_LOAN_HIDDEN).has(
         String(person).trim().toLowerCase())) continue;
     const summary = loanPersonSummary(person, all, cur);
     if (!loanIsPending(summary)) continue; // active only
@@ -19003,9 +19056,16 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
     !!authCurrentUser &&
     vStatus !== "checking" && vStatus !== "";
   const body = message ? `<p class="hint">${esc(message)}</p>`
-    : tab === "modifiedLoan"
+    : tab === "modifiedLoan" ||
+        tab === "modifiedLoanNoSelma"
       ? `<div class="share-sum-head">🤝 Loan</div>` +
-        loanShareTableHtml(rows)
+        loanShareTableHtml(
+          cleanOwnerTabs(loanShareViewerAccess?.ownerTabs)
+            ?.[tab]?.rows ||
+          rows.filter((r) => !(tab ===
+              "modifiedLoanNoSelma" &&
+            String(r.name).trim().toLowerCase() ===
+              "selma")))
       : tab === "modifiedSummary"
         ? modifiedSummaryHtml(
             loanShareViewerAccess?.ownerTabs?.modifiedSummary,
@@ -19032,7 +19092,9 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
             if (grouped) continue; grouped = true;
             const keys = MODIFIED_ACCESS_TABS
               .filter((x) => tabs[x]);
-            out.push(tabBtn(keys[0], keys.length > 1
+            out.push(tabBtn(keys[0],
+              keys.includes("modifiedSummary") &&
+                keys.length > 1
               ? "🤝 Loan · Summary"
               : sharedTabLabel(keys[0], label)));
           } else out.push(tabBtn(k, label));
@@ -19093,11 +19155,13 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         name: u.displayName || "", familyId, ownerUid,
         tabs: { groceries: false,
           petrol: false, money: false, loan: false,
-          modifiedLoan: true, modifiedSummary: false,
+          modifiedLoan: true, modifiedLoanNoSelma: false,
+          modifiedSummary: false,
           bank: false, will: false },
         modes: { groceries: "",
           petrol: "", money: "", loan: "",
-          modifiedLoan: "view", modifiedSummary: "",
+          modifiedLoan: "view", modifiedLoanNoSelma: "",
+          modifiedSummary: "",
           bank: "", will: "" },
         status: "pending", createdAt: Date.now() });
       toast("Request sent ✓");
