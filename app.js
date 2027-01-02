@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v256";
+const APP_VERSION = "v257";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -12634,6 +12634,75 @@ function endBalanceHeroHtml(ym, s) {
           (adj.carry || 0) < 0 ? "money-over" : "money-in")}
   </div>`;
 }
+// v257: Total Income / Total Expenses clear summary in the
+// Money header (sticky, under End Balance, above In hand/Tally
+// and search). Same comp[3]/comp[4] as the TOTAL rows under
+// Loan / Bank Transfer — no copied totals. Actual first for
+// current/past, Budget first for forecast; Budget + Bal +
+// % + bar so it is understood at a glance, plus the equation
+// Starting + Income - Expenses = End Balance. Tap Income ->
+// Income category; tap Expenses -> Total Expenses breakdown.
+function moneyIncomeExpenseSummaryHtml(ym, s) {
+  const future = isFutureMonth(ym);
+  const inc = s.totalIncome || { budget: 0, actual: 0 };
+  const exp = s.totalExpenses || { budget: 0, actual: 0 };
+  const start = future ? (s.starting?.budget || 0)
+    : (s.starting?.actual || 0);
+  const incMain = future ? inc.budget : inc.actual;
+  const expMain = future ? exp.budget : exp.actual;
+  const end = future ? s.endBalance.budget : s.endBalance.actual;
+  const net = incMain - expMain;
+  const pct = (v, b) => b > 0 ? Math.round(v / b * 100) : null;
+  const barW = (v, b) => b > 0
+    ? Math.max(0, Math.min(100, v / b * 100)) : 0;
+  const incPct = pct(inc.actual, inc.budget);
+  const expPct = pct(exp.actual, exp.budget);
+  const incBal = inc.actual - inc.budget;   // + received more
+  const expLeft = exp.budget - exp.actual;  // + budget left
+  const card = (cls, attrs, label, main, budget, actual,
+      balHtml, pctText, barPct, over) => `
+    <button type="button" class="money-ie-card ${cls}" ${attrs}>
+      <span class="money-ie-label">${label} ›</span>
+      <strong class="money-ie-main ${main < 0 ? "neg" : ""}">${
+        mny(main)}</strong>
+      <span class="money-ie-sub">${future
+        ? `Budget · Actual ${mny(actual)}`
+        : `Actual · Budget ${mny(budget)}`}</span>
+      <span class="money-ie-bar"><span class="${over ? "over" : ""}"
+        style="width:${barPct}%"></span></span>
+      <span class="money-ie-bal">${balHtml}${
+        pctText ? ` · ${pctText}` : ""}</span>
+    </button>`;
+  return `<div class="money-ie" aria-label="Total income and total expenses summary">
+    <div class="money-ie-cards">
+      ${card("money-ie-income", `data-money-cat="income"
+          title="Tap: Income items"`,
+        "💵 Total Income", incMain, inc.budget, inc.actual,
+        future ? `Actual vs Budget <b class="${
+            incBal < 0 ? "neg" : "pos"}">${mnySigned(incBal)}</b>`
+          : incBal >= 0
+            ? `Received <b class="pos">+${mny(incBal)}</b> vs Budget`
+            : `Still to receive <b class="neg">${mny(-incBal)}</b>`,
+        incPct == null ? "" : `${incPct}% received`,
+        barW(inc.actual, inc.budget), false)}
+      ${card("money-ie-expense", `data-end-balance-month="${esc(ym)}"
+          title="Tap: Total Expenses breakdown"`,
+        "🧾 Total Expenses", expMain, exp.budget, exp.actual,
+        expLeft >= 0
+          ? `Budget left <b class="pos">${mny(expLeft)}</b>`
+          : `Over budget <b class="neg">${mny(-expLeft)}</b>`,
+        expPct == null ? "" : `${expPct}% used`,
+        barW(exp.actual, exp.budget), expLeft < 0)}
+    </div>
+    <div class="money-ie-eq">
+      <span>Starting <b>${mny(start)}</b> + Income <b>${
+        mny(incMain)}</b> − Expenses <b>${mny(expMain)}</b>
+        = End <b>${mny(end)}</b></span>
+      <span class="money-ie-net ${net < 0 ? "neg" : "pos"}">Net ${
+        mnySigned(net)}${net >= 0 ? " saved" : " short"}</span>
+    </div>
+  </div>`;
+}
 // Spacious summary card (previous layout): roomy rows below the
 // frozen header — Starting / Income / Expenses / End / Variance /
 // Budget Adjustment pending/confirmed label / Total in hand +
@@ -15419,6 +15488,7 @@ function moneyView() {
               : ""; })()}
       </div>
       ${endBalanceHeroHtml(ym, s)}
+      ${moneyIncomeExpenseSummaryHtml(ym, s)}
       ${moneyTallyTopHtml()}
       <div class="money-freeze" aria-label="Money search and categories">
         <div class="money-searchbar">

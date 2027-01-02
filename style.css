@@ -3220,3 +3220,24 @@ html[data-theme="dark"] .dash-chip.low{background:#451a03;color:#fde68a}
   .dash-flow b:nth-of-type(2){display:none}
   .dash-trend-bars span{width:10px}
 }
+
+/* v257: Total Income / Total Expenses summary in Money header */
+.money-ie{margin:6px 0 0;display:grid;gap:5px}
+.money-ie-cards{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.money-ie-card{display:grid;gap:1px;text-align:left;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--border);border-top:4px solid var(--dash-teal,#0d9488);border-radius:13px;padding:7px 10px 8px;cursor:pointer;box-shadow:var(--shadow);font-variant-numeric:tabular-nums;min-width:0}
+.money-ie-expense{border-top-color:var(--dash-coral,#f43f5e)}
+.money-ie-card:active{transform:scale(.99)}
+.money-ie-label{font-size:.72rem;font-weight:900;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.money-ie-main{font-size:1.22rem;line-height:1.15;overflow-wrap:anywhere}
+.money-ie-income .money-ie-main{color:var(--dash-teal,#0d9488)}
+.money-ie-expense .money-ie-main{color:var(--dash-coral,#f43f5e)}
+.money-ie-sub{font-size:.7rem;font-weight:700;color:var(--muted)}
+.money-ie-bar{display:block;height:7px;border-radius:99px;background:var(--sage-200);overflow:hidden;margin:4px 0 3px}
+.money-ie-bar>span{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#0d9488,#2dd4bf)}
+.money-ie-expense .money-ie-bar>span{background:linear-gradient(90deg,#f43f5e,#fb923c)}
+.money-ie-bar>span.over{background:#dc2626}
+.money-ie-bal{font-size:.72rem;font-weight:700;color:var(--muted)}
+.money-ie-eq{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;border:1px solid var(--border);border-radius:11px;background:var(--surface-2);font-size:.74rem;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+.money-ie-eq b{color:var(--ink)}
+.money-ie-net{font-weight:900;white-space:nowrap}
+@media(max-width:420px){.money-ie-main{font-size:1.05rem}.money-ie-card{padding:6px 8px 7px}.money-ie-eq{font-size:.68rem}}
