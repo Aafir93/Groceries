@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v281";
+const APP_VERSION = "v282";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2859,6 +2859,10 @@ async function deleteDocById(collection, id) {
 //  Auth
 // ============================================================
 function showLogin() {
+  // v282: shared Loan link never shows login.
+  if (document.documentElement.dataset.shareView === "1" ||
+      loanShareTokenFromUrl(location.search, location.hash) ||
+      location.hash.startsWith("#loanview=")) return;
   syncVersionVisibility(); // role unknown here: version stays hidden
   $("#app-screen").hidden = true;
   $("#login-screen").hidden = false;
@@ -15103,8 +15107,22 @@ function loanShareNoteHtml(note) {
 let loanShareSyncTimer = null;
 let loanShareSyncInFlight = false;
 function loanShareLinkFor(token) {
+  // v282: token in query AND hash — whichever part survives
+  // a redirect / app-open, the link opens view-only and
+  // asks for no username or password.
+  const enc = encodeURIComponent(token);
   return location.origin + location.pathname +
-    "?loan=" + encodeURIComponent(token);
+    "?loan=" + enc + "#loan=" + enc;
+}
+function loanShareTokenFromUrl(search, hash) {
+  const q = new URLSearchParams(search || "").get("loan");
+  if (q) return q;
+  const h = String(hash || "");
+  if (h.startsWith("#loan=")) {
+    try { return decodeURIComponent(h.slice("#loan=".length)); }
+    catch (e) { return h.slice("#loan=".length); }
+  }
+  return "";
 }
 async function writeLoanShareDoc(token, rows,
     note = state.loanShareNote) {
@@ -15115,8 +15133,20 @@ async function writeLoanShareDoc(token, rows,
     updatedAt: Date.now(), version: 1 };
   for (const [k, v] of Object.entries(data))
     fields[k] = restValue(v);
-  await restFetch(restDocUrl(["loanShares", token]),
-    { method: "PATCH", body: JSON.stringify({ fields }) });
+  try {
+    await restFetch(restDocUrl(["loanShares", token]),
+      { method: "PATCH", body: JSON.stringify({ fields }) });
+  } catch (e) {
+    // v282: rules published before the Note field reject
+    // the whole write. Retry without note so the short
+    // live view-only link still works (note joins once
+    // updated rules are published).
+    if (!("note" in fields)) throw e;
+    const retry = { ...fields };
+    delete retry.note;
+    await restFetch(restDocUrl(["loanShares", token]),
+      { method: "PATCH", body: JSON.stringify({ fields: retry }) });
+  }
 }
 function scheduleLoanShareSync(rows, note = state.loanShareNote) {
   if (DEMO_MODE || !isOwner() || !state.loanShareToken ||
@@ -15467,10 +15497,11 @@ function loanShareViewerRows(raw) {
 }
 function renderLoanShareViewer(rows, updatedAt, message, note) {
   document.title = "Loan summary";
-  const login = $("#login-screen");
-  const app = $("#app-screen");
-  if (login) login.hidden = true;
-  if (app) app.hidden = true;
+  // v282: remove login/app entirely — shared link asks
+  // nothing, no username/password form exists to prompt.
+  document.documentElement.dataset.shareView = "1";
+  $("#login-screen")?.remove();
+  $("#app-screen")?.remove();
   let box = $("#loan-share-view");
   if (!box) {
     box = document.createElement("main");
@@ -15489,7 +15520,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note) {
   </div>`;
 }
 function loanShareViewerBoot() {
-  const token = new URLSearchParams(location.search).get("loan");
+  const token = loanShareTokenFromUrl(location.search, location.hash);
   const hash = location.hash.startsWith("#loanview=")
     ? location.hash.slice("#loanview=".length) : "";
   if (!token && !hash) return false;
@@ -15510,7 +15541,9 @@ function loanShareViewerBoot() {
     }
     return true;
   }
-  if (!/^[A-Za-z0-9_-]{20,80}$/.test(token || "")) {
+  // v282: generated tokens are 18 chars; {20,80} rejected
+  // every real live link. Accept 18-80.
+  if (!/^[A-Za-z0-9_-]{18,80}$/.test(token || "")) {
     renderLoanShareViewer([], null, "This link is not valid.");
     return true;
   }
