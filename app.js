@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v298";
+const APP_VERSION = "v299";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -83,7 +83,7 @@ const SYSTEM_DOC_IDS = new Set([SEED_MARKER_ID,
   LEGACY_SEED_MARKER_ID, BUDGETS_MARKER_ID,
   LEGACY_BUDGETS_MARKER_ID, ACCOUNTS_DOC_ID,
   LEGACY_ACCOUNTS_DOC_ID, TEMPLATES_DOC_ID,
-  LEGACY_TEMPLATES_DOC_ID, LOAN_SHARE_DOC_ID]);
+  LEGACY_TEMPLATES_DOC_ID, LOAN_SHARE_DOC_ID, "sys-will"]);
 const isFirestoreReservedId = (id) => /^__.*__$/.test(String(id));
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
 
@@ -145,6 +145,8 @@ const state = {
   ownerUid: null,
   members: [],
   memberProfiles: {},      // {uid: {username, email, joinedAt}}
+  accessGrants: [], accessRequests: [], accessLoadedFor: null,
+  accessError: "", will: null, // v299 email access + My Will
   showShare: false,
   inviteCode: "",
   authMode: "login",       // "login" | "signup"
@@ -202,9 +204,9 @@ const state = {
 // resolves (a loading render must not overwrite the saved tab).
 const NAV_STATE_KEY = "fgNavState";
 const NAV_SECTIONS = ["dashboard", "groceries", "dineout",
-  "petrol", "money", "bank", "loan"];
+  "petrol", "money", "bank", "loan", "will"];
 const NAV_OWNER_SECTIONS = ["dashboard", "petrol", "money",
-  "bank", "loan"];
+  "bank", "loan", "will"];
 const navMonth = (v) =>
   v === null || /^\d{4}-(0[1-9]|1[0-2])$/.test(v || "") ? v : undefined;
 function loadNavState() {
@@ -302,7 +304,7 @@ let renderPending = false;
 let lastTypingAt = 0;
 let deferredRenderTimer = null;
 function isMoneyTypingField(el) {
-  return !!(el && (state.section === "money" || state.section === "petrol" || state.section === "bank" || state.section === "loan") &&
+  return !!(el && (state.section === "money" || state.section === "petrol" || state.section === "bank" || state.section === "loan" || state.section === "will") &&
     (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ||
      el.isContentEditable) &&
     document.querySelector("#view")?.contains(el));
@@ -341,6 +343,7 @@ function scrollViewKey() {
     return "bank|" + (state.moneyMonth || currentMonthKey());
   if (sec === "loan")
     return "loan|" + (state.loanMonth || currentMonthKey()) + "|" + state.loanPerson;
+  if (sec === "will") return "will";
   if (sec === "dineout")
     return "dineout|" + (state.foodMonth || currentMonthKey());
   return "groceries|" + state.tab + "|" +
@@ -1759,14 +1762,33 @@ function installAuthListener() {
   fb.authMod.onAuthStateChanged(fb.auth, (user) => {
     authCurrentUser = user || null;
     if (user) {
-      const username = (user.email || "").split("@")[0] || "family";
+      const username = user.displayName ||
+        (user.email || "").split("@")[0] || "family";
+      const appUser = { uid: user.uid, username,
+        email: user.email || "", emailVerified: !!user.emailVerified,
+        displayName: user.displayName || "" };
+      if (needsEmailVerification(user)) {
+        state.user = null;
+        showVerifyGate();
+        return;
+      }
+      const act = $("#verify-actions"); if (act) act.hidden = true;
+      if (loanShareTokenFromUrl(location.search, location.hash)) {
+        state.user = appUser;
+        loanShareViewerKey = "";
+        loanShareViewerBoot();
+        return;
+      }
       if (!state.user || state.user.uid !== user.uid) {
-        enterApp({ uid: user.uid, username, email: user.email || "" });
+        enterApp(appUser);
       }
     } else {
       stopSubscriptions();
       state.user = null;
-      showLogin();
+      if (loanShareTokenFromUrl(location.search, location.hash)) {
+        loanShareViewerKey = "";
+        loanShareViewerBoot();
+      } else showLogin();
     }
   }, (err) => {
     console.error("Firebase Auth state listener", err);
@@ -2609,6 +2631,9 @@ function ensureMoneySubscription() {
         state.loanShareNote =
           String(loanShareDoc.note || "").slice(0, 2000);
     }
+    const willDoc = docs.find((d) => d.id === WILL_DOC_ID);
+    if (willDoc && !document.activeElement?.dataset?.willField)
+      state.will = willDoc;
     const tpl = docs.find((d) => d.id === TEMPLATES_DOC_ID) ||
       docs.find((d) => d.id === LEGACY_TEMPLATES_DOC_ID);
     if (tpl && tpl.templates)
@@ -2870,15 +2895,513 @@ async function deleteDocById(collection, id) {
   });
 }
 
+
+// ============================================================
+//  v299: Face ID / PIN quick unlock, email-verified sign-up,
+//  owner-approved access by email, and My Will reference.
+//  Quick unlock is a DEVICE lock over the signed-in Firebase
+//  session (WebAuthn platform authenticator = Face ID /
+//  fingerprint, or a salted PBKDF2 PIN hash). No password is
+//  stored on the device; signing out still needs the password.
+// ============================================================
+const VERIFY_REQUIRED_AFTER = Date.parse("2027-01-02T09:30:00Z");
+const ACCESS_TAB_DEFS = [
+  ["groceries", "🛒 Groceries"], ["loan", "🤝 Loan"],
+  ["dashboard", "📊 Dashboard"]];
+const normEmail = (v) => String(v || "").trim().toLowerCase();
+const validEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail(v));
+function cleanAccessTabs(t) {
+  return { groceries: !!t?.groceries, loan: !!t?.loan,
+    dashboard: !!t?.dashboard };
+}
+const accessGrantId = (fid, email) => fid + "__" + normEmail(email);
+function needsEmailVerification(user) {
+  if (!user || DEMO_MODE) return false;
+  const email = normEmail(user.email);
+  if (!email || email.endsWith("@family.local")) return false;
+  if (user.emailVerified) return false;
+  const created = Date.parse(user.metadata?.creationTime || "");
+  return Number.isFinite(created) && created >= VERIFY_REQUIRED_AFTER;
+}
+function showVerifyGate(message) {
+  delete document.documentElement.dataset.shareView;
+  const box = $("#loan-share-view"); if (box) box.hidden = true;
+  $("#app-screen").hidden = true;
+  $("#login-screen").hidden = false;
+  const err = $("#login-error");
+  if (err) { err.textContent = message ||
+    "Check your email and tap the verification link, then continue.";
+    err.hidden = false; }
+  const act = $("#verify-actions"); if (act) act.hidden = false;
+  renderNet();
+}
+async function sendVerificationEmail(user) {
+  if (!user || !fb?.authMod?.sendEmailVerification) return false;
+  const url = location.origin + location.pathname + location.search + location.hash;
+  await fb.authMod.sendEmailVerification(user, { url });
+  return true;
+}
+// ---- quick unlock storage (per user, this device only) ----
+const quickKey = (uid) => "fgQuickLock:" + uid;
+function quickConfig(uid) {
+  try { return JSON.parse(localStorage.getItem(quickKey(uid)) || "null"); }
+  catch (e) { return null; }
+}
+function saveQuickConfig(uid, cfg) {
+  try {
+    if (cfg && (cfg.credId || cfg.pin))
+      localStorage.setItem(quickKey(uid), JSON.stringify(cfg));
+    else localStorage.removeItem(quickKey(uid));
+  } catch (e) {}
+  updateQuickStatus();
+}
+const quickEnabled = (uid) => {
+  const c = uid && quickConfig(uid);
+  return !!(c && (c.credId || c.pin));
+};
+function quickUnlocked(uid) {
+  try { return sessionStorage.getItem("fgQuickUnlocked") === uid; }
+  catch (e) { return false; }
+}
+function setQuickUnlocked(uid) {
+  try {
+    if (uid) sessionStorage.setItem("fgQuickUnlocked", uid);
+    else sessionStorage.removeItem("fgQuickUnlocked");
+  } catch (e) {}
+}
+const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)))
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const unb64url = (s) => {
+  const b = atob(String(s).replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - String(s).length % 4) % 4));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+};
+async function pinHash(pin, saltB64) {
+  const salt = saltB64 ? unb64url(saltB64)
+    : crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw",
+    new TextEncoder().encode(String(pin)), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 120000, hash: "SHA-256" },
+    key, 256);
+  return { salt: b64url(salt), hash: b64url(bits) };
+}
+let quickUnlockCallback = null;
+function updateQuickStatus() {
+  const el = $("#quick-status"); if (!el) return;
+  const uid = state.user?.uid || authCurrentUser?.uid;
+  const c = uid && quickConfig(uid);
+  el.textContent = !uid ? "Sign in first"
+    : c?.credId && c?.pin ? "Face ID + PIN on this device"
+    : c?.credId ? "Face ID on this device"
+    : c?.pin ? "PIN on this device" : "Off on this device";
+}
+function showQuickLock(user, onUnlock) {
+  const box = $("#quick-lock"); if (!box) { onUnlock?.(); return; }
+  quickUnlockCallback = onUnlock || null;
+  const c = quickConfig(user.uid) || {};
+  $("#quick-lock-user").textContent =
+    user.displayName || user.email || user.username || "";
+  $("#quick-face").hidden = !c.credId;
+  $("#quick-pin-form").hidden = !c.pin;
+  const err = $("#quick-lock-error"); if (err) err.hidden = true;
+  box.hidden = false;
+  box.dataset.uid = user.uid;
+}
+function hideQuickLock() {
+  const box = $("#quick-lock"); if (box) box.hidden = true;
+  const cb = quickUnlockCallback; quickUnlockCallback = null;
+  if (cb) cb();
+}
+async function setupFaceId() {
+  const user = authCurrentUser || state.user;
+  if (!user?.uid) { toast("Sign in first"); return; }
+  if (!window.PublicKeyCredential || !navigator.credentials?.create) {
+    toast("Face ID is not available in this browser — set a PIN instead.");
+    return;
+  }
+  try {
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rp: { name: "Our Family Basket", id: location.hostname },
+      user: { id: new TextEncoder().encode(user.uid),
+        name: user.email || user.username || user.uid,
+        displayName: user.displayName || user.email || "Family Basket" },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 },
+        { type: "public-key", alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: "platform",
+        userVerification: "required", residentKey: "preferred" },
+      timeout: 60000, attestation: "none" } });
+    const cfg = quickConfig(user.uid) || {};
+    cfg.credId = b64url(cred.rawId);
+    saveQuickConfig(user.uid, cfg);
+    setQuickUnlocked(user.uid);
+    toast("Face ID quick login is on ✓");
+  } catch (e) {
+    console.warn("face id setup", e);
+    toast("Face ID setup was cancelled or is not available here.");
+  }
+}
+async function unlockWithFaceId() {
+  const box = $("#quick-lock");
+  const uid = box?.dataset.uid || state.user?.uid || authCurrentUser?.uid;
+  const cfg = uid && quickConfig(uid);
+  if (!cfg?.credId) return;
+  try {
+    await navigator.credentials.get({ publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rpId: location.hostname,
+      allowCredentials: [{ type: "public-key", id: unb64url(cfg.credId) }],
+      userVerification: "required", timeout: 60000 } });
+    setQuickUnlocked(uid);
+    hideQuickLock();
+  } catch (e) {
+    const err = $("#quick-lock-error");
+    if (err) { err.textContent = "Face ID did not unlock — try again or use PIN.";
+      err.hidden = false; }
+  }
+}
+async function setupPin(pin) {
+  const user = authCurrentUser || state.user;
+  if (!user?.uid) { toast("Sign in first"); return; }
+  const cfg = quickConfig(user.uid) || {};
+  cfg.pin = await pinHash(pin);
+  saveQuickConfig(user.uid, cfg);
+  setQuickUnlocked(user.uid);
+  toast("PIN quick login is on ✓");
+}
+function bindQuickLock() {
+  if (bindQuickLock._bound) return; bindQuickLock._bound = true;
+  $("#quick-face")?.addEventListener("click", unlockWithFaceId);
+  $("#quick-pin-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const uid = $("#quick-lock")?.dataset.uid;
+    const cfg = uid && quickConfig(uid);
+    const pin = $("#quick-pin").value.trim();
+    const err = $("#quick-lock-error");
+    if (!cfg?.pin || !/^\d{4,6}$/.test(pin)) return;
+    const got = await pinHash(pin, cfg.pin.salt);
+    if (got.hash === cfg.pin.hash) {
+      $("#quick-pin").value = "";
+      setQuickUnlocked(uid);
+      hideQuickLock();
+    } else if (err) {
+      err.textContent = "Wrong PIN."; err.hidden = false;
+    }
+  });
+  $("#quick-password")?.addEventListener("click", async () => {
+    setQuickUnlocked(null);
+    $("#quick-lock").hidden = true;
+    quickUnlockCallback = null;
+    try { await ensureFirebaseReady(); await fb.authMod.signOut(fb.auth); }
+    catch (e) { showLogin(); }
+  });
+  $("#quick-setup-face")?.addEventListener("click", setupFaceId);
+  $("#quick-pin-setup")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const pin = $("#quick-pin-new").value.trim();
+    if (!/^\d{4,6}$/.test(pin)) { toast("PIN must be 4–6 digits."); return; }
+    if (pin !== $("#quick-pin-confirm").value.trim()) {
+      toast("PINs do not match."); return; }
+    await setupPin(pin);
+    e.target.reset();
+  });
+  $("#quick-lock-now")?.addEventListener("click", () => {
+    const user = authCurrentUser || state.user;
+    if (!user?.uid || !quickEnabled(user.uid)) {
+      toast("Set up Face ID or PIN first."); return; }
+    setQuickUnlocked(null);
+    $("#settings-dialog")?.close();
+    showQuickLock(user, null);
+  });
+  $("#quick-turn-off")?.addEventListener("click", async () => {
+    const user = authCurrentUser || state.user;
+    if (!user?.uid) return;
+    if (await confirmDialog("Turn off Face ID / PIN on this device?",
+        "Turn off")) {
+      saveQuickConfig(user.uid, null);
+      toast("Quick login off on this device");
+    }
+  });
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    const user = authCurrentUser || state.user;
+    if (user?.uid && hiddenAt && Date.now() - hiddenAt > 5 * 60 * 1000 &&
+        quickEnabled(user.uid) && $("#quick-lock")?.hidden &&
+        $("#login-screen")?.hidden) {
+      setQuickUnlocked(null);
+      showQuickLock(user, null);
+    }
+    hiddenAt = 0;
+  });
+}
+// ---- owner-approved access by email ----
+let accessLoadPromise = null;
+async function loadAccessControl(force = false) {
+  if (DEMO_MODE || !fb || !state.user || !isOwner() || !state.familyId)
+    return;
+  if (state.accessLoadedFor === state.familyId && !force) return;
+  if (accessLoadPromise && !force) return accessLoadPromise;
+  const fid = state.familyId, uid = state.user.uid;
+  accessLoadPromise = (async () => {
+    try {
+      const { collection, query, where, getDocs } = fb.fsMod;
+      const [g, r] = await Promise.all([
+        getDocs(query(collection(fb.db, "accessGrants"),
+          where("ownerUid", "==", uid))),
+        getDocs(query(collection(fb.db, "accessRequests"),
+          where("ownerUid", "==", uid)))]);
+      state.accessGrants = g.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .filter((x) => x.familyId === fid && x.active !== false)
+        .sort((a, b) => String(a.email).localeCompare(String(b.email)));
+      state.accessRequests = r.docs.map((d) => ({ id: d.id, ...d.data() }))
+        .filter((x) => x.familyId === fid && x.status === "pending")
+        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+      state.accessLoadedFor = fid;
+      state.accessError = "";
+    } catch (e) {
+      console.warn("access control", e);
+      state.accessError = "Access list needs the updated Firestore rules published once.";
+      state.accessLoadedFor = fid; // no render/retry loop
+    } finally { accessLoadPromise = null; }
+    render();
+  })();
+  return accessLoadPromise;
+}
+function accessByEmailMap() {
+  const out = {};
+  for (const g of state.accessGrants || []) {
+    const email = normEmail(g.email);
+    const tabs = cleanAccessTabs(g.tabs);
+    if (email && (tabs.loan || tabs.dashboard)) out[email] = tabs;
+  }
+  return out;
+}
+async function saveAccessGrant(email, tabs) {
+  email = normEmail(email); tabs = cleanAccessTabs(tabs);
+  if (!validEmail(email)) { toast("Enter a correct email."); return false; }
+  if (!tabs.groceries && !tabs.loan && !tabs.dashboard) {
+    toast("Choose at least one tab."); return false; }
+  const id = accessGrantId(state.familyId, email);
+  await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "accessGrants", id), {
+    familyId: state.familyId, ownerUid: state.user.uid,
+    email, tabs, active: true, updatedAt: Date.now() });
+  // Groceries off = remove that member from the workspace too.
+  if (!tabs.groceries) {
+    const uid = Object.keys(state.memberProfiles || {}).find((k) =>
+      normEmail(state.memberProfiles[k]?.email) === email &&
+      k !== state.ownerUid);
+    if (uid) await removeMember(uid);
+  }
+  state.accessLoadedFor = null;
+  await loadAccessControl(true);
+  // Push the new allowed list to the same shared link now.
+  if (state.loanShareToken && state.moneyLoaded)
+    scheduleLoanShareSync(loanShareRows(computeAllMonths()),
+      state.loanShareNote, { force: true });
+  toast("Access saved for " + email + " ✓");
+  return true;
+}
+async function removeAccessGrant(email) {
+  email = normEmail(email);
+  await fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db, "accessGrants",
+    accessGrantId(state.familyId, email)));
+  const uid = Object.keys(state.memberProfiles || {}).find((k) =>
+    normEmail(state.memberProfiles[k]?.email) === email &&
+    k !== state.ownerUid);
+  if (uid) await removeMember(uid);
+  state.accessLoadedFor = null;
+  await loadAccessControl(true);
+  if (state.loanShareToken && state.moneyLoaded)
+    scheduleLoanShareSync(loanShareRows(computeAllMonths()),
+      state.loanShareNote, { force: true });
+  toast("Access removed for " + email);
+}
+async function decideAccessRequest(req, approve, tabs) {
+  if (approve) {
+    const ok = await saveAccessGrant(req.email,
+      tabs || req.tabs || { loan: true, dashboard: true });
+    if (!ok) return;
+  }
+  await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db, "accessRequests", req.id), {
+    status: approve ? "approved" : "rejected", decidedAt: Date.now() });
+  state.accessLoadedFor = null;
+  await loadAccessControl(true);
+  toast(approve ? "Approved " + req.email + " ✓" : "Request rejected");
+}
+// A person the owner added by email joins Groceries by
+// themselves after sign-up + email verification — the
+// grant (checked in Firestore rules) is the approval.
+async function claimGroceriesGrant(user) {
+  if (DEMO_MODE || !fb || !user?.email || !user.emailVerified) return;
+  try {
+    const { collection, query, where, getDocs, doc, updateDoc, arrayUnion } =
+      fb.fsMod;
+    const snap = await getDocs(query(collection(fb.db, "accessGrants"),
+      where("email", "==", normEmail(user.email))));
+    const grant = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+      .find((g) => g.active !== false && g.tabs?.groceries &&
+        g.familyId && g.familyId !== user.uid);
+    if (!grant) return;
+    await updateDoc(doc(fb.db, "families", grant.familyId), {
+      members: arrayUnion(user.uid),
+      ["memberProfiles." + user.uid]: {
+        username: user.username, email: normEmail(user.email),
+        joinedAt: Date.now() },
+      lastAccessGrant: grant.id });
+    setExplicitWorkspace(user.uid, grant.familyId);
+  } catch (e) { console.warn("groceries grant claim", e); }
+}
+function accessTabsInputsHtml(prefix, tabs) {
+  const t = cleanAccessTabs(tabs);
+  return `<span class="access-tabs">${ACCESS_TAB_DEFS.map(([k, label]) =>
+    `<label><input type="checkbox" data-access-tab="${prefix}:${k}"
+      ${t[k] ? "checked" : ""}> ${label}</label>`).join("")}</span>`;
+}
+function readAccessTabs(prefix) {
+  const out = {};
+  for (const [k] of ACCESS_TAB_DEFS)
+    out[k] = !!document.querySelector(
+      `[data-access-tab="${prefix}:${k}"]`)?.checked;
+  return out;
+}
+function accessControlHtml() {
+  if (!isOwner()) return "";
+  void loadAccessControl();
+  const grants = (state.accessGrants || []).map((g, i) =>
+    `<div class="access-row">
+      <div class="access-row-head"><strong>${esc(g.email)}</strong>
+        <span><button type="button" class="btn btn-small"
+          data-access-save="${i}">Save</button>
+        <button type="button" class="btn btn-small btn-ghost"
+          data-access-remove="${i}">Remove</button></span></div>
+      ${accessTabsInputsHtml("grant" + i, g.tabs)}
+    </div>`).join("");
+  const requests = (state.accessRequests || []).map((r, i) =>
+    `<div class="access-row">
+      <div class="access-row-head"><span><strong>${esc(r.name || r.email)}</strong>
+        <small class="money-area">${esc(r.email)} · waiting approval</small></span>
+        <span><button type="button" class="btn btn-small btn-primary"
+          data-access-approve="${i}">Approve</button>
+        <button type="button" class="btn btn-small btn-ghost"
+          data-access-reject="${i}">Reject</button></span></div>
+      ${accessTabsInputsHtml("req" + i, r.tabs || { loan: true, dashboard: true })}
+    </div>`).join("");
+  return `<div class="access-box">
+    <div class="section-label" style="margin:0">🔐 Access by email</div>
+    <small class="hint">Add the person's email and choose tabs. They sign up
+      with that email, set their own password, verify the email — then only
+      those tabs open. Loan/Dashboard use the same shared link.</small>
+    ${state.accessError ? `<small class="form-error">${esc(state.accessError)}</small>` : ""}
+    <form id="access-add-form" class="form-grid">
+      <label class="field">Email
+        <input id="access-email" type="email" autocomplete="off"
+          autocapitalize="none" placeholder="person@email.com"></label>
+      ${accessTabsInputsHtml("new", { groceries: true, loan: true, dashboard: true })}
+      <button type="submit" class="btn btn-small btn-primary">Add / save access</button>
+    </form>
+    ${requests ? `<div class="section-label" style="margin:0">⏳ Waiting approval</div>${requests}` : ""}
+    ${grants || `<small class="hint">No email access added yet.</small>`}
+  </div>`;
+}
+function bindAccessControl() {
+  const form = $("#access-add-form");
+  if (form) form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try { await saveAccessGrant($("#access-email").value, readAccessTabs("new")); }
+    catch (err) { console.error(err); toast("Could not save access — publish the updated Firestore rules."); }
+  });
+  $$("[data-access-save]").forEach((b) => b.onclick = async () => {
+    const i = Number(b.dataset.accessSave);
+    const g = state.accessGrants[i]; if (!g) return;
+    try { await saveAccessGrant(g.email, readAccessTabs("grant" + i)); }
+    catch (err) { console.error(err); toast("Could not save access."); }
+  });
+  $$("[data-access-remove]").forEach((b) => b.onclick = async () => {
+    const g = state.accessGrants[Number(b.dataset.accessRemove)];
+    if (!g) return;
+    if (await confirmDialog("Remove all access for " + g.email + "?", "Remove"))
+      try { await removeAccessGrant(g.email); }
+      catch (err) { console.error(err); toast("Could not remove access."); }
+  });
+  $$("[data-access-approve]").forEach((b) => b.onclick = async () => {
+    const i = Number(b.dataset.accessApprove);
+    const r = state.accessRequests[i]; if (!r) return;
+    try { await decideAccessRequest(r, true, readAccessTabs("req" + i)); }
+    catch (err) { console.error(err); toast("Could not approve."); }
+  });
+  $$("[data-access-reject]").forEach((b) => b.onclick = async () => {
+    const r = state.accessRequests[Number(b.dataset.accessReject)];
+    if (!r) return;
+    try { await decideAccessRequest(r, false); }
+    catch (err) { console.error(err); toast("Could not reject."); }
+  });
+}
+// ---- My Will reference (owner-only, money/sys-will) ----
+const WILL_DOC_ID = "sys-will";
+const WILL_FIELDS = [
+  ["reference", "Will reference / number"],
+  ["date", "Will date"],
+  ["location", "Original will kept at"],
+  ["copyLocation", "Copy kept at"],
+  ["executor", "Executor / person to contact"],
+  ["executorContact", "Executor contact"],
+  ["witnesses", "Witnesses"],
+  ["lawyer", "Lawyer / office"],
+  ["notes", "Notes / wishes summary"]];
+function willView() {
+  const w = state.will || {};
+  const field = ([k, label]) => k === "notes"
+    ? `<label class="field">${label}
+        <textarea data-will-field="${k}" rows="5"
+          placeholder="Write here…">${esc(w[k] || "")}</textarea></label>`
+    : `<label class="field">${label}
+        <input data-will-field="${k}" value="${esc(w[k] || "")}"
+          ${k === "date" ? `type="date"` : ""} placeholder="—"></label>`;
+  return `<div class="card form-grid">
+    <div class="section-label" style="margin:0">📜 My Will</div>
+    <small class="hint">Owner only. Reference details so the right
+      person can find the will. Not in the shared link.</small>
+    ${state.moneyLoaded || DEMO_MODE ? WILL_FIELDS.map(field).join("") +
+      `<small class="hint">${w.updatedAt
+        ? "Last updated " + esc(new Date(w.updatedAt).toLocaleString())
+        : "Not saved yet"} · changes save automatically</small>`
+      : `<p class="hint">Loading…</p>`}
+  </div>`;
+}
+let willSaveTimer = null;
+function bindWill() {
+  $$("[data-will-field]").forEach((el) => {
+    el.addEventListener("input", () => {
+      state.will = { ...(state.will || {}),
+        [el.dataset.willField]: el.value };
+      clearTimeout(willSaveTimer);
+      willSaveTimer = setTimeout(async () => {
+        const data = { ...state.will, updatedAt: Date.now() };
+        state.will = data;
+        try {
+          if (DEMO_MODE) {
+            localStorage.setItem("fgWillDemo", JSON.stringify(data));
+          } else {
+            await fb.fsMod.setDoc(docRef("money", WILL_DOC_ID),
+              data, { merge: true });
+          }
+          toast("My Will saved ✓");
+        } catch (e) { console.error(e); toast("My Will could not save — check connection."); }
+      }, 700);
+    });
+  });
+}
+
+
 // ============================================================
 //  Auth
 // ============================================================
 function showLogin() {
-  // v282: shared Loan link never shows login.
-  if (document.documentElement.dataset.shareView === "1" ||
-      loanShareTokenFromUrl(location.search, location.hash) ||
-      location.hash.startsWith("#loanview=") ||
-      loanShareSavedView()) return;
+  // v299: shared Loan/Dashboard link is approved-email only,
+  // so login/sign-up shows until the right person signs in.
+  delete document.documentElement.dataset.shareView;
   syncVersionVisibility(); // role unknown here: version stays hidden
   $("#app-screen").hidden = true;
   $("#login-screen").hidden = false;
@@ -3529,10 +4052,16 @@ async function resolveFamily(user, options = {}) {
   toast(state.workspaceError);
   return false;
 }
-async function enterApp(user) {
+async function enterApp(user, skipQuick = false) {
   state.user = user;
+  if (!DEMO_MODE && !skipQuick && quickEnabled(user.uid) &&
+      !quickUnlocked(user.uid)) {
+    showQuickLock(user, () => enterApp(user, true));
+    return;
+  }
   loanShareForgetView(); // v293 owner app wins on this device
   showApp();
+  if (!DEMO_MODE) await claimGroceriesGrant(user);
   if (!DEMO_MODE) {
     // v91 token before probes; v211 force-refresh so a session
     // revoked by the password reset goes to login, not empty Bank.
@@ -3543,6 +4072,7 @@ async function enterApp(user) {
   }
   else { state.familyId = "demo"; state.role = "owner"; }
   subscribeAll();
+  if (isOwner()) void loadAccessControl();
   render();
 }
 function makeInviteCode() {
@@ -3719,6 +4249,7 @@ function sharePanelHtml() {
         ${state.inviteCode ? `<span class="invite-code">${esc(state.inviteCode)}</span>` : ""}
       </div>
       ${state.inviteCode ? `` : ""}` : ""}
+    ${owner ? accessControlHtml() : ""}
     <form id="join-form" class="form-row">
       <label class="field">Join code
         <input id="join-code" autocomplete="off" autocapitalize="characters"
@@ -3736,6 +4267,7 @@ function sharePanelHtml() {
   </div>`;
 }
 function bindSharePanel() {
+  bindAccessControl();
   const ci = $("[data-create-invite]");
   if (ci) ci.onclick = async () => {
     try { await createInvite(); }
@@ -3853,6 +4385,7 @@ async function handleChangePassword(event) {
   }
 }
 function applySettingsChoices() {
+  updateQuickStatus();
   applyTheme(themeChoice());
   let textSize = "normal";
   try { textSize = localStorage.getItem("fgTextSize") === "large"
@@ -3973,6 +4506,7 @@ function bindSettings() {
   });
   $("#change-password-form")?.addEventListener("submit",
     handleChangePassword);
+  bindQuickLock();
 }
 
 async function handleLogin(event) {
@@ -4004,8 +4538,21 @@ async function handleLogin(event) {
     const cleaned = username.replace(/\s+/g, "");
     const email = cleaned.includes("@") ? cleaned : cleaned + "@family.local";
     if (state.authMode === "signup") {
-      if (password.length < 6) {
-        errorEl.textContent = "Password must be at least 6 characters.";
+      // v299 good-format sign-up: full name + real email +
+      // own password, then email verification approval.
+      // Shared tabs also need the owner to add/approve
+      // that exact email (Sharing > Access by email).
+      const name = $("#signup-name")?.value.trim() || "";
+      if (name.length < 2) {
+        errorEl.textContent = "Enter your full name.";
+        errorEl.hidden = false; return;
+      }
+      if (!validEmail(email)) {
+        errorEl.textContent = "Enter a correct email — the owner must add this same email for shared tabs.";
+        errorEl.hidden = false; return;
+      }
+      if (password.length < 8) {
+        errorEl.textContent = "Password must be at least 8 characters.";
         errorEl.hidden = false; return;
       }
       if ($("#signup-confirm").value !== password) {
@@ -4014,14 +4561,24 @@ async function handleLogin(event) {
       }
       const cred = await fb.authMod.createUserWithEmailAndPassword(
         fb.auth, email, password);
-      // v86: a new sign-up opens THEIR OWN new empty budget /
-      // workspace (families/{their uid}), never the owner's.
-      if (cred?.user?.uid) {
+      if (cred?.user) {
+        try { await fb.authMod.updateProfile(cred.user,
+          { displayName: name }); } catch (e) {}
+        try {
+          await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "users",
+            cred.user.uid), { name, email, emailVerified: false,
+            createdAt: Date.now(), updatedAt: Date.now() },
+            { merge: true });
+        } catch (e) {}
+        // v86: own workspace unless an approved Groceries
+        // grant claims them into the owner's workspace.
         setExplicitWorkspace(cred.user.uid, cred.user.uid);
         try { sessionStorage.setItem(
           "fgJustSignedUp:" + cred.user.uid, "1"); } catch (e) {}
+        await sendVerificationEmail(cred.user);
+        showVerifyGate("Account created. We sent a verification email to " +
+          email + " — tap the link in that email, then continue here.");
       }
-      toast("Account created — your own new budget is ready");
     } else {
       await fb.authMod.signInWithEmailAndPassword(fb.auth, email, password);
     }
@@ -4058,6 +4615,7 @@ async function handleLogin(event) {
 }
 
 async function handleLogout() {
+  setQuickUnlocked(null);
   lastRenderSig = null;
   pendingNavRestore = loadNavState(); lastNavSaved = "";
   workspaceResolveAttempt++;
@@ -4080,6 +4638,8 @@ async function handleLogout() {
   state.familyId = null;
   state.role = null; state.ownerUid = null; state.members = [];
   state.memberProfiles = {}; state.showShare = false;
+  state.accessGrants = []; state.accessRequests = [];
+  state.accessLoadedFor = null; state.will = null;
   state.memberships = []; state.workspaceError = null;
   state.workspaceLoading = false; state.workspaceUnconfirmed = false;
   workspaceMembershipsUid = null; lastKnownWorkspacePointer = null;
@@ -6492,7 +7052,8 @@ function render(opts) {
   // server-side too; Petrol records live in Money).
   if (!isOwner() && (state.section === "dashboard" ||
       state.section === "money" || state.section === "petrol" ||
-      state.section === "bank" || state.section === "loan"))
+      state.section === "bank" || state.section === "loan" ||
+      state.section === "will"))
     state.section = "groceries";
   // v50: List/Products tabs removed — old state lands on Add.
   if (state.tab === "list" || state.tab === "products")
@@ -6512,7 +7073,8 @@ function render(opts) {
       b.dataset.section === "money" ||
       b.dataset.section === "petrol" ||
       b.dataset.section === "bank" ||
-      b.dataset.section === "loan") && !isOwner();
+      b.dataset.section === "loan" ||
+      b.dataset.section === "will") && !isOwner();
     b.classList.toggle("active", b.dataset.section === topSection);
   });
   const switcher = $(".section-switcher");
@@ -6524,7 +7086,8 @@ function render(opts) {
   document.body.classList.toggle("dineout-section",
     state.section === "dineout" || state.section === "dashboard" ||
     state.section === "money" || state.section === "petrol" ||
-    state.section === "bank" || state.section === "loan");
+    state.section === "bank" || state.section === "loan" ||
+    state.section === "will");
 
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
@@ -6544,7 +7107,8 @@ function render(opts) {
   // in style.css (.budget-slot.food-sticky-slot).
   const slotHtml = (state.section === "dashboard" ||
       state.section === "money" || state.section === "petrol" ||
-      state.section === "bank" || state.section === "loan") ? "" :
+      state.section === "bank" || state.section === "loan" ||
+      state.section === "will") ? "" :
     foodMonthSelectorHtml() +
     foodPoolCardHtml() +
     (state.section === "groceries" ? groceryTabsHtml() : "") +
@@ -6583,6 +7147,8 @@ function render(opts) {
     contentHtml = bankView(); binder = bindBank;
   } else if (state.section === "loan") {
     contentHtml = loanView(); binder = bindLoan;
+  } else if (state.section === "will") {
+    contentHtml = willView(); binder = bindWill;
   } else if (state.tab === "shop") {
     contentHtml = shopView(); binder = bindShop;
   } else if (state.tab === "history") {
@@ -15651,8 +16217,10 @@ function loanShareLinkFor(token) {
   // URL, so WhatsApp / Safari / GitHub Pages cache can never
   // serve an old index.html (the username/password window)
   // for it. The viewer also self-checks for newer versions.
-  return location.origin + location.pathname +
-    "?loan=" + enc + "&live=" + APP_VERSION +
+  const q = new URLSearchParams({ loan: token, live: APP_VERSION });
+  if (state.familyId) q.set("family", state.familyId);
+  if (state.user?.uid) q.set("owner", state.user.uid);
+  return location.origin + location.pathname + "?" + q.toString() +
     "#loan=" + enc;
 }
 function loanShareTokenFromUrl(search, hash) {
@@ -15848,6 +16416,8 @@ function loanShareUpdateServiceWorker() {
 }
 async function writeLoanShareDoc(token, rows,
     note = state.loanShareNote, opts = {}) {
+  if (isOwner() && state.accessLoadedFor !== state.familyId)
+    await loadAccessControl();
   // v291: shared = Dashboard budget totals + Bank balances
   // riding in the same doc/link as the Loan rows.
   let shared = opts.shared !== undefined
@@ -15893,10 +16463,13 @@ async function writeLoanShareDoc(token, rows,
       }
     } catch (e) { /* write below still tries */ }
   }
+  const accessByEmail = accessByEmailMap();
   const data = { familyId: state.familyId,
-    ownerUid: state.user.uid, rows, active: true,
+    ownerUid: state.user.uid, ownerEmail: normEmail(state.user.email),
+    allowedEmails: Object.keys(accessByEmail), accessByEmail,
+    rows, active: true,
     note: noteText, shared: shared || null,
-    updatedAt: Date.now(), version: 2 };
+    updatedAt: Date.now(), version: 3 };
   const fields = {};
   for (const [k, v] of Object.entries(data))
     fields[k] = restValue(v);
@@ -15927,6 +16500,9 @@ async function writeLoanShareDoc(token, rows,
     try {
       const noShared = { ...fields };
       delete noShared.shared;
+      delete noShared.allowedEmails;
+      delete noShared.accessByEmail;
+      delete noShared.ownerEmail;
       const body2 = await restFetch(
         restDocUrl(["loanShares", token]),
         { method: "PATCH",
@@ -15942,6 +16518,9 @@ async function writeLoanShareDoc(token, rows,
     const retry = { ...fields };
     delete retry.note;
     delete retry.shared;
+    delete retry.allowedEmails;
+    delete retry.accessByEmail;
+    delete retry.ownerEmail;
     await restFetch(restDocUrl(["loanShares", token]),
       { method: "PATCH", body: JSON.stringify({ fields: retry }) });
     return { noteShared: !noteText, sharedShared: false,
@@ -16000,6 +16579,7 @@ function scheduleLoanShareSync(rows,
   const shared = opts.shared !== undefined
     ? opts.shared : loanShareSharedData();
   const hash = JSON.stringify({ rows, note: noteText, shared,
+    access: accessByEmailMap(),
     clear: !!opts.explicitNoteClear });
   if (!opts.force && (hash === loanShareLastHash ||
       loanShareDoneHashes.has(hash))) {
@@ -16095,7 +16675,7 @@ async function copyLoanShareLink(link) {
   state.loanShareLink = link;
   try {
     await navigator.clipboard.writeText(link);
-    toast("🔗 View-only link copied");
+    toast("🔗 Approved-email link copied");
   } catch (e) {
     toast("🔗 Link ready below — tap and copy it");
   }
@@ -16142,7 +16722,7 @@ async function createLoanShareLink() {
         updatedAt: Date.now() }, { merge: true });
     state.loanShareStatus = res?.noteShared &&
         res?.sharedShared !== false
-      ? "Live view-only link — Loan · Dashboard."
+      ? "Live approved-email link — Loan · Dashboard."
       : "Live link copied — finishing share, retrying…";
     if (!res?.noteShared || res?.sharedShared === false)
       scheduleLoanShareSync(rows, state.loanShareNote,
@@ -16151,10 +16731,9 @@ async function createLoanShareLink() {
   } catch (e) {
     console.error("loan share create", e);
     state.loanShareStatus =
-      "Live link needs the updated Firestore rules published " +
-      "once — snapshot view-only link copied instead.";
-    await copyLoanShareLink(
-      loanShareSnapshotLink(rows, state.loanShareNote, shared));
+      "Live link needs the updated Firestore rules published once. " +
+      "No snapshot link was copied (approved-email only).";
+    render();
   }
 }
 async function revokeLoanShareLink() {
@@ -16237,6 +16816,9 @@ function loanShareSectionHtml(all) {
   return `<div class="loan-share-box">
     <div class="section-label">👁️ Aafir's Shared Summary ·
       Loan · Dashboard</div>
+    <small class="hint">Approved email only — add people in
+      👥 Sharing → Access by email, choose Loan / Dashboard.
+      They sign up with that email and set their own password.</small>
     ${loanShareTableHtml(rows)}
     <div class="loan-share-note-label">✍️ Note</div>
     ${state.loanShareNoteEditing
@@ -16258,7 +16840,7 @@ function loanShareSectionHtml(all) {
     <div class="loan-share-actions">
       <button type="button" class="btn btn-small btn-primary"
         data-loan-share-create>${state.loanShareToken
-          ? "🔗 Copy view-only link" : "🔗 Create view-only link"}</button>
+          ? "🔗 Copy approved link" : "🔗 Create approved link"}</button>
       ${state.loanShareToken ? `<button type="button"
         class="btn btn-small btn-ghost" data-loan-share-revoke>
         Stop link</button>` : ""}
@@ -16467,13 +17049,13 @@ function loanShareViewerRows(raw) {
   return out.filter((r) => r.name);
 }
 function renderLoanShareViewer(rows, updatedAt, message, note,
-    shared) {
+    shared, accessTabs) {
   document.title = "Aafir's Shared Summary";
-  // v282: remove login/app entirely — shared link asks
-  // nothing, no username/password form exists to prompt.
+  // v299: approved-email only. Login/app stay in the DOM
+  // (hidden) so sign-in, sign-up and Face ID/PIN work here.
   document.documentElement.dataset.shareView = "1";
-  $("#login-screen")?.remove();
-  $("#app-screen")?.remove();
+  if ($("#login-screen")) $("#login-screen").hidden = true;
+  if ($("#app-screen")) $("#app-screen").hidden = true;
   let box = $("#loan-share-view");
   if (!box) {
     box = document.createElement("main");
@@ -16487,9 +17069,12 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
   // Balance Budget monthly, Loan, Bank inside — no
   // alerts/KPIs/expense rows/graph, no separate Bank
   // tab. View only, asks nothing.
-  const tab = ["loan", "dashboard"]
-    .includes(loanShareViewerTab) ? loanShareViewerTab
-    : "loan";
+  const tabs = accessTabs || { loan: true, dashboard: true };
+  if (!tabs.loan && !tabs.dashboard) {
+    message = message || "Your email is not approved for Loan or Dashboard yet.";
+  }
+  const tab = tabs[loanShareViewerTab] ? loanShareViewerTab
+    : tabs.loan ? "loan" : "dashboard";
   const tabBtn = (id, label) =>
     `<button type="button" role="tab"
       aria-selected="${tab === id}"
@@ -16509,15 +17094,59 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
             { day: "numeric", month: "short",
               hour: "numeric", minute: "2-digit" }))
       : ""}</p>
-    <div class="share-tabs" role="tablist">
-      ${tabBtn("loan", "🤝 Loan")}
-      ${tabBtn("dashboard", "📊 Dashboard")}
-    </div>
+    ${message ? "" : `<div class="share-tabs" role="tablist">
+      ${tabs.loan ? tabBtn("loan", "🤝 Loan") : ""}
+      ${tabs.dashboard ? tabBtn("dashboard", "📊 Dashboard") : ""}
+    </div>`}
     ${body}
-    <a class="share-owner-btn" href="?signin=1">👑 Owner — open my app ›</a>
+    ${message && authCurrentUser ? `<div class="share-auth-actions">
+      <button type="button" class="btn btn-small btn-primary"
+        data-share-request>Request access</button></div>` : ""}
+    <div class="share-auth-actions">
+      <button type="button" class="btn btn-small" data-share-face>Set up Face ID</button>
+      <button type="button" class="btn btn-small btn-ghost" data-share-pin>Set PIN</button>
+      <button type="button" class="btn btn-small btn-ghost" data-share-signout>Sign out</button>
+    </div>
+    <a class="share-owner-btn" href="?signin=1">👑 Open my app ›</a>
   </div>`;
+  box.hidden = false;
   const rerender = () => renderLoanShareViewer(rows,
-    updatedAt, message, note, shared);
+    updatedAt, message, note, shared, tabs);
+  const reqBtn = box.querySelector("[data-share-request]");
+  if (reqBtn) reqBtn.onclick = async () => {
+    const q = new URLSearchParams(location.search);
+    const familyId = q.get("family") || "";
+    const ownerUid = q.get("owner") || "";
+    const u = authCurrentUser;
+    if (!u || !familyId || !ownerUid) {
+      toast("Ask the owner to add your email in Access by email.");
+      return;
+    }
+    try {
+      await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "accessRequests",
+        u.uid + "__" + familyId), {
+        uid: u.uid, email: normEmail(u.email),
+        name: u.displayName || "", familyId, ownerUid,
+        tabs: { groceries: false, loan: true, dashboard: true },
+        status: "pending", createdAt: Date.now() });
+      toast("Request sent — owner must approve ✓");
+      reqBtn.textContent = "Waiting approval…";
+      reqBtn.disabled = true;
+    } catch (e) { console.error(e); toast("Request could not send."); }
+  };
+  box.querySelector("[data-share-face]")?.addEventListener("click", setupFaceId);
+  box.querySelector("[data-share-pin]")?.addEventListener("click", async () => {
+    const pin = prompt("Set a 4–6 digit PIN for this device");
+    if (pin == null) return;
+    if (!/^\d{4,6}$/.test(pin.trim())) { toast("PIN must be 4–6 digits."); return; }
+    await setupPin(pin.trim());
+  });
+  box.querySelector("[data-share-signout]")?.addEventListener("click", async () => {
+    setQuickUnlocked(null);
+    loanShareViewerLast = null;
+    try { await fb.authMod.signOut(fb.auth); } catch (e) {}
+    location.reload();
+  });
   box.querySelectorAll("[data-share-tab]").forEach((b) =>
     b.onclick = () => {
       loanShareViewerTab = b.dataset.shareTab;
@@ -16588,11 +17217,19 @@ async function loanShareViewerRefreshFromServer() {
         loanShareViewerLast.updatedAt === d.updatedAt) return;
     const rows = loanShareViewerRows(d.rows);
     const shared = loanShareSharedClean(d.shared);
+    const tabs = loanShareTabsForDoc(d);
     loanShareViewerLast = { token, rows,
-      note: d.note, shared, updatedAt: d.updatedAt };
+      note: d.note, shared, updatedAt: d.updatedAt, tabs };
     renderLoanShareViewer(rows, d.updatedAt, null, d.note,
-      shared);
+      shared, tabs);
   } catch (e) { /* listener / next tick retries */ }
+}
+function loanShareTabsForDoc(d) {
+  const u = authCurrentUser;
+  if (!u) return { loan: false, dashboard: false };
+  if (d?.ownerUid === u.uid) return { loan: true, dashboard: true };
+  const t = d?.accessByEmail?.[normEmail(u.email)];
+  return cleanAccessTabs(t);
 }
 function loanShareViewerBoot() {
   if (new URLSearchParams(location.search).get("signin")) {
@@ -16603,14 +17240,9 @@ function loanShareViewerBoot() {
   let token = loanShareTokenFromUrl(location.search, location.hash);
   let hash = location.hash.startsWith("#loanview=")
     ? location.hash.slice("#loanview=".length) : "";
-  if (token || hash) loanShareRememberView(token, hash);
-  else {
-    // Bare reopen (home-screen icon / browser restore drops
-    // the token): restore this device's share view instead
-    // of the username/password window.
-    const saved = loanShareSavedView();
-    if (saved) { token = saved.token; hash = saved.snapshot; }
-  }
+  if (token) loanShareRememberView(token, "");
+  // v299 bare reopen goes to the app/login, not a saved
+  // summary: shared tabs need the approved signed-in email.
   if (!token && !hash) return false;
   const key = token || ("view:" + hash.slice(0, 64));
   if (key === loanShareViewerKey) return true;
@@ -16651,40 +17283,43 @@ function loanShareViewerBoot() {
     }, 45000);
   }
   if (hash) {
-    try {
-      const enc = hash.replace(/-/g, "+").replace(/_/g, "/");
-      const bin = atob(enc + "=".repeat((4 - enc.length % 4) % 4));
-      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-      const parsed = JSON.parse(
-        new TextDecoder().decode(bytes));
-      // v273 snapshot {r: rows, n: note}; older = rows only.
-      const rows = loanShareViewerRows(
-        Array.isArray(parsed) ? parsed : parsed?.r);
-      renderLoanShareViewer(rows, null, null,
-        Array.isArray(parsed) ? "" : parsed?.n,
-        Array.isArray(parsed) ? null
-          : loanShareSharedClean(parsed?.s));
-    } catch (e) {
-      renderLoanShareViewer([], null, "This link is not valid.");
-    }
+    // v299: snapshot links carry data in the URL itself, so
+    // anyone could read them. No longer accepted — owner
+    // must send the live approved-email link.
+    renderLoanShareViewer([], null,
+      "This old snapshot link is stopped. Ask the owner for the new approved-email link.");
     return true;
   }
-  // v282: generated tokens are 18 chars; {20,80} rejected
-  // every real live link. Accept 18-80.
   if (!/^[A-Za-z0-9_-]{18,80}$/.test(token || "")) {
     renderLoanShareViewer([], null, "This link is not valid.");
     return true;
   }
-  if (loanShareViewerLast?.token === token)
-    renderLoanShareViewer(loanShareViewerLast.rows,
-      loanShareViewerLast.updatedAt, null,
-      loanShareViewerLast.note, loanShareViewerLast.shared);
-  else renderLoanShareViewer([], null, "Loading…");
   if (DEMO_MODE) {
     renderLoanShareViewer([], null, "This link is not available.");
     return true;
   }
-  initFirebase().then(() => {
+  renderLoanShareViewer([], null, "Loading…");
+  ensureFirebaseReady().then(() => {
+    const u = fb.auth.currentUser || authCurrentUser;
+    if (!u) {
+      // Approved person signs in / signs up with the email
+      // the owner added, sets their own password, verifies.
+      const box = $("#loan-share-view"); if (box) box.hidden = true;
+      delete document.documentElement.dataset.shareView;
+      showLogin();
+      const sub = $("#login-mode-sub");
+      if (sub) sub.textContent =
+        "Shared summary — sign in with the email the owner approved";
+      return;
+    }
+    if (needsEmailVerification(u)) { showVerifyGate(); return; }
+    if (quickEnabled(u.uid) && !quickUnlocked(u.uid)) {
+      showQuickLock(u, () => {
+        loanShareViewerKey = "";
+        loanShareViewerBoot();
+      });
+      return;
+    }
     const ref = fb.fsMod.doc(fb.db, "loanShares", token);
     if (loanShareViewerUnsub) {
       try { loanShareViewerUnsub(); } catch (e) {}
@@ -16697,24 +17332,26 @@ function loanShareViewerBoot() {
           "This link has been stopped.");
         return;
       }
+      const tabs = loanShareTabsForDoc(d);
+      if (!tabs.loan && !tabs.dashboard) {
+        renderLoanShareViewer([], d.updatedAt,
+          "Your email (" + (u.email || "") + ") is not approved for Loan or Dashboard yet. Request access or ask the owner to add this email.",
+          "", null, tabs);
+        return;
+      }
       const rows = loanShareViewerRows(d.rows);
       const shared = loanShareSharedClean(d.shared);
       loanShareViewerLast = { token, rows,
-        note: d.note, shared, updatedAt: d.updatedAt };
+        note: d.note, shared, updatedAt: d.updatedAt, tabs };
       renderLoanShareViewer(rows, d.updatedAt, null, d.note,
-        shared);
+        shared, tabs);
     }, (err) => {
       console.error("loan share view", err);
-      if (!loanShareViewerLast)
-        renderLoanShareViewer([], null,
-          "Could not load this summary — check connection.");
-      // v285: a dropped listener retries by itself.
-      setTimeout(() => {
-        if (document.visibilityState === "visible") {
-          loanShareViewerKey = "";
-          loanShareViewerBoot();
-        }
-      }, 5000);
+      const denied = err?.code === "permission-denied";
+      renderLoanShareViewer([], null, denied
+        ? "Your email (" + (u.email || "") + ") is not approved yet. Request access or ask the owner to add this email in Access by email."
+        : "Could not load this summary — check connection.",
+        "", null, { loan: false, dashboard: false });
     });
   }).catch((err) => {
     console.error("loan share view", err);
@@ -19563,12 +20200,44 @@ function bindGlobalTaps() {
 }
 
 async function boot() {
-  if (loanShareViewerBoot()) return;
   renderNet();
   bindSettings();
   bindGlobalTaps();
   syncVersionVisibility();
   $("#login-form").addEventListener("submit", handleLogin);
+  bindQuickLock();
+  $("#verify-resend")?.addEventListener("click", async () => {
+    try {
+      await ensureFirebaseReady();
+      const u = fb.auth.currentUser;
+      if (!u) { toast("Sign in first, then resend."); return; }
+      await sendVerificationEmail(u);
+      toast("Verification email sent ✓");
+    } catch (e) { toast("Could not send — wait a minute and try again."); }
+  });
+  $("#verify-continue")?.addEventListener("click", async () => {
+    try {
+      await ensureFirebaseReady();
+      const u = fb.auth.currentUser;
+      if (!u) { toast("Sign in first."); return; }
+      await u.reload();
+      await u.getIdToken(true);
+      if (needsEmailVerification(u)) {
+        showVerifyGate("Email not verified yet — tap the link in your email first.");
+        return;
+      }
+      $("#verify-actions").hidden = true;
+      authCurrentUser = u;
+      const appUser = { uid: u.uid,
+        username: u.displayName || (u.email || "").split("@")[0],
+        email: u.email || "", emailVerified: true,
+        displayName: u.displayName || "" };
+      if (loanShareTokenFromUrl(location.search, location.hash)) {
+        state.user = appUser; loanShareViewerKey = "";
+        loanShareViewerBoot();
+      } else enterApp(appUser);
+    } catch (e) { toast("Could not check verification — try again."); }
+  });
   $("#demo-button").addEventListener("click", () => {
     localStorage.setItem("familyGroceriesDemoUser", "demo");
     enterApp({ uid: "demo", username: "demo" });
@@ -19668,8 +20337,15 @@ async function boot() {
       : "Create account";
     const sub = $("#login-mode-sub");
     if (sub) sub.textContent = signup
-      ? "Create your account — you get your own fresh workspace"
-      : "Sign in with your family login";
+      ? "Create account — verify your email, owner approves shared tabs"
+      : (loanShareTokenFromUrl(location.search, location.hash)
+          ? "Sign in with the email the owner approved"
+          : "Sign in");
+    $("#signup-name-wrap").hidden = !signup;
+    $("#signup-confirm-wrap").hidden = !signup;
+    $("#login-id-label").textContent = signup ? "Email" : "Username or email";
+    $("#login-username").placeholder = signup ? "person@email.com" : "Username / email";
+    $("#login-username").autocomplete = signup ? "email" : "username";
     $("#login-password").autocomplete =
       signup ? "new-password" : "current-password";
   });
@@ -19796,6 +20472,7 @@ async function boot() {
       console.warn("Service worker registration failed", e));
   }
 
+  if (loanShareViewerBoot()) return;
   if (DEMO_MODE) {
     const saved = localStorage.getItem("familyGroceriesDemoUser");
     if (saved) enterApp({ uid: "demo", username: saved });

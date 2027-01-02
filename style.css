@@ -3823,3 +3823,17 @@ form[data-loan-kind="gold"] .loan-f-grams input{font-size:1.15rem;font-weight:90
 #loan-share-view .month-popover{position:absolute;top:calc(100% + 6px);left:0;right:auto;width:min(88vw,380px);max-width:380px;z-index:90}
 #loan-share-view .month-short:disabled{cursor:default;opacity:.45}
 #loan-share-view .month-arrow:disabled{opacity:.35;cursor:default}
+
+/* v299 Face ID / PIN + email access */
+.verify-actions{display:flex;gap:8px;flex-wrap:wrap}
+.quick-lock{position:fixed;inset:0;z-index:200;display:grid;place-items:center;padding:18px;background:var(--bg,#eef3f0)}
+.quick-lock[hidden]{display:none}
+.quick-lock-card{width:min(100%,380px);background:var(--card);border:1.5px solid var(--sage-200);border-radius:22px;padding:22px;text-align:center;box-shadow:var(--shadow-lg)}
+.quick-lock-card form{display:grid;gap:10px;margin-top:14px;text-align:left}
+.quick-settings-actions{display:flex;gap:8px;flex-wrap:wrap;padding:4px 2px 10px}
+.access-box{border-top:1px solid var(--border);padding-top:12px;display:grid;gap:10px}
+.access-tabs{display:flex;gap:12px;flex-wrap:wrap;font-weight:700}
+.access-tabs label{display:flex;gap:6px;align-items:center}
+.access-row{border:1px solid var(--border);border-radius:12px;padding:10px;display:grid;gap:8px}
+.access-row-head{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+.share-auth-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}

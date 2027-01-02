@@ -43,6 +43,20 @@ service cloud.firestore {
     function validAmount(v) {
       return v is number && v >= 0 && v < 10000000;
     }
+    function authEmail() {
+      return signedIn() ? request.auth.token.get('email', '') : '';
+    }
+    function emailVerified() {
+      return signedIn()
+        && request.auth.token.get('email_verified', false) == true;
+    }
+    function validAccessTabs(t) {
+      return t is map
+        && t.keys().hasOnly(['groceries', 'loan', 'dashboard'])
+        && t.get('groceries', false) is bool
+        && t.get('loan', false) is bool
+        && t.get('dashboard', false) is bool;
+    }
     function changedOnly(keys) {
       return request.resource.data.diff(resource.data)
         .affectedKeys().hasOnly(keys);
@@ -115,7 +129,7 @@ service cloud.firestore {
             && request.resource.data.categories is list
             && request.resource.data.categories.size() <= 50)
         // Self-join with a valid invite code: adds only yourself.
-        || (changedOnly(['members', 'memberProfiles', 'lastJoinCode'])
+        || (changedOnly(['members', 'memberProfiles', 'lastJoinCode', 'lastAccessGrant'])
             && !(request.auth.uid in resource.data.members)
             && request.auth.uid in request.resource.data.members
             && request.resource.data.members.size()
@@ -128,6 +142,22 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/invites/$(request.resource.data.lastJoinCode)).data.active == true
             && get(/databases/$(database)/documents/invites/$(request.resource.data.lastJoinCode)).data.expiresAt
                  > request.time.toMillis())
+        // v299 self-join with an owner-approved email grant
+        // (Groceries tab): verified email must match grant.
+        || (emailVerified()
+            && changedOnly(['members', 'memberProfiles', 'lastAccessGrant'])
+            && !(request.auth.uid in resource.data.members)
+            && request.auth.uid in request.resource.data.members
+            && request.resource.data.members.size()
+                 == resource.data.members.size() + 1
+            && resource.data.members.toSet()
+                 .difference(request.resource.data.members.toSet())
+                 .size() == 0
+            && exists(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail()))
+            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail())).data.familyId == familyId
+            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail())).data.email == authEmail()
+            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail())).data.active == true
+            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail())).data.tabs.groceries == true)
         // Self-leave: removes only yourself (not the owner).
         || (isMember(familyId)
             && resource.data.get('ownerUid', '') != request.auth.uid
@@ -163,16 +193,67 @@ service cloud.firestore {
       }
     }
 
-    // v250: Loan summary view-only link. Anyone WITH the
-    // random token can GET that one summary doc (Name/Month/
-    // Amount Taken/Given/Planned only — no End Balance, no
-    // balances, no Money). No listing, so tokens cannot be
-    // enumerated. Only the workspace owner creates/updates/
-    // deletes it. Grocery/Dine Out sharing above is unchanged.
+    // v299: owner-approved access by email. Owner adds an
+    // email + tabs (groceries/loan/dashboard); that person
+    // signs up with that email, sets their own password and
+    // verifies the email. Only owner or that email can read
+    // a grant. Requests: signed-in verified user asks, the
+    // named owner approves/rejects in Sharing.
+    match /accessGrants/{grantId} {
+      allow get, list: if signedIn()
+        && (resource.data.ownerUid == request.auth.uid
+            || resource.data.email == authEmail());
+      allow create, update: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && isOwner(request.resource.data.familyId)
+        && request.resource.data.email is string
+        && request.resource.data.email.size() >= 3
+        && request.resource.data.email.size() <= 120
+        && validAccessTabs(request.resource.data.tabs)
+        && request.resource.data.active == true
+        && grantId == request.resource.data.familyId + '__'
+             + request.resource.data.email
+        && request.resource.data.keys().hasOnly(
+             ['familyId', 'ownerUid', 'email', 'tabs',
+              'active', 'updatedAt']);
+      allow delete: if signedIn()
+        && resource.data.ownerUid == request.auth.uid;
+    }
+    match /accessRequests/{requestId} {
+      allow get, list: if signedIn()
+        && (resource.data.ownerUid == request.auth.uid
+            || resource.data.uid == request.auth.uid);
+      allow create: if emailVerified()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == authEmail()
+        && request.resource.data.status == 'pending'
+        && validAccessTabs(request.resource.data.tabs)
+        && request.resource.data.keys().hasOnly(
+             ['uid', 'email', 'name', 'familyId', 'ownerUid',
+              'tabs', 'status', 'createdAt']);
+      allow update: if signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.familyId == resource.data.familyId
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.status in ['approved', 'rejected'];
+      allow delete: if signedIn()
+        && (resource.data.ownerUid == request.auth.uid
+            || resource.data.uid == request.auth.uid);
+    }
+
+    // v250/v299: Loan/Dashboard shared summary link. Anyone WITH the
+    // token AND an owner-approved verified email can GET
+    // that one summary doc. No listing. Only the workspace
+    // owner creates/updates/deletes it.
     match /loanShares/{token} {
-      allow get: if resource.data.active == true
-        || (signedIn()
-            && resource.data.ownerUid == request.auth.uid);
+      // v299 approved-email only: owner, or a verified
+      // signed-in email the owner added for Loan/Dashboard.
+      allow get: if signedIn() && resource.data.active == true
+        && (resource.data.ownerUid == request.auth.uid
+            || (emailVerified()
+                && authEmail() in resource.data.get('allowedEmails', [])));
       allow list: if false;
       allow create: if signedIn()
         && token.size() >= 18
@@ -184,8 +265,12 @@ service cloud.firestore {
         && request.resource.data.get('note', '') is string
         && request.resource.data.get('note', '').size() <= 2000
         && request.resource.data.get('shared', {}) is map
+        && request.resource.data.get('allowedEmails', []) is list
+        && request.resource.data.get('allowedEmails', []).size() <= 100
+        && request.resource.data.get('accessByEmail', {}) is map
         && request.resource.data.keys().hasOnly(
-             ['familyId', 'ownerUid', 'rows', 'active',
+             ['familyId', 'ownerUid', 'ownerEmail', 'allowedEmails',
+              'accessByEmail', 'rows', 'active',
               'updatedAt', 'version', 'note', 'shared']);
       allow update: if signedIn()
         && resource.data.ownerUid == request.auth.uid
@@ -197,8 +282,12 @@ service cloud.firestore {
         && request.resource.data.get('note', '') is string
         && request.resource.data.get('note', '').size() <= 2000
         && request.resource.data.get('shared', {}) is map
+        && request.resource.data.get('allowedEmails', []) is list
+        && request.resource.data.get('allowedEmails', []).size() <= 100
+        && request.resource.data.get('accessByEmail', {}) is map
         && request.resource.data.keys().hasOnly(
-             ['familyId', 'ownerUid', 'rows', 'active',
+             ['familyId', 'ownerUid', 'ownerEmail', 'allowedEmails',
+              'accessByEmail', 'rows', 'active',
               'updatedAt', 'version', 'note', 'shared']);
       allow delete: if signedIn()
         && resource.data.ownerUid == request.auth.uid;
