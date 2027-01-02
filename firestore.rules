@@ -165,13 +165,14 @@ service cloud.firestore {
         || tabCanView(familyId, 'petrol')
         || tabCanView(familyId, 'money')
         || tabCanView(familyId, 'loan')
-        || tabCanView(familyId, 'bank')
-        || tabCanView(familyId, 'will');
+        || tabCanView(familyId, 'bank');
+      // v330: Will-only never reads Money. Hidden Will
+      // items live in willvault, released by time below.
     }
     function moneyCanWrite(familyId, entryId) {
       return (isOwner(familyId) && ownerSheetOk(familyId))
         || (entryId == 'sys-will'
-            ? tabCanEdit(familyId, 'will')
+            ? false
             : entryId == 'sys-accounts'
               ? tabCanEdit(familyId, 'bank')
                 || tabCanEdit(familyId, 'money')
@@ -189,12 +190,47 @@ service cloud.firestore {
       return isOwner(familyId) || !hasOwnGrant(familyId)
         || tabCanView(familyId, 'groceries');
     }
+    // v330: grant Will copy = always-show only. Hidden
+    // items/passwords are never in here (willvault only).
     function validWillCopy(w) {
-      return w is map && w.size() <= 10
+      return w is map && w.size() <= 16
         && w.keys().hasOnly(
              ['reference', 'date', 'location', 'copyLocation',
               'executor', 'executorContact', 'witnesses',
-              'lawyer', 'notes', 'updatedAt']);
+              'lawyer', 'notes', 'ownerName', 'ownerEmail',
+              'items', 'hidden', 'bankVisibility',
+              'loanVisibility', 'auto', 'updatedAt'])
+        && w.get('items', []) is list
+        && w.get('items', []).size() <= 100
+        && w.get('hidden', []) is list
+        && w.get('hidden', []).size() <= 12
+        && w.get('bankVisibility', 'hidden')
+             in ['always', 'hidden', 'off']
+        && w.get('loanVisibility', 'hidden')
+             in ['always', 'hidden', 'off'];
+    }
+    function validWillRelease(r) {
+      return r is map && r.size() <= 5
+        && r.keys().hasOnly(['status', 'requestedAt',
+             'releaseAt', 'requestedBy', 'decidedAt'])
+        && r.get('status', '') in
+             ['pending', 'denied', 'released', 'cancelled']
+        && r.get('requestedAt', 0) is number
+        && r.get('releaseAt', 0) is number
+        && r.get('requestedBy', '') is string;
+    }
+    // Hidden Will opens for this exact email only after
+    // owner Release now, or 10 minutes with no deny.
+    function willReleased(familyId) {
+      return tabCanView(familyId, 'will')
+        && 'willRelease' in ownGrant(familyId)
+        && (ownGrant(familyId).willRelease.get('status', '')
+              == 'released'
+            || (ownGrant(familyId).willRelease
+                  .get('status', '') == 'pending'
+                && ownGrant(familyId).willRelease
+                     .get('releaseAt', 0)
+                   <= request.time.toMillis()));
     }
     function changedOnly(keys) {
       return request.resource.data.diff(resource.data)
@@ -357,6 +393,18 @@ service cloud.firestore {
         allow write: if isMember(familyId)
           && moneyCanWrite(familyId, entryId);
       }
+      // v330: 📜 My Will vault — all items incl. hidden
+      // passwords/assets. Owner writes; a Will person can
+      // GET it only once released (see willReleased).
+      match /willvault/{docId} {
+        allow get: if (isOwner(familyId)
+              && ownerSheetOk(familyId))
+          || willReleased(familyId);
+        allow list: if false;
+        allow create, update: if isOwner(familyId)
+          && ownerSheetOk(familyId);
+        allow delete: if false;
+      }
     }
 
     // v299/v302: owner-approved access by email. Owner adds
@@ -377,7 +425,25 @@ service cloud.firestore {
       allow update: if hasAuthEmail()
         && resource.data.email == authEmail().lower()
         && resource.data.active == true
-        && ((resource.data.tabs.will == true
+        && ((resource.data.tabs.get('will', false) == true
+              && changedOnly(['willRelease', 'updatedAt'])
+              && validWillRelease(request.resource.data.willRelease)
+              && request.resource.data.willRelease.requestedBy
+                   == authEmail().lower()
+              && ((request.resource.data.willRelease.status
+                     == 'pending'
+                   && request.resource.data.willRelease.releaseAt
+                        == request.resource.data.willRelease
+                             .requestedAt + 600000
+                   && request.resource.data.willRelease.requestedAt
+                        <= request.time.toMillis() + 60000
+                   && request.resource.data.willRelease.requestedAt
+                        >= request.time.toMillis() - 60000)
+                  || (request.resource.data.willRelease.status
+                        == 'cancelled'
+                      && resource.data.get('willRelease', {})
+                           .get('status', '') == 'pending')))
+            || (resource.data.tabs.will == true
               && resource.data.get('modes', {}).get('will', 'view') == 'edit'
               && changedOnly(['will', 'updatedAt'])
               && validWillCopy(request.resource.data.will))
@@ -409,7 +475,11 @@ service cloud.firestore {
         && request.resource.data.get('shareToken', '').size() <= 80
         && request.resource.data.keys().hasOnly(
              ['familyId', 'ownerUid', 'email', 'tabs', 'modes',
-              'active', 'updatedAt', 'will', 'shareToken', 'ownerTabs'])
+              'active', 'updatedAt', 'will', 'shareToken',
+              'ownerTabs', 'willRelease'])
+        && (!('willRelease' in request.resource.data)
+            || validWillRelease(
+                 request.resource.data.willRelease))
         // v308: My Will view-only copy lives ONLY in this
         // person's grant (owner + that email can read it),
         // never in the Loan/Dashboard shared doc.

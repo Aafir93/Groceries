@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v329";
+const APP_VERSION = "v330";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -146,7 +146,7 @@ const state = {
   members: [],
   memberProfiles: {},      // {uid: {username, email, joinedAt}}
   accessGrants: [], accessRequests: [], accessLoadedFor: null,
-  accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, // v299-v301 email access + My Will
+  accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, willVault: null, willLoadedFor: "", willAddCategory: "bank", // v330 My Will vault
   showShare: false, modifiedTab: "modifiedLoan", // v325 inner tab under 🔗 Modified
   sharingTab: "modifiedLoan", // v320 tab shown in Sharing window
   modifiedSummaryItems: null, // v322 owner-picked Money expense items
@@ -2686,7 +2686,10 @@ function ensureMoneySubscription() {
           String(loanShareDoc.note || "").slice(0, 2000);
     }
     const willDoc = docs.find((d) => d.id === WILL_DOC_ID);
-    if (willDoc && !document.activeElement?.dataset?.willField)
+    // v330: legacy sys-will only seeds migration; the
+    // vault copy (with items) must never be clobbered.
+    if (willDoc && !state.will?.items?.length &&
+        !document.activeElement?.dataset?.willField)
       state.will = willDoc;
     const summaryDoc = docs.find(
       (d) => d.id === "sys-modified-summary");
@@ -3147,8 +3150,7 @@ const SECTION_ACCESS_KEY = { groceries: "groceries",
   modifiedLoanNoSelma: "modifiedLoanNoSelma",
   modifiedSummary: "modifiedSummary", bank: "bank",
   will: "will" };
-const MONEY_ACCESS_TABS = ["petrol", "money", "loan", "bank",
-  "will"];
+const MONEY_ACCESS_TABS = ["petrol", "money", "loan", "bank"]; // v330: Will-only never loads Money
 function inSharedWorkspace() {
   return !isOwner() && !!state.sharedGrant &&
     state.familyId === state.sharedGrant.familyId;
@@ -3249,27 +3251,154 @@ function groceriesViewOnlyBlock(collection) {
   return true;
 }
 const accessGrantId = (fid, email) => fid + "__" + normEmail(email);
-// v308: My Will shared copy. The snapshot lives ONLY inside
-// that person's own access grant (readable by owner + that
-// exact email) — never in the Loan/Dashboard shared doc,
-// which every approved viewer can read. Nobody gets Will
-// until the owner ticks 📜 My Will for their email.
+// v330: 📜 My Will — full modern will. Owner decides per
+// item: 👁 Always shows, or 🔒 Hidden. Hidden items (bank
+// passwords, phone password, assets, documents…) live ONLY
+// in the owner vault doc (families/{id}/willvault/main) —
+// they are NEVER copied into a person's grant. The grant
+// copy carries always-show items + locked placeholders
+// (category + count only). A shared person taps
+// "Confirmed passed away" → owner is alerted in the app
+// (and can be emailed); owner can Deny, or if there is no
+// response in 10 minutes Firestore rules themselves let
+// that exact email read the vault (releaseAt passed).
 const WILL_SHARE_FIELDS = ["reference", "date", "location",
   "copyLocation", "executor", "executorContact", "witnesses",
   "lawyer", "notes"];
+const WILL_CATEGORIES = [
+  ["bank", "🏦 Bank accounts"], ["assets", "💎 My assets"],
+  ["phone", "📱 Phone"], ["passwords", "🔑 Passwords"],
+  ["documents", "📄 Important documents"],
+  ["family", "👨‍👩‍👧 Family & people"],
+  ["wishes", "📝 Wishes"], ["other", "📦 Other"]];
+const willCategoryLabel = (k) =>
+  (WILL_CATEGORIES.find(([c]) => c === k) || [])[1] ||
+  "📦 Other";
+const WILL_RELEASE_MS = 10 * 60 * 1000;
+function cleanWillItems(raw) {
+  return (Array.isArray(raw) ? raw : []).slice(0, 100)
+    .filter((i) => i && (i.title || i.detail || i.secret))
+    .map((i, n) => ({
+      id: String(i.id || "w" + n).slice(0, 40),
+      category: WILL_CATEGORIES.some(([c]) => c === i.category)
+        ? i.category : "other",
+      title: String(i.title || "").slice(0, 120),
+      detail: String(i.detail || "").slice(0, 2000),
+      secret: String(i.secret || "").slice(0, 500),
+      visibility: i.visibility === "always"
+        ? "always" : "hidden" }));
+}
+const willVisibility = (v) =>
+  ["always", "hidden", "off"].includes(v) ? v : "hidden";
+function cleanWillAuto(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+  const b = raw.bank && typeof raw.bank === "object"
+    ? raw.bank : null;
+  const l = raw.loan && typeof raw.loan === "object"
+    ? raw.loan : null;
+  return {
+    bank: b ? { accounts: (Array.isArray(b.accounts)
+        ? b.accounts : []).slice(0, 30)
+        .filter((a) => a && a.name)
+        .map((a) => ({ name: String(a.name).slice(0, 60),
+          emoji: String(a.emoji || "🏦").slice(0, 4),
+          currency: String(a.currency || "SAR").slice(0, 5),
+          balance: num(a.balance), sar: num(a.sar) })),
+      totalInHand: num(b.totalInHand) } : null,
+    loan: l ? { monthLabel: String(l.monthLabel || "")
+        .slice(0, 30),
+      rows: (Array.isArray(l.rows) ? l.rows : []).slice(0, 100)
+        .filter((r) => r && r.name)
+        .map((r) => ({ name: String(r.name).slice(0, 60),
+          pending: num(r.pending), taken: num(r.taken),
+          given: num(r.given),
+          planned: num(r.planned) })) } : null,
+    updatedAt: num(raw.updatedAt) };
+}
+function willOwnerName(w) {
+  const src = w || state.will || {};
+  return String(src.ownerName || "").trim() ||
+    (state.familyId === "our-family" ? "Aafir"
+      : String(state.user?.name || "").trim() || "My");
+}
 function willShareSnapshot(w) {
   const src = w || state.will || {};
   const out = {};
   for (const k of WILL_SHARE_FIELDS)
     out[k] = String(src[k] || "").slice(0, 2000);
+  const items = cleanWillItems(src.items);
+  const auto = cleanWillAuto(src.auto);
+  out.ownerName = willOwnerName(src).slice(0, 60);
+  out.ownerEmail = String(src.ownerEmail ||
+    (isOwner() ? state.user?.email || "" : "")).slice(0, 120);
+  out.items = items.filter((i) => i.visibility === "always");
+  // Locked placeholders: category + count ONLY, no titles.
+  const hidden = {};
+  for (const i of items)
+    if (i.visibility === "hidden")
+      hidden[i.category] = (hidden[i.category] || 0) + 1;
+  out.hidden = Object.entries(hidden)
+    .map(([category, count]) => ({ category, count }));
+  out.bankVisibility = willVisibility(src.bankVisibility);
+  out.loanVisibility = willVisibility(src.loanVisibility);
+  // Bank/Loan fully shown only when owner set 👁 Always;
+  // 🔒 Hidden copies stay in the vault until release.
+  out.auto = (out.bankVisibility === "always" ||
+      out.loanVisibility === "always") && auto ? {
+    bank: out.bankVisibility === "always" ? auto.bank : null,
+    loan: out.loanVisibility === "always" ? auto.loan : null,
+    updatedAt: auto.updatedAt } : null;
   out.updatedAt = Number(src.updatedAt) || 0;
   return out;
 }
 function cleanWillShare(raw) {
   if (!raw || typeof raw !== "object") return null;
-  const out = willShareSnapshot(raw);
-  return WILL_SHARE_FIELDS.some((k) => out[k].trim())
-    ? out : { ...out, empty: true };
+  const out = {};
+  for (const k of WILL_SHARE_FIELDS)
+    out[k] = String(raw[k] || "").slice(0, 2000);
+  out.ownerName = String(raw.ownerName || "").slice(0, 60);
+  out.ownerEmail = String(raw.ownerEmail || "").slice(0, 120);
+  out.items = cleanWillItems(raw.items)
+    .filter((i) => i.visibility === "always");
+  out.hidden = (Array.isArray(raw.hidden) ? raw.hidden : [])
+    .slice(0, 12).filter((h) => h && h.category)
+    .map((h) => ({ category: WILL_CATEGORIES
+        .some(([c]) => c === h.category) ? h.category : "other",
+      count: Math.max(0, Math.min(100,
+        Number(h.count) || 0)) }));
+  out.bankVisibility = willVisibility(raw.bankVisibility);
+  out.loanVisibility = willVisibility(raw.loanVisibility);
+  out.auto = cleanWillAuto(raw.auto);
+  if (out.auto) {
+    if (out.bankVisibility !== "always") out.auto.bank = null;
+    if (out.loanVisibility !== "always") out.auto.loan = null;
+    if (!out.auto.bank && !out.auto.loan) out.auto = null;
+  }
+  out.updatedAt = Number(raw.updatedAt) || 0;
+  const empty = !WILL_SHARE_FIELDS.some((k) => out[k].trim()) &&
+    !out.items.length && !out.hidden.length;
+  return empty ? { ...out, empty: true } : out;
+}
+function cleanWillRelease(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const status = ["pending", "denied", "released",
+    "cancelled"].includes(raw.status) ? raw.status : "";
+  if (!status) return null;
+  return { status,
+    requestedAt: Number(raw.requestedAt) || 0,
+    releaseAt: Number(raw.releaseAt) || 0,
+    requestedBy: String(raw.requestedBy || "").slice(0, 120),
+    decidedAt: Number(raw.decidedAt) || 0 };
+}
+// Derived status: pending past releaseAt = released, even
+// if nobody wrote "released" (owner gave no response).
+function willReleaseStatus(rel, now = Date.now()) {
+  const r = cleanWillRelease(rel);
+  if (!r) return "";
+  if (r.status === "pending" && r.releaseAt &&
+      now >= r.releaseAt) return "released";
+  return r.status;
 }
 // v302: verification email removed at the owner's request.
 // Owner approval (the exact email added in Sharing) is the
@@ -3878,7 +4007,9 @@ function maybeAutoFaceOnLogin() {
 // 👥 Sharing window -> ⏳ Waiting approval (badge on 👥).
 function updateShareBadge() {
   const b = $("#share-button"); if (!b) return;
-  const n = (state.accessRequests || []).length;
+  const n = (state.accessRequests || []).length +
+    (state.accessGrants || []).filter((g) => g.tabs?.will &&
+      willReleaseStatus(g.willRelease) === "pending").length;
   b.textContent = n ? "👥 " + n : "👥";
   b.title = n ? n + " waiting approval — open Sharing" :
     "Sharing & people";
@@ -4012,6 +4143,12 @@ async function saveAccessGrant(email, tabs, opts = {}) {
         normEmail(g.email) === email)?.shareToken || "",
     updatedAt: Date.now(),
     ...(tabs.will ? { will: willShareSnapshot() } : {}),
+    ...(((state.accessGrants || []).find((g) =>
+        normEmail(g.email) === email)?.willRelease)
+      ? { willRelease: cleanWillRelease(
+          (state.accessGrants || []).find((g) =>
+            normEmail(g.email) === email).willRelease) }
+      : {}),
     ...((OWNER_COPY_TABS.some((k) => tabs[k]) ||
         tabs.modifiedSummary)
       ? { ownerTabs: ownerTabsSnapshot(
@@ -4536,11 +4673,88 @@ async function syncOwnerTabsToGrants() {
 // owner edits My Will. Only grants with Will ticked, only
 // when the snapshot actually changed (no quota loop).
 let willGrantSyncKey = "";
+let willAlertedKey = "";
+function willAutoSnapshot() {
+  if (!state.moneyLoaded && !DEMO_MODE) return null;
+  try {
+    const snap = ownerTabsSnapshot(null);
+    return cleanWillAuto({ bank: snap.bank,
+      loan: snap.loan, updatedAt: Date.now() });
+  } catch (e) { return null; }
+}
+async function saveWillVault(extra = {}) {
+  const data = { ...(state.will || {}), ...extra,
+    items: cleanWillItems((extra.items ?? state.will?.items)),
+    bankVisibility: willVisibility(
+      extra.bankVisibility ?? state.will?.bankVisibility),
+    loanVisibility: willVisibility(
+      extra.loanVisibility ?? state.will?.loanVisibility),
+    ownerName: willOwnerName({ ...(state.will || {}),
+      ...extra }),
+    ownerEmail: String(state.user?.email ||
+      state.will?.ownerEmail || ""),
+    updatedAt: extra.updatedAt ?? Date.now() };
+  state.will = data;
+  if (DEMO_MODE) {
+    localStorage.setItem("fgWillDemo", JSON.stringify(data));
+  } else {
+    await fb.fsMod.setDoc(docRef("willvault", "main"), data);
+  }
+  return data;
+}
+async function ensureWillLoaded() {
+  if (DEMO_MODE || !fb || !state.familyId || !state.user)
+    return;
+  const key = state.familyId + "|" + state.user.uid + "|" +
+    (isOwner() ? "owner" : "shared");
+  if (state.willLoadedFor === key) return;
+  state.willLoadedFor = key;
+  try {
+    if (isOwner()) {
+      const snap = await fb.fsMod.getDoc(
+        docRef("willvault", "main"));
+      if (snap.exists()) {
+        state.will = { ...snap.data(),
+          items: cleanWillItems(snap.data().items) };
+      } else if (state.will) {
+        // Migrate old money/sys-will into the vault once.
+        await saveWillVault({ updatedAt:
+          Number(state.will.updatedAt) || Date.now() });
+      }
+      render();
+    }
+  } catch (e) { console.warn("will load", e);
+    state.willLoadedFor = ""; }
+}
+async function fetchReleasedWillVault(familyId) {
+  if (DEMO_MODE || !fb || !familyId) return null;
+  try {
+    const snap = await fb.fsMod.getDoc(fb.fsMod.doc(fb.db,
+      "families", familyId, "willvault", "main"));
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    return { ...d, items: cleanWillItems(d.items),
+      auto: cleanWillAuto(d.auto) };
+  } catch (e) { console.warn("will vault", e); return null; }
+}
 async function syncWillToGrants() {
   if (DEMO_MODE || !fb || !isOwner() || !state.familyId) return;
-  // v312: a 📜 My Will ✏️ Edit person edits the Will copy
-  // in their own grant; a newer edit there becomes the
-  // owner's Will (then syncs to every Will viewer below).
+  await ensureWillLoaded();
+  // Owner alert: someone tapped Confirmed passed away.
+  const pending = (state.accessGrants || []).filter((g) =>
+    g.tabs?.will &&
+    willReleaseStatus(g.willRelease) === "pending");
+  const pKey = pending.map((g) =>
+    g.email + g.willRelease.requestedAt).join(",");
+  if (pending.length && pKey !== willAlertedKey) {
+    willAlertedKey = pKey;
+    toast("🚨 " + pending[0].email +
+      " confirmed passed away — open 📜 My Will to Deny " +
+      "within 10 minutes.", 12000);
+  }
+  // ✏️ Edit person edits always-show fields in their grant;
+  // a newer edit merges those fields only — hidden items
+  // in the vault are never touched by a grant copy.
   const edited = (state.accessGrants || [])
     .filter((g) => g.tabs?.will &&
       cleanAccessModes(g.tabs, g.modes).will === "edit" &&
@@ -4548,21 +4762,30 @@ async function syncWillToGrants() {
         (Number(state.will?.updatedAt) || 0))
     .sort((a, b) => b.will.updatedAt - a.will.updatedAt)[0];
   if (edited) {
-    const adopted = willShareSnapshot(edited.will);
-    state.will = adopted;
+    const fields = {};
+    for (const k of WILL_SHARE_FIELDS)
+      fields[k] = String(edited.will[k] || "").slice(0, 2000);
     try {
-      await fb.fsMod.setDoc(docRef("money", WILL_DOC_ID),
-        adopted, { merge: true });
+      await saveWillVault({ ...fields,
+        updatedAt: Number(edited.will.updatedAt) });
     } catch (e) { console.warn("will edit adopt", e); }
+  }
+  // Keep bank/loan fully-shown copy current in the vault.
+  const auto = willAutoSnapshot();
+  if (auto && JSON.stringify({ ...auto, updatedAt: 0 }) !==
+      JSON.stringify({ ...(cleanWillAuto(state.will?.auto) ||
+        {}), updatedAt: 0 })) {
+    try {
+      await saveWillVault({ auto,
+        updatedAt: Number(state.will?.updatedAt) || Date.now() });
+    } catch (e) { console.warn("will auto", e); }
   }
   const snap = willShareSnapshot();
   const key = JSON.stringify(snap);
   const targets = (state.accessGrants || []).filter((g) =>
     g.tabs?.will &&
     JSON.stringify(cleanWillShare(g.will) || {}) !==
-      JSON.stringify({ ...snap,
-        ...(WILL_SHARE_FIELDS.some((k) => snap[k].trim())
-          ? {} : { empty: true }) }));
+      JSON.stringify(cleanWillShare(snap) || {}));
   if (!targets.length || key === willGrantSyncKey) return;
   willGrantSyncKey = key;
   for (const g of targets) {
@@ -4872,8 +5095,8 @@ function bindAccessControl() {
     catch (err) { console.error(err); toast("Could not reject."); }
   });
 }
-// ---- My Will reference (owner-only, money/sys-will) ----
-const WILL_DOC_ID = "sys-will";
+// ---- 📜 My Will (v330, vault: willvault/main) ----
+const WILL_DOC_ID = "sys-will"; // legacy, migrated to vault
 const WILL_FIELDS = [
   ["reference", "Will reference / number"],
   ["date", "Will date"],
@@ -4884,48 +5107,464 @@ const WILL_FIELDS = [
   ["witnesses", "Witnesses"],
   ["lawyer", "Lawyer / office"],
   ["notes", "Notes / wishes summary"]];
-function willView() {
+function willHeroHtml(name, sub, chips) {
+  return `<div class="will-hero">
+    <div class="will-hero-icon">📜</div>
+    <div class="will-hero-main">
+      <div class="will-hero-name">${esc(name)}'s Will</div>
+      <div class="will-hero-sub">${esc(sub)}</div>
+      <div class="will-chips">${chips}</div>
+    </div></div>`;
+}
+function willItemCardHtml(i, owner) {
+  const secret = i.secret ? `<div class="will-secret">
+      <span data-will-secret-text="${esc(i.id)}">••••••••</span>
+      <button type="button" class="btn btn-small btn-ghost"
+        data-will-secret-toggle="${esc(i.id)}"
+        data-secret="${esc(i.secret)}">👁 Show</button>
+      <button type="button" class="btn btn-small btn-ghost"
+        data-will-copy="${esc(i.secret)}">Copy</button></div>` : "";
+  if (!owner) return `<div class="will-item">
+    <div class="will-item-title">${esc(i.title || "—")}</div>
+    ${i.detail ? `<div class="will-item-detail">${esc(i.detail)}</div>` : ""}
+    ${secret}</div>`;
+  const vis = (v, label) => `<button type="button"
+    class="will-vis${i.visibility === v ? " on" : ""}"
+    data-will-item-vis="${esc(i.id)}:${v}">${label}</button>`;
+  return `<div class="will-item">
+    <div class="will-item-top">
+      <input class="will-item-title-input" data-will-item="${esc(i.id)}:title"
+        value="${esc(i.title)}" placeholder="Title">
+      <button type="button" class="btn btn-small btn-ghost"
+        data-will-item-delete="${esc(i.id)}">🗑</button></div>
+    <textarea data-will-item="${esc(i.id)}:detail" rows="2"
+      placeholder="Detail — account no, where kept, what to do…">${esc(i.detail)}</textarea>
+    <div class="will-secret-row">
+      <input type="password" data-will-item="${esc(i.id)}:secret"
+        value="${esc(i.secret)}" placeholder="Password / PIN (if any)"
+        autocomplete="off">
+      <button type="button" class="btn btn-small btn-ghost"
+        data-will-secret-eye>👁</button></div>
+    <div class="will-item-foot">
+      <select data-will-item="${esc(i.id)}:category">
+        ${WILL_CATEGORIES.map(([c, label]) =>
+          `<option value="${c}"${i.category === c ? " selected" : ""}>${label}</option>`).join("")}
+      </select>
+      <div class="will-vis-row">${vis("always", "👁 Always")}${vis("hidden", "🔒 Hidden")}</div>
+    </div></div>`;
+}
+function willAutoHtml(auto, bankVis, loanVis) {
+  const a = cleanWillAuto(auto);
+  let out = "";
+  if (bankVis !== "off") {
+    const rows = a?.bank?.accounts?.length
+      ? a.bank.accounts.map((x) => `<div class="sharing-will-row">
+          <span>${esc(x.emoji)} ${esc(x.name)}</span>
+          <strong>${esc(x.currency)} ${mny(x.balance)}</strong></div>`).join("") +
+        `<div class="sharing-will-row will-total"><span>Total in hand</span>
+          <strong>SAR ${mny(a.bank.totalInHand)}</strong></div>`
+      : `<p class="hint">—</p>`;
+    out += `<section class="will-cat"><h3>🏦 Bank balance — fully</h3>${rows}</section>`;
+  }
+  if (loanVis !== "off") {
+    const rows = a?.loan?.rows?.length
+      ? a.loan.rows.map((r) => `<div class="sharing-will-row">
+          <span>${esc(r.name)}</span>
+          <strong>${mny(r.pending)}</strong></div>`).join("")
+      : `<p class="hint">—</p>`;
+    out += `<section class="will-cat"><h3>🤝 Loan — fully${a?.loan?.monthLabel
+      ? " · " + esc(a.loan.monthLabel) : ""}</h3>${rows}</section>`;
+  }
+  return out;
+}
+function willLockedHtml(snap) {
+  const cards = (snap.hidden || []).filter((h) => h.count)
+    .map((h) => `<div class="will-locked">🔒
+      <strong>${esc(willCategoryLabel(h.category))}</strong>
+      <span>${h.count} hidden</span></div>`).join("");
+  const bank = snap.bankVisibility === "hidden"
+    ? `<div class="will-locked">🔒 <strong>🏦 Bank balance — fully</strong><span>hidden</span></div>` : "";
+  const loan = snap.loanVisibility === "hidden"
+    ? `<div class="will-locked">🔒 <strong>🤝 Loan — fully</strong><span>hidden</span></div>` : "";
+  return cards + bank + loan
+    ? `<section class="will-cat"><h3>🔒 Hidden</h3>
+       <div class="will-locked-grid">${cards}${bank}${loan}</div></section>` : "";
+}
+function willFieldsHtml(w, editable) {
+  const rows = WILL_FIELDS.filter(([k]) =>
+    editable || String(w[k] || "").trim());
+  if (!rows.length) return "";
+  return `<section class="will-cat"><h3>📄 Will document</h3>
+    ${rows.map(([k, label]) => editable
+      ? `<label class="field">${label}${k === "notes"
+          ? `<textarea data-will-field="${k}" rows="4" placeholder="Write here…">${esc(w[k] || "")}</textarea>`
+          : `<input data-will-field="${k}" value="${esc(w[k] || "")}" ${k === "date" ? `type="date"` : ""} placeholder="—">`}</label>`
+      : `<div class="sharing-will-row"><span>${label}</span><strong>${esc(w[k])}</strong></div>`).join("")}
+  </section>`;
+}
+function willRecipientHtml(snapRaw, release, opts = {}) {
+  const snap = cleanWillShare(snapRaw) || cleanWillShare({});
+  const name = snap.ownerName || "Aafir";
+  const status = willReleaseStatus(release);
+  const vault = opts.vault || null;
+  const alwaysCount = snap.items.length;
+  const hiddenCount = (snap.hidden || [])
+    .reduce((n, h) => n + h.count, 0);
+  let body = "";
+  // Always-show items, by category.
+  for (const [cat, label] of WILL_CATEGORIES) {
+    const items = snap.items.filter((i) => i.category === cat);
+    if (items.length) body += `<section class="will-cat">
+      <h3>${label}</h3>${items.map((i) =>
+        willItemCardHtml(i, false)).join("")}</section>`;
+  }
+  body += willAutoHtml(snap.auto, snap.bankVisibility === "always" ? "always" : "off",
+    snap.loanVisibility === "always" ? "always" : "off");
+  body += willFieldsHtml(snap, !!opts.editable);
+  if (opts.editable) body += `<div class="loan-share-note-edit-row"><span></span>
+    <button type="button" class="btn btn-small btn-primary" data-will-recipient-save>Save</button></div>`;
+  if (status === "released" && vault) {
+    const hiddenItems = cleanWillItems(vault.items)
+      .filter((i) => i.visibility === "hidden");
+    let released = "";
+    for (const [cat, label] of WILL_CATEGORIES) {
+      const items = hiddenItems.filter((i) => i.category === cat);
+      if (items.length) released += `<section class="will-cat">
+        <h3>${label}</h3>${items.map((i) =>
+          willItemCardHtml(i, false)).join("")}</section>`;
+    }
+    released += willAutoHtml(vault.auto,
+      willVisibility(vault.bankVisibility) === "hidden" ? "hidden" : "off",
+      willVisibility(vault.loanVisibility) === "hidden" ? "hidden" : "off");
+    body += `<div class="will-released">🔓 Hidden items shown</div>` + released;
+  } else {
+    body += willLockedHtml(snap);
+    if (!opts.preview) {
+      if (status === "pending") {
+        const left = Math.max(0,
+          (cleanWillRelease(release)?.releaseAt || 0) - Date.now());
+        body += `<section class="will-cat will-pending">
+          <h3>⏳ Waiting — <span data-will-countdown>${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, "0")}</span></h3>
+          <p class="hint">${esc(name)} is notified. If no deny in 10 minutes, hidden items show here.</p>
+          <div class="will-actions">
+            ${snap.ownerEmail ? `<a class="btn btn-small" href="mailto:${esc(snap.ownerEmail)}?subject=${encodeURIComponent("My Will — confirmed passed away")}&body=${encodeURIComponent("I confirmed passed away in the app. Hidden Will items will show in 10 minutes unless you deny in the app.")}">✉️ Email ${esc(name)}</a>` : ""}
+            <button type="button" class="btn btn-small btn-ghost" data-will-release-cancel>Cancel</button>
+          </div></section>`;
+      } else {
+        body += `<section class="will-cat will-confirm">
+          ${status === "denied" ? `<p class="hint">❌ Denied by ${esc(name)}.</p>` : ""}
+          <button type="button" class="btn will-passed-btn" data-will-passed>
+            Confirmed passed away</button>
+          <p class="hint">Only if ${esc(name)} has passed away. ${esc(name)} is notified and can deny within 10 minutes. No response in 10 minutes → hidden items show.</p>
+        </section>`;
+      }
+    }
+  }
+  return `<div class="will-wrap">
+    ${willHeroHtml(name, "📜 My Will",
+      `<span>👁 Always ${alwaysCount}</span><span>🔒 Hidden ${hiddenCount}</span>`)}
+    ${body || `<p class="hint">—</p>`}</div>`;
+}
+function willOwnerHtml() {
   const w = state.will || {};
-  const field = ([k, label]) => k === "notes"
-    ? `<label class="field">${label}
-        <textarea data-will-field="${k}" rows="5"
-          placeholder="Write here…">${esc(w[k] || "")}</textarea></label>`
-    : `<label class="field">${label}
-        <input data-will-field="${k}" value="${esc(w[k] || "")}"
-          ${k === "date" ? `type="date"` : ""} placeholder="—"></label>`;
-  // v318: no Note in My Will / Loan sharing.
-  return `<div class="card form-grid">
-    <div class="section-label" style="margin:0">📜 My Will</div>
-    ${state.moneyLoaded || DEMO_MODE ? WILL_FIELDS.map(field).join("") +
-      `<small class="hint">${w.updatedAt
-        ? "Last updated " + esc(new Date(w.updatedAt).toLocaleString())
-        : "Not saved yet"}</small>`
-      : `<p class="hint">Loading…</p>`}
+  const items = cleanWillItems(w.items);
+  const always = items.filter((i) => i.visibility === "always").length;
+  const hidden = items.length - always;
+  const alerts = (state.accessGrants || []).filter((g) =>
+    g.tabs?.will && ["pending", "released"]
+      .includes(willReleaseStatus(g.willRelease)));
+  const alertHtml = alerts.map((g) => {
+    const st = willReleaseStatus(g.willRelease);
+    const left = Math.max(0, (g.willRelease.releaseAt || 0) - Date.now());
+    return `<section class="will-cat will-alert">
+      <h3>🚨 ${esc(g.email)}</h3>
+      <p class="hint">${st === "pending"
+        ? `Confirmed passed away. Deny within <strong data-will-countdown>${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, "0")}</strong> or hidden items show to them.`
+        : "Hidden items are now shown to them."}</p>
+      <div class="will-actions">
+        <button type="button" class="btn btn-primary" data-will-deny="${esc(g.email)}">❌ Deny — I am alive</button>
+        ${st === "pending" ? `<button type="button" class="btn btn-ghost" data-will-release-now="${esc(g.email)}">🔓 Release now</button>` : ""}
+      </div></section>`;
+  }).join("");
+  const visSelect = (key, label) => `<div class="will-auto-row">
+    <strong>${label}</strong>
+    <select data-will-auto-vis="${key}">
+      ${[["hidden", "🔒 Hidden"], ["always", "👁 Always"], ["off", "— Off"]]
+        .map(([v, l]) => `<option value="${v}"${willVisibility(w[key]) === v ? " selected" : ""}>${l}</option>`).join("")}
+    </select></div>`;
+  let cats = "";
+  for (const [cat, label] of WILL_CATEGORIES) {
+    const list = items.filter((i) => i.category === cat);
+    if (list.length) cats += `<section class="will-cat">
+      <h3>${label}</h3>${list.map((i) =>
+        willItemCardHtml(i, true)).join("")}</section>`;
+  }
+  const presets = [["bank", "🏦 Bank account + password"],
+    ["assets", "💎 Asset"], ["phone", "📱 Phone password"],
+    ["documents", "📄 Important document"],
+    ["passwords", "🔑 Password"], ["family", "👨‍👩‍👧 Family"]];
+  return `<div class="will-wrap">
+    ${willHeroHtml(willOwnerName(w), "You decide — 👁 Always or 🔒 Hidden",
+      `<span>👁 Always ${always}</span><span>🔒 Hidden ${hidden}</span><span>${items.length} items</span>`)}
+    ${alertHtml}
+    <section class="will-cat"><h3>👤 Name</h3>
+      <label class="field">Your name
+        <input data-will-field="ownerName" value="${esc(w.ownerName || willOwnerName(w))}" placeholder="Aafir"></label>
+      ${visSelect("bankVisibility", "🏦 Bank balance — fully")}
+      ${visSelect("loanVisibility", "🤝 Loan — fully")}
+    </section>
+    <section class="will-cat"><h3>＋ Add</h3>
+      <div class="will-presets">${presets.map(([c, l]) =>
+        `<button type="button" class="btn btn-small btn-ghost" data-will-preset="${c}">${l}</button>`).join("")}</div>
+      <div class="form-grid">
+        <label class="field">Category
+          <select id="will-add-category">${WILL_CATEGORIES.map(([c, l]) =>
+            `<option value="${c}"${state.willAddCategory === c ? " selected" : ""}>${l}</option>`).join("")}</select></label>
+        <label class="field">Title
+          <input id="will-add-title" placeholder="e.g. SAB bank account"></label>
+        <label class="field">Detail
+          <textarea id="will-add-detail" rows="2" placeholder="Account no, where kept, what to do…"></textarea></label>
+        <label class="field">Password / PIN
+          <input id="will-add-secret" type="password" autocomplete="off" placeholder="—"></label>
+        <label class="field">Show
+          <select id="will-add-vis">
+            <option value="hidden" selected>🔒 Hidden</option>
+            <option value="always">👁 Always</option></select></label>
+      </div>
+      <button type="button" class="btn btn-primary will-add-btn" data-will-add>＋ Add item</button>
+    </section>
+    ${cats}
+    ${willAutoHtml(w.auto || willAutoSnapshot(),
+      willVisibility(w.bankVisibility), willVisibility(w.loanVisibility))}
+    ${willFieldsHtml(w, true)}
+    <small class="hint">${w.updatedAt
+      ? "Last updated " + esc(new Date(w.updatedAt).toLocaleString())
+      : "Not saved yet"}</small>
   </div>`;
 }
+function willView() {
+  void ensureWillLoaded();
+  if (isOwner() || DEMO_MODE) return willOwnerHtml();
+  const grant = state.sharedGrant;
+  const snap = grant?.will || null;
+  const status = willReleaseStatus(grant?.willRelease);
+  if (status === "released" && !state.willVault &&
+      grant?.familyId && !state.willVaultLoading) {
+    state.willVaultLoading = true;
+    void fetchReleasedWillVault(grant.familyId).then((v) => {
+      state.willVault = v; state.willVaultLoading = false;
+      render();
+    });
+  }
+  return willRecipientHtml(snap, grant?.willRelease,
+    { vault: state.willVault,
+      editable: canEditSection("will") });
+}
 let willSaveTimer = null;
+let willCountdownTimer = null;
+function willQueueSave() {
+  clearTimeout(willSaveTimer);
+  willSaveTimer = setTimeout(async () => {
+    try {
+      await saveWillVault({ auto: willAutoSnapshot() ||
+        state.will?.auto || null });
+      toast("My Will saved ✓");
+      void syncWillToGrants();
+    } catch (e) { console.error(e);
+      toast("My Will could not save — check connection."); }
+  }, 700);
+}
+async function willDecideRelease(email, status) {
+  const g = (state.accessGrants || []).find((x) =>
+    normEmail(x.email) === normEmail(email));
+  if (!g) return;
+  const rel = { ...cleanWillRelease(g.willRelease),
+    status, decidedAt: Date.now() };
+  await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "accessGrants",
+    g.id || accessGrantId(state.familyId, g.email)),
+    { willRelease: rel, updatedAt: Date.now() },
+    { merge: true });
+  g.willRelease = rel;
+  toast(status === "denied" ? "Denied ✓ Hidden stays hidden."
+    : "Released ✓");
+  render();
+}
+async function willRequestRelease(grant, familyId) {
+  const email = normEmail(authCurrentUser?.email ||
+    state.user?.email);
+  if (!grant || !familyId || !email) return false;
+  const now = Date.now();
+  const rel = { status: "pending", requestedAt: now,
+    releaseAt: now + WILL_RELEASE_MS, requestedBy: email,
+    decidedAt: 0 };
+  await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db, "accessGrants",
+    accessGrantId(familyId, email)),
+    { willRelease: rel, updatedAt: now });
+  return rel;
+}
+function bindWillCommon(root) {
+  const q = (sel) => [...(root || document).querySelectorAll(sel)];
+  q("[data-will-secret-toggle]").forEach((b) => b.onclick = () => {
+    const t = (root || document).querySelector(
+      `[data-will-secret-text="${CSS.escape(b.dataset.willSecretToggle)}"]`);
+    if (!t) return;
+    const show = t.textContent.startsWith("•");
+    t.textContent = show ? b.dataset.secret : "••••••••";
+    b.textContent = show ? "🙈 Hide" : "👁 Show";
+  });
+  q("[data-will-copy]").forEach((b) => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.willCopy);
+      toast("Copied ✓"); } catch (e) { toast(b.dataset.willCopy); }
+  });
+  clearInterval(willCountdownTimer);
+  if (q("[data-will-countdown]").length) {
+    willCountdownTimer = setInterval(() => {
+      let done = false;
+      q("[data-will-countdown]").forEach((el) => {
+        const parts = el.textContent.split(":");
+        let secs = Number(parts[0]) * 60 + Number(parts[1]) - 1;
+        if (secs <= 0) { secs = 0; done = true; }
+        el.textContent = Math.floor(secs / 60) + ":" +
+          String(secs % 60).padStart(2, "0");
+      });
+      if (done) {
+        clearInterval(willCountdownTimer);
+        if (document.documentElement.dataset.shareView) {
+          loanShareViewerKey = ""; loanShareViewerBoot();
+        } else render();
+      }
+    }, 1000);
+  }
+}
 function bindWill() {
+  bindWillCommon(document);
+  if (!isOwner() && !DEMO_MODE) {
+    $$("[data-will-passed]").forEach((b) => b.onclick = async () => {
+      if (!await confirmDialog(
+        "Confirm passed away? Hidden items will show in 10 minutes unless denied.",
+        "Confirmed passed away")) return;
+      try {
+        const rel = await willRequestRelease(
+          state.sharedGrant, state.sharedGrant?.familyId);
+        if (rel && state.sharedGrant)
+          state.sharedGrant.willRelease = rel;
+        toast("Notified. Waiting 10 minutes…", 6000);
+        render();
+      } catch (e) { console.error(e);
+        toast("Could not send — check connection."); }
+    });
+    $$("[data-will-release-cancel]").forEach((b) =>
+      b.onclick = async () => {
+        try {
+          const email = normEmail(state.user?.email);
+          const rel = { ...cleanWillRelease(
+              state.sharedGrant?.willRelease),
+            status: "cancelled", decidedAt: Date.now() };
+          await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db,
+            "accessGrants", accessGrantId(
+              state.sharedGrant.familyId, email)),
+            { willRelease: rel, updatedAt: Date.now() });
+          state.sharedGrant.willRelease = rel;
+          render();
+        } catch (e) { toast("Could not cancel."); }
+      });
+    $$("[data-will-recipient-save]").forEach((b) =>
+      b.onclick = async () => {
+        const src = { ...(state.sharedGrant?.will || {}) };
+        $$("[data-will-field]").forEach((el) => {
+          src[el.dataset.willField] = el.value; });
+        const snap = { ...cleanWillShare(src),
+          updatedAt: Date.now() };
+        delete snap.empty;
+        try {
+          await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db,
+            "accessGrants", accessGrantId(
+              state.sharedGrant.familyId,
+              normEmail(state.user?.email))),
+            { will: snap, updatedAt: Date.now() });
+          state.sharedGrant.will = snap;
+          toast("My Will saved ✓");
+        } catch (e) { toast("My Will could not save."); }
+      });
+    return;
+  }
   $$("[data-will-field]").forEach((el) => {
     el.addEventListener("input", () => {
       state.will = { ...(state.will || {}),
         [el.dataset.willField]: el.value };
-      clearTimeout(willSaveTimer);
-      willSaveTimer = setTimeout(async () => {
-        const data = { ...state.will, updatedAt: Date.now() };
-        state.will = data;
-        try {
-          if (DEMO_MODE) {
-            localStorage.setItem("fgWillDemo", JSON.stringify(data));
-          } else {
-            await fb.fsMod.setDoc(docRef("money", WILL_DOC_ID),
-              data, { merge: true });
-          }
-          toast("My Will saved ✓");
-          void syncWillToGrants(); // v308 Will viewers stay current
-        } catch (e) { console.error(e); toast("My Will could not save — check connection."); }
-      }, 700);
+      willQueueSave();
     });
   });
+  $$("[data-will-auto-vis]").forEach((el) => {
+    el.onchange = () => {
+      state.will = { ...(state.will || {}),
+        [el.dataset.willAutoVis]: el.value };
+      willQueueSave(); render();
+    };
+  });
+  $$("[data-will-item]").forEach((el) => {
+    el.addEventListener("input", () => {
+      const [id, field] = el.dataset.willItem.split(":");
+      const items = cleanWillItems(state.will?.items)
+        .map((i) => i.id === id
+          ? { ...i, [field]: el.value } : i);
+      state.will = { ...(state.will || {}), items };
+      willQueueSave();
+    });
+    if (el.tagName === "SELECT") el.onchange = () => render();
+  });
+  $$("[data-will-item-vis]").forEach((b) => b.onclick = () => {
+    const [id, vis] = b.dataset.willItemVis.split(":");
+    state.will = { ...(state.will || {}),
+      items: cleanWillItems(state.will?.items)
+        .map((i) => i.id === id
+          ? { ...i, visibility: vis } : i) };
+    willQueueSave(); render();
+  });
+  $$("[data-will-item-delete]").forEach((b) =>
+    b.onclick = async () => {
+      if (!await confirmDialog("Delete this Will item?", "Delete"))
+        return;
+      state.will = { ...(state.will || {}),
+        items: cleanWillItems(state.will?.items)
+          .filter((i) => i.id !== b.dataset.willItemDelete) };
+      willQueueSave(); render();
+    });
+  $$("[data-will-secret-eye]").forEach((b) => b.onclick = () => {
+    const input = b.parentElement?.querySelector("input");
+    if (input) input.type =
+      input.type === "password" ? "text" : "password";
+  });
+  $$("[data-will-preset]").forEach((b) => b.onclick = () => {
+    state.willAddCategory = b.dataset.willPreset;
+    render();
+    document.querySelector("#will-add-title")?.focus();
+  });
+  $$("[data-will-add]").forEach((b) => b.onclick = () => {
+    const title = $("#will-add-title")?.value.trim() || "";
+    const detail = $("#will-add-detail")?.value.trim() || "";
+    const secret = $("#will-add-secret")?.value || "";
+    if (!title && !detail && !secret) {
+      toast("Write title first."); return; }
+    const item = { id: "w" + Date.now().toString(36),
+      category: $("#will-add-category")?.value || "other",
+      title, detail, secret,
+      visibility: $("#will-add-vis")?.value || "hidden" };
+    state.will = { ...(state.will || {}),
+      items: [...cleanWillItems(state.will?.items), item] };
+    willQueueSave(); render();
+    toast("Added ✓");
+  });
+  $$("[data-will-deny]").forEach((b) => b.onclick = async () => {
+    try { await willDecideRelease(b.dataset.willDeny, "denied"); }
+    catch (e) { toast("Could not deny."); }
+  });
+  $$("[data-will-release-now]").forEach((b) =>
+    b.onclick = async () => {
+      try { await willDecideRelease(
+        b.dataset.willReleaseNow, "released"); }
+      catch (e) { toast("Could not release."); }
+    });
 }
 
 
@@ -5006,7 +5645,7 @@ function resetWorkspaceData() {
   state.seedVersion = 0; seedMergeAttempted = false;
   // v319: switching shared <-> own must never carry the
   // other workspace's Will / link / access list / modes.
-  state.will = null; state.modifiedSummaryItems = null;
+  state.will = null; state.willVault = null; state.willLoadedFor = ""; state.modifiedSummaryItems = null;
   state.loanShareToken = null;
   state.accessGrants = []; state.accessRequests = [];
   state.accessLoadedFor = null; state.myAccessModes = null;
@@ -5800,29 +6439,11 @@ async function openSharedTabs() {
 // v325: Preview tab removed. Sharing is the 👥 window;
 // modified tabs live under the one 🔗 Modified tab.
 function sharingWillHtml(editable) {
-  const w = state.will || {};
-  if (editable)
-    return `<div class="share-sum-head">📜 Aafir's My Will</div>
-      <div class="form-grid">${WILL_FIELDS.map(([k, label]) =>
-        k === "notes"
-          ? `<label class="field">${label}
-              <textarea rows="5" disabled>${esc(w[k] || "")}</textarea></label>`
-          : `<label class="field">${label}
-              <input ${k === "date" ? `type="date"` : ""}
-                value="${esc(w[k] || "")}" disabled></label>`).join("")}
-      </div>
-      <div class="loan-share-note-edit-row"><span></span>
-        <button type="button" class="btn btn-small btn-primary"
-          disabled>Save</button></div>`;
-  const rows = WILL_FIELDS
-    .filter(([k]) => String(w[k] || "").trim())
-    .map(([k, label]) => `<div class="sharing-will-row">
-      <span>${label}</span><strong>${esc(w[k])}</strong></div>`)
-    .join("");
-  return `<div class="share-sum-head">📜 Aafir's My Will</div>
-    ${state.moneyLoaded || DEMO_MODE
-      ? rows || `<p class="hint">—</p>`
-      : `<p class="hint">Loading…</p>`}`;
+  // Owner preview = exactly what the shared person sees:
+  // always items + locked hidden placeholders, no secrets.
+  void ensureWillLoaded();
+  return willRecipientHtml(willShareSnapshot(), null,
+    { preview: true });
 }
 function sharingGroceriesHtml() {
   const items = (state.items || []).filter((i) => i && i.name);
@@ -6428,7 +7049,7 @@ async function handleLogout() {
   state.sharedOnly = false; state.sharedGrant = null;
   state.myAccessModes = null; state.myAccessTabs = null;
   state.accessLoadedFor = null; state.accessError = "";
-  state.accessRetryAt = 0; state.accessAttempts = 0; state.will = null;
+  state.accessRetryAt = 0; state.accessAttempts = 0; state.will = null; state.willVault = null; state.willLoadedFor = "";
   state.modifiedSummaryItems = null;
   state.memberships = []; state.workspaceError = null;
   state.workspaceLoading = false; state.workspaceUnconfirmed = false;
@@ -18962,31 +19583,18 @@ function loanShareViewerRows(raw) {
 // v308: 📜 My Will shared copy — view only, from THIS
 // person's own grant snapshot only.
 function loanShareWillHtml(editable) {
-  const w = cleanWillShare(loanShareViewerAccess?.will);
-  if (editable) {
-    const src = w || {};
-    return `<div class="share-sum-head">📜 Aafir's My Will</div>
-      <div class="form-grid">${WILL_FIELDS.map(([k, label]) =>
-        k === "notes"
-          ? `<label class="field">${label}
-              <textarea data-share-will-field="${k}" rows="5"
-                >${esc(src[k] || "")}</textarea></label>`
-          : `<label class="field">${label}
-              <input data-share-will-field="${k}"
-                ${k === "date" ? `type="date"` : ""}
-                value="${esc(src[k] || "")}"></label>`).join("")}
-      </div>
-      <div class="loan-share-note-edit-row"><span></span>
-        <button type="button" class="btn btn-small btn-primary"
-          data-share-will-save>Save</button></div>`;
+  const a = loanShareViewerAccess;
+  const status = willReleaseStatus(a?.willRelease);
+  if (status === "released" && !state.willVault &&
+      a?.familyId && !state.willVaultLoading) {
+    state.willVaultLoading = true;
+    void fetchReleasedWillVault(a.familyId).then((v) => {
+      state.willVault = v; state.willVaultLoading = false;
+      loanShareViewerKey = ""; loanShareViewerBoot();
+    });
   }
-  const rows = w ? WILL_FIELDS
-    .filter(([k]) => String(w[k] || "").trim())
-    .map(([k, label]) => `<div class="sharing-will-row">
-      <span>${label}</span><strong>${esc(w[k])}</strong></div>`)
-    .join("") : "";
-  return `<div class="share-sum-head">📜 Aafir's My Will</div>
-    ${rows || `<p class="hint">Will details updating…</p>`}`;
+  return willRecipientHtml(a?.will, a?.willRelease,
+    { vault: state.willVault, editable });
 }
 function renderLoanShareViewer(rows, updatedAt, message, note,
     shared, accessTabs) {
@@ -19238,16 +19846,48 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       } catch (e) { console.error(e);
         toast("Note could not save."); }
     });
-  box.querySelector("[data-share-will-save]")?.addEventListener(
+  bindWillCommon(box);
+  box.querySelector("[data-will-passed]")?.addEventListener(
     "click", async () => {
       const a = loanShareViewerAccess;
       if (!a?.familyId || !authCurrentUser?.email) return;
-      const src = {};
-      box.querySelectorAll("[data-share-will-field]")
+      if (!await confirmDialog(
+        "Confirm passed away? Hidden items will show in 10 minutes unless denied.",
+        "Confirmed passed away")) return;
+      try {
+        const rel = await willRequestRelease(a, a.familyId);
+        loanShareViewerAccess = { ...a, willRelease: rel };
+        toast("Notified. Waiting 10 minutes…", 6000);
+        rerender();
+      } catch (e) { console.error(e);
+        toast("Could not send — check connection."); }
+    });
+  box.querySelector("[data-will-release-cancel]")
+    ?.addEventListener("click", async () => {
+      const a = loanShareViewerAccess;
+      if (!a?.familyId || !authCurrentUser?.email) return;
+      const rel = { ...cleanWillRelease(a.willRelease),
+        status: "cancelled", decidedAt: Date.now() };
+      try {
+        await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db,
+          "accessGrants",
+          accessGrantId(a.familyId, authCurrentUser.email)),
+          { willRelease: rel, updatedAt: Date.now() });
+        loanShareViewerAccess = { ...a, willRelease: rel };
+        rerender();
+      } catch (e) { toast("Could not cancel."); }
+    });
+  box.querySelector("[data-will-recipient-save]")
+    ?.addEventListener("click", async () => {
+      const a = loanShareViewerAccess;
+      if (!a?.familyId || !authCurrentUser?.email) return;
+      const src = { ...(a.will || {}) };
+      box.querySelectorAll("[data-will-field]")
         .forEach((el) => {
-          src[el.dataset.shareWillField] = el.value; });
-      const snap = willShareSnapshot(
-        { ...src, updatedAt: Date.now() });
+          src[el.dataset.willField] = el.value; });
+      const snap = { ...cleanWillShare(src),
+        updatedAt: Date.now() };
+      delete snap.empty;
       try {
         await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db,
           "accessGrants",
@@ -19419,6 +20059,7 @@ async function loanShareFetchOwnAccess(u, familyId, ownerUid) {
       const tabs = accessTabsWithModes(grant.tabs, grant.modes);
       return { ...base, tabs, checked: true,
         will: tabs.will ? cleanWillShare(grant.will) : null,
+        willRelease: cleanWillRelease(grant.willRelease),
         ownerTabs: cleanOwnerTabs(grant.ownerTabs),
         familyId: grant.familyId || familyId || "",
         ownerUid: grant.ownerUid || ownerUid || "",

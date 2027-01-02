@@ -4652,3 +4652,61 @@ html[data-theme="dark"] .msum-item.over{border-color:#fb7185}
   .access-mode-opt span{font-size:.62rem}
   .access-status{display:block}
 }
+
+/* v330 📜 My Will — very modern, category cards */
+.will-wrap{display:grid;gap:12px;color:var(--ink);max-width:760px;margin:0 auto;width:100%}
+.will-hero{display:flex;gap:14px;align-items:center;padding:18px;border-radius:24px;color:#fff;
+  background:linear-gradient(125deg,#312e81,#1d4ed8 52%,#0f766e);
+  box-shadow:0 14px 30px rgba(49,46,129,.32)}
+.will-hero-icon{flex:none;width:62px;height:62px;border-radius:20px;display:grid;place-items:center;
+  font-size:1.9rem;background:rgba(255,255,255,.18);border:1.5px solid rgba(255,255,255,.4)}
+.will-hero-main{min-width:0}
+.will-hero-name{font-size:1.35rem;font-weight:950;line-height:1.1;overflow-wrap:anywhere}
+.will-hero-sub{margin-top:3px;font-weight:800;color:#dbeafe}
+.will-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.will-chips span{padding:4px 11px;border-radius:999px;font-size:.8rem;font-weight:900;
+  background:rgba(255,255,255,.18);border:1.5px solid rgba(255,255,255,.45);color:#fff}
+.will-cat{background:var(--surface-2,var(--card));border:1.5px solid var(--border);
+  border-radius:20px;padding:14px;display:grid;gap:10px}
+.will-cat h3{margin:0;font-size:1rem;font-weight:950}
+.will-item{background:var(--card);border:1.5px solid var(--border);border-radius:16px;
+  padding:12px;display:grid;gap:8px;min-width:0}
+.will-item-title{font-weight:950;overflow-wrap:anywhere}
+.will-item-detail{color:var(--muted);font-weight:700;white-space:pre-wrap;overflow-wrap:anywhere}
+.will-item-top{display:flex;gap:8px;align-items:center}
+.will-item-title-input{flex:1;min-width:0;font-weight:900}
+.will-item textarea,.will-item input,.will-item select,.will-cat input,.will-cat textarea,.will-cat select{
+  width:100%;box-sizing:border-box}
+.will-secret{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.will-secret span{font-family:ui-monospace,monospace;font-weight:900;overflow-wrap:anywhere}
+.will-secret-row{display:flex;gap:8px}.will-secret-row input{flex:1;min-width:0}
+.will-item-foot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}
+.will-item-foot select{width:auto;max-width:100%}
+.will-vis-row{display:flex;border:1.5px solid var(--border);border-radius:999px;overflow:hidden}
+.will-vis{border:0;background:transparent;color:var(--muted);font:inherit;font-weight:900;
+  padding:7px 13px;cursor:pointer}
+.will-vis.on{background:#1d4ed8;color:#fff}
+.will-presets{display:flex;flex-wrap:wrap;gap:7px}
+.will-add-btn{width:100%;padding:13px;border-radius:15px;font-size:1rem}
+.will-auto-row{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.will-auto-row select{width:auto}
+.will-locked-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:9px}
+.will-locked{display:grid;gap:3px;padding:13px;border-radius:16px;text-align:center;
+  background:var(--card);border:1.5px dashed var(--border);color:var(--muted)}
+.will-locked strong{color:var(--ink)}
+.will-alert{border-color:#e11d48;background:#fff1f2}
+.will-pending{border-color:#f59e0b}
+.will-actions{display:flex;flex-wrap:wrap;gap:9px}
+.will-passed-btn{width:100%;padding:15px;border-radius:16px;font-size:1.05rem;font-weight:950;
+  background:#be123c;color:#fff;border:0;cursor:pointer;box-shadow:0 10px 24px rgba(190,18,60,.3)}
+.will-released{padding:12px;border-radius:16px;text-align:center;font-weight:950;
+  background:#ccfbf1;color:#115e59;border:1.5px solid #14b8a6}
+.will-total{font-size:1.02rem}
+html[data-theme="dark"] .will-alert{background:#3b0a1a}
+html[data-theme="dark"] .will-released{background:#123a36;color:#99f6e4}
+@media(max-width:380px){
+  .will-hero{padding:14px;border-radius:20px}
+  .will-hero-icon{width:50px;height:50px;font-size:1.5rem;border-radius:16px}
+  .will-hero-name{font-size:1.15rem}
+  .will-cat{padding:11px;border-radius:17px}
+}
