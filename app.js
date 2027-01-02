@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v317";
+const APP_VERSION = "v318";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2973,11 +2973,13 @@ async function deleteDocById(collection, id) {
 //  fingerprint, or a salted PBKDF2 PIN hash). No password is
 //  stored on the device; signing out still needs the password.
 // ============================================================
-// v313: shared copies are SEPARATE from the owner's actual
-// tabs. 👁 Preview tab shows how a person's shared copies
-// will be; 👥 Sharing is a window (no Sharing tab).
+// v318: the SAME tabs he has are the tabs a person can
+// 👁 View or ✏️ Edit when he gives permission for their
+// email — no separate own-vs-sharing tab kinds. Loan is
+// the one tab modified for sharing (Pending Loan Summary
+// format). 📊 Dashboard is owner only, not shareable:
+// removed from sharing (old Dashboard grants are ignored).
 const ACCESS_TAB_DEFS = [
-  ["dashboard", "📊 Dashboard"],
   ["groceries", "🛒 Groceries & Dine Out"],
   ["petrol", "⛽ Petrol"], ["money", "💰 Money"],
   ["loan", "🤝 Loan"], ["bank", "🏦 Bank"],
@@ -2987,7 +2989,7 @@ const ACCESS_TAB_DEFS = [
 // (owner + that email), never in the shared doc and never
 // the owner sheet.
 const OWNER_COPY_TABS = ["petrol", "money", "bank"];
-const SHARED_COPY_TABS = ["loan", "dashboard", "petrol",
+const SHARED_COPY_TABS = ["loan", "petrol",
   "money", "bank", "will"];
 // v312: View or Edit is SELECTED per tab, under each
 // email (— / 👁 View / ✏️ Edit). Old grants have no modes:
@@ -3790,7 +3792,7 @@ function accessByEmailMap() {
     const tabs = accessTabsWithModes(g.tabs, g.modes);
     // Will-only people are NOT put in the shared doc copy:
     // their Will snapshot is in their own grant only.
-    if (email && (tabs.loan || tabs.dashboard)) out[email] = tabs;
+    if (email && tabs.loan) out[email] = tabs;
   }
   return out;
 }
@@ -4070,7 +4072,7 @@ async function removeAccessGrant(email, memberUid) {
 async function decideAccessRequest(req, approve, tabs) {
   if (approve) {
     const ok = await saveAccessGrant(req.email,
-      tabs || req.tabs || { loan: true, dashboard: true });
+      tabs || req.tabs || { loan: true });
     if (!ok) return;
   }
   await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db, "accessRequests", req.id), {
@@ -4244,7 +4246,7 @@ function accessControlHtml() {
           <small>${esc(r.email)}</small></span>
         <span class="access-status waiting">⏳ Waiting</span>
       </div>
-      ${accessTabsInputsHtml("req" + i, accessTabsWithModes(r.tabs || { loan: true, dashboard: true }, r.modes))}
+      ${accessTabsInputsHtml("req" + i, accessTabsWithModes(r.tabs || { loan: true }, r.modes))}
       <div class="access-person-actions">
         <button type="button" class="btn btn-small btn-primary"
           data-access-approve="${i}">Approve</button>
@@ -4346,22 +4348,18 @@ function willView() {
     : `<label class="field">${label}
         <input data-will-field="${k}" value="${esc(w[k] || "")}"
           ${k === "date" ? `type="date"` : ""} placeholder="—"></label>`;
-  // v317: ✍️ Note lives here in My Will (removed from the
-  // Sharing window); it still saves live to the shared Loan.
+  // v318: no Note in My Will / Loan sharing.
   return `<div class="card form-grid">
-    <div class="section-label" style="margin:0">📜 My Will
-      <span class="tab-kind own">👑 My own tab</span></div>
+    <div class="section-label" style="margin:0">📜 My Will</div>
     ${state.moneyLoaded || DEMO_MODE ? WILL_FIELDS.map(field).join("") +
       `<small class="hint">${w.updatedAt
         ? "Last updated " + esc(new Date(w.updatedAt).toLocaleString())
         : "Not saved yet"}</small>`
       : `<p class="hint">Loading…</p>`}
-    ${willNoteHtml()}
   </div>`;
 }
 let willSaveTimer = null;
 function bindWill() {
-  bindWillNote();
   $$("[data-will-field]").forEach((el) => {
     el.addEventListener("input", () => {
       state.will = { ...(state.will || {}),
@@ -5273,21 +5271,11 @@ function previewView() {
         normEmail(g.email) === normEmail(person.email))
         ?.ownerTabs : null),
       tabs.modes[tab] === "edit", true);
-  } else if (tab === "loan" || tab === "dashboard") {
-    const all = computeAllMonths();
-    const rows = loanShareRows(all);
-    const note = tabs.modes[tab] === "edit"
-      ? loanShareNoteEditHtml(state.loanShareNote)
-        .replace("<textarea", "<textarea disabled")
-        .replace("data-share-note-save>",
-          "data-share-note-save disabled>")
-      : loanShareNoteHtml(state.loanShareNote);
-    body = tab === "loan"
-      ? `<div class="share-sum-head">🤝 Aafir's Pending
-          Loan Summary</div>` + loanShareTableHtml(rows) + note
-      : loanShareDashboardHtml(
-          loanShareSharedClean(loanShareSharedData(all)),
-          rows) + note;
+  } else if (tab === "loan") {
+    // Loan modified for sharing: Pending Loan Summary, no Note.
+    body = `<div class="share-sum-head">🤝 Aafir's Pending
+        Loan Summary</div>` +
+      loanShareTableHtml(loanShareRows(computeAllMonths()));
   }
   const who = person
     ? (person.username || person.email || "Editor") +
@@ -5308,8 +5296,7 @@ function previewView() {
     <div class="loan-share-view-card preview-card">
       <h1>${tab === "groceries"
         ? "🛒 Groceries &amp; Dine Out"
-        : "🤝 Aafir's Shared Summary"}
-        <span class="tab-kind shared">🔗 Sharing copy</span></h1>
+        : "🤝 Aafir's Shared Summary"}</h1>
       <p class="hint">✓ ${esc(who)}</p>
       ${keys.length ? `<div class="share-tabs" role="tablist">
         ${ACCESS_TAB_DEFS.filter(([k]) => tabs[k])
@@ -5365,47 +5352,31 @@ function bindPreview() {
   });
 }
 
-// v317: differentiate the two kinds of tab, inside the
-// Sharing window (they were not there before):
-//  👑 My own tabs = owner's ACTUAL tabs (top of app).
-//  🔗 Sharing link tabs = the COPY tabs on the shared
-//     link, same order/format as the link itself — Loan
-//     first, Pending Loan Summary table + Note, exactly
-//     as the approved person sees it. Tap a link tab to
-//     see that copy here. Groceries is workspace, no link.
+// v318: one tab bar — the same tabs, in the Sharing
+// window. Loan shows its sharing format (Pending Loan
+// Summary, no Note). No Dashboard tab here.
 function sharingTabBodyHtml(tab) {
-  const all = computeAllMonths();
-  const rows = loanShareRows(all);
-  const note = loanShareNoteHtml(state.loanShareNote);
-  if (tab === "dashboard")
-    return loanShareDashboardHtml(
-      loanShareSharedClean(loanShareSharedData(all)),
-      rows) + note;
+  if (tab === "groceries") return previewGroceriesHtml();
   if (tab === "will") return previewWillHtml(false);
   if (OWNER_COPY_TABS.includes(tab))
     return ownerCopyHtml(tab, ownerTabsSnapshot(null),
       false, true);
   return `<div class="share-sum-head">🤝 Aafir's Pending
-      Loan Summary</div>` + loanShareTableHtml(rows) + note;
+      Loan Summary</div>` +
+    loanShareTableHtml(loanShareRows(computeAllMonths()));
 }
 function sharingTabsHtml() {
-  const tab = SHARED_COPY_TABS.includes(state.sharingTab)
+  const keys = ACCESS_TAB_DEFS.map(([k]) => k);
+  const tab = keys.includes(state.sharingTab)
     ? state.sharingTab : "loan";
-  const labelOf = Object.fromEntries(ACCESS_TAB_DEFS);
   return `<section class="sharing-card sharing-diff">
-    <div class="sharing-diff-label own">👑 My own tabs</div>
-    <div class="access-owner-tabs" aria-label="My own tabs">
-      ${ACCESS_TAB_DEFS.map(([, label]) =>
-        `<span>${label}</span>`).join("")}
-    </div>
-    <div class="sharing-diff-label shared">🔗 Sharing link tabs</div>
     <div class="share-tabs sharing-link-tabs" role="tablist"
-      aria-label="Sharing link tabs">
-      ${SHARED_COPY_TABS.map((k) =>
+      aria-label="Tabs">
+      ${ACCESS_TAB_DEFS.map(([k, label]) =>
         `<button type="button" role="tab"
           aria-selected="${tab === k}"
           class="share-tab${tab === k ? " selected" : ""}"
-          data-sharing-tab="${k}">${labelOf[k]}</button>`).join("")}
+          data-sharing-tab="${k}">${label}</button>`).join("")}
     </div>
     <div class="sharing-link-body">${sharingTabBodyHtml(tab)}</div>
   </section>`;
@@ -5413,37 +5384,6 @@ function sharingTabsHtml() {
 function bindSharingTabs() {
   $$("[data-sharing-tab]").forEach((b) => b.onclick = () => {
     state.sharingTab = b.dataset.sharingTab; render();
-  });
-  // Dashboard copy month selector, same as their link.
-  $$("[data-share-month]").forEach((b) => b.onclick = () => {
-    loanShareViewerMonth = b.dataset.shareMonth;
-    loanShareMonthPickerOpen = false;
-    loanShareMonthPickerYear = null; render();
-  });
-  $$("[data-share-month-picker]").forEach((b) =>
-    b.onclick = () => {
-      loanShareMonthPickerOpen = !loanShareMonthPickerOpen;
-      if (loanShareMonthPickerOpen)
-        loanShareMonthPickerYear = null;
-      render();
-    });
-  $$("[data-share-month-year]").forEach((b) => b.onclick = () => {
-    loanShareMonthPickerYear =
-      Number(b.dataset.shareMonthYear) || null; render();
-  });
-  $$("[data-share-month-delta]").forEach((b) => b.onclick = () => {
-    const shared = loanShareSharedClean(
-      loanShareSharedData(computeAllMonths()));
-    const keys = (shared?.dashboard?.months || [])
-      .map((m) => m.month);
-    const cur = keys.includes(loanShareViewerMonth)
-      ? loanShareViewerMonth : shared?.dashboard?.month;
-    const target = keys[keys.indexOf(cur) +
-      Number(b.dataset.shareMonthDelta)];
-    if (!target) return;
-    loanShareViewerMonth = target;
-    loanShareMonthPickerOpen = false;
-    loanShareMonthPickerYear = null; render();
   });
 }
 // v313: shared link lives in the Sharing window now.
@@ -5548,48 +5488,6 @@ function sharePanelHtml() {
           My workspace</button></div>` : "")}
    </div>
   </div>`;
-}
-function bindWillNote() {
-  $$("[data-loan-share-note-edit]").forEach((b) => b.onclick = () => {
-    state.loanShareNoteEditing = true;
-    render();
-    const t = document.querySelector("[data-loan-share-note]");
-    if (t) {
-      t.focus();
-      const end = t.value.length;
-      try { t.setSelectionRange(end, end); } catch (e) {}
-    }
-  });
-  const finishLoanShareNoteEdit = () => {
-    const t = document.querySelector("[data-loan-share-note]");
-    if (t) state.loanShareNote = t.value.slice(0, 2000);
-    clearTimeout(loanShareNoteTimer);
-    loanShareNoteTimer = null;
-    void saveLoanShareNote(); // live save, shared view follows
-    state.loanShareNoteEditing = false;
-    render();
-  };
-  $$("[data-loan-share-note]").forEach((t) => {
-    t.oninput = () => {
-      state.loanShareNote = t.value.slice(0, 2000);
-      queueLoanShareNoteSave(); // saves live while typing
-    };
-    t.onchange = () => { // leaving the box: save now
-      state.loanShareNote = t.value.slice(0, 2000);
-      clearTimeout(loanShareNoteTimer);
-      loanShareNoteTimer = null;
-      void saveLoanShareNote();
-    };
-    t.onkeydown = (e) => {
-      if (e.key === "Escape" ||
-          (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
-        e.preventDefault();
-        finishLoanShareNoteEdit();
-      }
-    };
-  });
-  $$("[data-loan-share-note-done]").forEach((b) => b.onclick = () =>
-    finishLoanShareNoteEdit());
 }
 function bindSharePanel() {
   const closeShare = () => { state.showShare = false; render(); };
@@ -17196,6 +17094,9 @@ function loanGoldBarHtml(name, gold, opts = {}) {
 // Groceries / Petrol. Only totals ever enter the
 // shared doc. (Loan tab itself unchanged.)
 function loanShareSharedData(all) {
+  // v318: Dashboard removed from sharing — no dashboard /
+  // bank totals are put in the shared doc any more.
+  return {};
   const monthsAll = all || computeAllMonths();
   const cur = currentMonthKey();
   const prev = shiftMonth(cur, -1);
@@ -17787,14 +17688,13 @@ async function writeLoanShareDoc(token, rows,
     await loadAccessControl();
   // v291: shared = Dashboard budget totals + Bank balances
   // riding in the same doc/link as the Loan rows.
-  let shared = opts.shared !== undefined
-    ? opts.shared : loanShareSharedData();
+  let shared = {}; // v318 dashboard removed from sharing
   // v287: returns { noteShared }. Before, a failed write
   // WITH the Note silently retried WITHOUT it and was then
   // marked done in localStorage — rows updated, the Note
   // never reached the shared link, and the saved hash
   // blocked every later re-sync of the same rows+note.
-  let noteText = String(note || "").slice(0, 2000);
+  let noteText = ""; // v318 Loan Note removed
   let preservedAccess = null;
   // v288: a sync from a device whose Note has not loaded
   // (empty here) must NEVER wipe the Note already shared —
@@ -17803,8 +17703,7 @@ async function writeLoanShareDoc(token, rows,
   // the owner explicitly cleared it in the Note editor,
   // and heal this device's Note from it.
   const accessReady = state.accessLoadedFor === state.familyId;
-  if (!opts.explicitNoteEdit ||
-      !shared?.dashboard || !shared?.bank || !accessReady) {
+  if (!accessReady) {
     // Also preserve Dashboard/Bank already shared when this
     // device has not loaded accounts yet (bank null) — an
     // empty sync must never blank a tab viewers can see.
@@ -17813,11 +17712,6 @@ async function writeLoanShareDoc(token, rows,
         fb.fsMod.doc(fb.db, "loanShares", token)),
         8000, "loan share note read");
       const prevDoc = snap.exists() ? snap.data() : null;
-      const prevShared = loanShareSharedClean(prevDoc?.shared);
-      if (prevShared && (!shared?.dashboard || !shared?.bank))
-        shared = { dashboard: shared?.dashboard ||
-            prevShared.dashboard,
-          bank: shared?.bank || prevShared.bank };
       // v301: never wipe approved emails from a device
       // whose access list has not loaded yet.
       if (!accessReady && prevDoc) {
@@ -17827,22 +17721,6 @@ async function writeLoanShareDoc(token, rows,
           accessByEmail: prevDoc.accessByEmail &&
             typeof prevDoc.accessByEmail === "object"
             ? prevDoc.accessByEmail : {} };
-      }
-      const existing = prevDoc
-        ? String(prevDoc.note || "").slice(0, 2000) : "";
-      // v312: a Loan/Dashboard ✏️ Edit person's Note in the
-      // shared doc wins over this device's older copy; only
-      // the owner typing in the Note editor replaces it.
-      if (existing && existing !== noteText &&
-          !opts.explicitNoteEdit) {
-        noteText = existing;
-        if (!state.loanShareNoteEditing) {
-          state.loanShareNote = existing;
-          try { await fb.fsMod.setDoc(
-            docRef("money", LOAN_SHARE_DOC_ID),
-            { note: existing, updatedAt: Date.now() },
-            { merge: true }); } catch (e) {}
-        }
       }
     } catch (e) { /* write below still tries */ }
   }
@@ -17854,7 +17732,7 @@ async function writeLoanShareDoc(token, rows,
       : (preservedAccess?.allowedEmails ||
          Object.keys(accessByEmail)), accessByEmail,
     rows, active: true,
-    note: noteText, shared: shared || null,
+    note: "", shared: {},
     updatedAt: Date.now(), version: 3 };
   const fields = {};
   for (const [k, v] of Object.entries(data))
@@ -17865,7 +17743,7 @@ async function writeLoanShareDoc(token, rows,
       { method: "PATCH", body: JSON.stringify({ fields }) });
     // Verify the Note + Dashboard/Bank really landed.
     const landed = body?.fields?.note?.stringValue;
-    const sharedLanded = !!body?.fields?.shared?.mapValue;
+    const sharedLanded = !!body?.fields?.shared;
     if ((landed === noteText || !noteText) && sharedLanded)
       return { noteShared: true, sharedShared: true,
         note: noteText, shared };
@@ -17962,9 +17840,8 @@ function scheduleLoanShareSync(rows,
     if (opts.onDone) opts.onDone(false);
     return;
   }
-  const noteText = String(note || "").slice(0, 2000);
-  const shared = opts.shared !== undefined
-    ? opts.shared : loanShareSharedData();
+  const noteText = ""; // v318 no Loan Note
+  const shared = {}; // v318 no shared Dashboard
   const hash = JSON.stringify({ rows, note: noteText, shared,
     access: state.accessLoadedFor === state.familyId
       ? accessByEmailMap() : "not-loaded",
@@ -18015,9 +17892,7 @@ async function runLoanShareSync() {
       if (/not shared|retrying/i.test(state.loanShareStatus || ""))
         state.loanShareStatus = "";
     } else {
-      state.loanShareStatus = !res?.noteShared
-        ? "Note not shared yet."
-        : "Dashboard not shared yet.";
+      state.loanShareStatus = "Shared link not updated yet.";
     }
   } catch (e) {
     console.warn("loan share sync", e);
@@ -18053,8 +17928,7 @@ function loanShareSnapshotLink(rows, note = state.loanShareNote,
     r.taken, r.given, r.planned, r.gold, r.plannedList || [],
     r.goldSeparate ? 1 : 0]);
   const bytes = new TextEncoder().encode(JSON.stringify(
-    { r: compact, n: String(note || "").slice(0, 2000),
-      s: shared }));
+    { r: compact, n: "", s: {} }));
   let bin = "";
   bytes.forEach((b) => { bin += String.fromCharCode(b); });
   const enc = btoa(bin).replace(/\+/g, "-")
@@ -18214,28 +18088,6 @@ function queueLoanShareNoteSave() {
 // v317: ✍️ Note editor is in the 📜 My Will tab only —
 // removed from the Sharing window. Same live save: the
 // shared Loan/Dashboard copy shows this text at the bottom.
-function willNoteHtml() {
-  if (!isOwner()) return "";
-  return `<section class="sharing-card sharing-note-card">
-    <div class="sharing-card-head"><strong>✍️ Note</strong>
-      <small class="loan-share-note-status"
-        data-loan-share-note-status>${esc(state.loanShareNoteSaveState || "")}</small></div>
-    ${state.loanShareNoteEditing
-      ? `<textarea id="loan-share-note" class="loan-share-note-input"
-          data-loan-share-note rows="3" maxlength="2000"
-          aria-label="Note">${esc(state.loanShareNote || "")}</textarea>
-        <div class="loan-share-note-edit-row">
-          <button type="button" class="btn btn-small btn-primary"
-            data-loan-share-note-done>✓ Done</button>
-        </div>`
-      : `<button type="button"
-          class="loan-share-note-view${String(state.loanShareNote || "").trim()
-            ? "" : " is-empty"}"
-          data-loan-share-note-edit
-          aria-label="Edit note">${String(state.loanShareNote || "").trim()
-            ? esc(state.loanShareNote) : "Tap to write"}</button>`}
-  </section>`;
-}
 // Owner-only dashboard summary (never in the shared view).
 function loanDashboardSummary(all, ym) {
   const t = loanTotals(all, ym);
@@ -18461,15 +18313,6 @@ function loanShareWillHtml(editable) {
   return `<div class="share-sum-head">📜 Aafir's My Will</div>
     ${rows || `<p class="hint">Will details updating…</p>`}`;
 }
-function loanShareNoteEditHtml(note) {
-  return `<div class="loan-share-note-label">✍️ Note</div>
-    <textarea class="loan-share-note-input" rows="3"
-      maxlength="2000" data-share-note-input
-      aria-label="Note">${esc(note || "")}</textarea>
-    <div class="loan-share-note-edit-row"><span></span>
-      <button type="button" class="btn btn-small btn-primary"
-        data-share-note-save>Save</button></div>`;
-}
 function renderLoanShareViewer(rows, updatedAt, message, note,
     shared, accessTabs) {
   document.title = "Aafir's Shared Summary";
@@ -18492,7 +18335,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
   // alerts/KPIs/expense rows/graph, no separate Bank
   // tab. View only, asks nothing.
   const tabs = accessTabsWithModes(accessTabs ||
-    { loan: true, dashboard: true },
+    { loan: true },
     accessTabs?.modes || loanShareViewerAccess?.tabs?.modes);
   if (!anySharedCopyTab(tabs))
     message = message || "Not approved.";
@@ -18531,19 +18374,14 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
   const body = message ? `<p class="hint">${esc(message)}</p>`
     : tab === "loan"
       ? `<div class="share-sum-head">🤝 Aafir's Pending
-          Loan Summary</div>` +
-        loanShareTableHtml(rows) +
-        (tabs.modes.loan === "edit"
-          ? loanShareNoteEditHtml(note) : loanShareNoteHtml(note))
+          Loan Summary</div>` + loanShareTableHtml(rows)
       : tab === "will"
         ? loanShareWillHtml(tabs.modes.will === "edit")
       : OWNER_COPY_TABS.includes(tab)
         ? ownerCopyHtml(tab,
             loanShareViewerAccess?.ownerTabs,
             tabs.modes[tab] === "edit", false)
-      : loanShareDashboardHtml(shared, rows) +
-        (tabs.modes.dashboard === "edit"
-          ? loanShareNoteEditHtml(note) : loanShareNoteHtml(note));
+      : `<p class="hint">—</p>`;
   box.innerHTML = `<div class="loan-share-view-card">
     <h1>🤝 Aafir's Shared Summary</h1>
     ${approvedLine}
@@ -18593,10 +18431,10 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         u.uid + "__" + familyId), {
         uid: u.uid, email: normEmail(u.email),
         name: u.displayName || "", familyId, ownerUid,
-        tabs: { dashboard: true, groceries: false,
+        tabs: { groceries: false,
           petrol: false, money: false, loan: true,
           bank: false, will: false },
-        modes: { dashboard: "view", groceries: "",
+        modes: { groceries: "",
           petrol: "", money: "", loan: "view",
           bank: "", will: "" },
         status: "pending", createdAt: Date.now() });
@@ -18656,19 +18494,6 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       loanShareViewerTab = b.dataset.shareTab;
       loanShareMonthPickerOpen = false;
       rerender();
-    });
-  box.querySelector("[data-share-note-save]")?.addEventListener(
-    "click", async () => {
-      const token = loanShareTokenFromUrl(location.search,
-        location.hash) || loanShareSavedView()?.token || "";
-      const text = String(box.querySelector(
-        "[data-share-note-input]")?.value || "").slice(0, 2000);
-      try {
-        await fb.fsMod.updateDoc(
-          fb.fsMod.doc(fb.db, "loanShares", token),
-          { note: text, updatedAt: Date.now() });
-        toast("Note saved ✓");
-      } catch (e) { console.error(e); toast("Note could not save."); }
     });
   box.querySelectorAll("[data-owner-copy-save]").forEach((b) =>
     b.onclick = async () => {
@@ -18779,7 +18604,7 @@ async function loanShareViewerRefreshFromServer() {
     // the Loan/Dashboard doc is never read for them.
     const access = loanShareViewerAccess;
     if (access?.status === "approved" &&
-        !access.tabs.loan && !access.tabs.dashboard) {
+        !access.tabs.loan) {
       if (!access.tabs[loanShareViewerTab])
         loanShareViewerTab =
           SHARED_COPY_TABS.find((k) => access.tabs[k]) || "will";
@@ -18788,8 +18613,7 @@ async function loanShareViewerRefreshFromServer() {
       return;
     }
     if (loanShareViewerAccess?.status === "approved" &&
-        !loanShareViewerAccess.tabs.loan &&
-        !loanShareViewerAccess.tabs.dashboard) {
+        !loanShareViewerAccess.tabs.loan) {
       renderLoanShareViewer([], null, null, "", null,
         accessTabsWithModes(loanShareViewerAccess.tabs));
       return;
@@ -18890,7 +18714,7 @@ async function loanShareFetchOwnAccess(u, familyId, ownerUid) {
         if (st === "approved")
           return { ...base, status: "approved", checked: true,
             tabs: accessTabsWithModes(
-              { loan: true, dashboard: true }) };
+              { loan: true }) };
         if (st === "rejected")
           return { ...base, status: "rejected", checked: true };
       }

@@ -383,7 +383,6 @@ service cloud.firestore {
                         && get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.active == true
                         && get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.email == authEmail().lower()
                         && (get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.loan == true
-                            || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.dashboard == true
                             || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('petrol', false) == true
                             || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('money', false) == true
                             || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('bank', false) == true
@@ -407,21 +406,7 @@ service cloud.firestore {
              ['familyId', 'ownerUid', 'ownerEmail', 'allowedEmails',
               'accessByEmail', 'rows', 'active',
               'updatedAt', 'version', 'note', 'shared']);
-      // v312: 🤝 Loan / 📊 Dashboard Edit person edits ONLY
-      // the ✍️ Note on the shared copy. Rows/totals/access
-      // can never be changed by them.
-      allow update: if hasAuthEmail()
-        && resource.data.active == true
-        && changedOnly(['note', 'updatedAt'])
-        && request.resource.data.get('note', '') is string
-        && request.resource.data.get('note', '').size() <= 2000
-        && hasOwnGrant(resource.data.familyId)
-        && ((ownGrant(resource.data.familyId).tabs.loan == true
-              && ownGrant(resource.data.familyId).get('modes', {})
-                   .get('loan', 'view') == 'edit')
-            || (ownGrant(resource.data.familyId).tabs.dashboard == true
-              && ownGrant(resource.data.familyId).get('modes', {})
-                   .get('dashboard', 'view') == 'edit'));
+      // v318: no Note edit on shared Loan; Dashboard not shared.
       allow update: if signedIn()
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.ownerUid == request.auth.uid
