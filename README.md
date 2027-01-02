@@ -1,5 +1,7 @@
-# Our Family Basket — v265 (previous loans check)
+# Our Family Basket — v266 (End Balance month, all tabs)
 
+> **v266:** **End Balance month select changes every tab.** Tapping a month in any End Balance strip/list — Money chips/☰ All, Loan End strip, Dashboard Forecast End Balance chips, or the End Balance window chips/list — sets Dashboard, Groceries & Dine Out, Petrol, Money, Loan and Bank all to that month (Dashboard now shows the selected month, not always current; Loan no longer resets to current on open). Money/window taps still open the expenses window for that month. **Previous loans section removed** from the Loan tab (main list and shared summary stay current pending/active only). Entries/equations/sync unchanged.
+>
 > **v265:** **Previous loans easy to check in the Loan tab.** Under Current pending there is a collapsed **🕘 Previous loans — Check all** button (owner only, never shared). Open it to search any person, settled included: Taken / Given / Balance for all previous months, tap a name for every month (Planned / Actual / running Balance) and every record with its date. The main Loan list and shared summary stay current pending/active only; nothing is posted or changed.
 >
 > **v264:** **Summary gold bar shows separately.** In the 📊 My Loan summary (Dashboard) and the 👁️ shared Current pending summary, gold is no longer inline text in the person's pending/active line — it is its own full-width **🪙 Gold bar** under that person: name · grams · Malabar rate/g = value · diff. Loan Details gold line, amounts, equations and sync unchanged.

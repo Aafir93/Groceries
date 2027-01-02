@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v265";
+const APP_VERSION = "v266";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -99,7 +99,6 @@ const state = {
   loanMonth: null, loanPerson: "all",
   loanShareToken: null, // v250 view-only Loan summary link token
   loanShareLink: "", loanShareStatus: "",
-  loanPrevOpen: false, loanPrevPerson: null, // v265 previous loans check
   expandedLoanDetailId: null, // v65 loan record tapped open for instant edit
   loanCardOrder: null, // v65 draggable Loan card order (persisted)
   user: null,              // { uid, username }
@@ -111,6 +110,7 @@ const state = {
   budgets: {},             // separate monthly budgets: {groupKey|group/sub: amt}
   monthPlans: {},          // imported/created month plans {monthKey: plan}
   moneyMonth: null,        // "YYYY-MM" shown in Money, null = current month
+  dashboardMonth: null,    // v266: month shown in Dashboard, null = current
   foodMonth: null,         // "YYYY-MM" shown in Groceries/Dine Out, null = current
   expandedTripId: null,    // history trip with edit form open
   moneyForm: { type: "expense", group: "daily-living",
@@ -215,10 +215,13 @@ function loadNavState() {
       moneyMonth: navMonth(raw.moneyMonth),
       petrolMonth: navMonth(raw.petrolMonth),
       loanMonth: navMonth(raw.loanMonth),
+      dashboardMonth: raw.dashboardMonth === undefined ? null
+        : navMonth(raw.dashboardMonth),
       moneyCatTab: typeof raw.moneyCatTab === "string" &&
         raw.moneyCatTab.length <= 40 ? raw.moneyCatTab : "all" };
     if (nav.foodMonth === undefined || nav.moneyMonth === undefined ||
-        nav.petrolMonth === undefined || nav.loanMonth === undefined)
+        nav.petrolMonth === undefined || nav.loanMonth === undefined ||
+        nav.dashboardMonth === undefined)
       return null;
     return nav;
   } catch (e) { return null; }
@@ -257,6 +260,7 @@ function applyPendingNavRestore() {
     state.moneyMonth = nav.moneyMonth;
     state.petrolMonth = nav.petrolMonth;
     state.loanMonth = nav.loanMonth;
+    state.dashboardMonth = nav.dashboardMonth;
   } else {
     // Editor: Groceries & Dine Out only — owner tabs/months in the
     // saved state are dropped, never shown.
@@ -277,6 +281,7 @@ function persistNavState() {
     foodInner: state.foodInner, tab: state.tab,
     foodMonth: state.foodMonth, moneyMonth: state.moneyMonth,
     petrolMonth: state.petrolMonth, loanMonth: state.loanMonth,
+    dashboardMonth: state.dashboardMonth,
     moneyCatTab: state.moneyCatTab };
   const json = JSON.stringify(nav);
   if (json === lastNavSaved) return;
@@ -4787,6 +4792,24 @@ function monthKeyOf(dateMs) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
 }
 const currentMonthKey = () => monthKeyOf(Date.now());
+// v266: selecting a month in ANY End Balance strip/list (Money
+// chips/list, Loan End strip, Dashboard forecast chips, End
+// Balance window chips/list) changes EVERY tab to that month —
+// Dashboard, Groceries & Dine Out, Petrol, Money, Loan and
+// Bank (Bank follows moneyMonth). End Balance lists only offer
+// previous/current/forecast months, so Loan's previous-month
+// limit is never crossed. Current month is stored as null.
+function setAllTabsMonth(ym) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym || "")) return false;
+  const v = ym === currentMonthKey() ? null : ym;
+  state.dashboardMonth = v;
+  state.foodMonth = v;
+  state.petrolMonth = v;
+  state.moneyMonth = v;
+  state.loanMonth = v;
+  state.loanExpandedPerson = null;
+  return true;
+}
 // "previous-1/2" are pre-2023 aggregates, NOT future months —
 // never compare month keys lexicographically without this guard.
 const isFutureMonth = (ym) =>
@@ -12467,9 +12490,12 @@ function bindExpenseWindowControls(root) {
   bindMoneyNameEdits(root);
   bindLoanInstantAdd(root, () => state.expenseWindowMonth);
   $$("[data-expense-month]", root).forEach((b) => b.onclick = () => {
+    // v266: End Balance select — every tab changes to it too.
+    setAllTabsMonth(b.dataset.expenseMonth);
     state.expenseWindowMonth = b.dataset.expenseMonth;
     expenseWindowSig = null;
     renderExpenseWindow();
+    render();
   });
   const addSearch = root.querySelector("#expense-add-search");
   if (addSearch) {
@@ -14853,7 +14879,9 @@ function loanShareViewerBoot() {
 // / foodPoolStatus / petrolStatus / loanDashboardHtml /
 // accountBalance), never a copied total.
 function dashboardView() {
-  const ym = currentMonthKey();
+  // v266: Dashboard shows the selected month (End Balance
+  // selection changes every tab), not always the current one.
+  const ym = state.dashboardMonth || currentMonthKey();
   const all = computeAllMonths();
   const ms = moneySummary(ym);
   const food = foodPoolStatus(ym);
@@ -14864,9 +14892,13 @@ function dashboardView() {
   const adj = ms.adjustment || {};
   const prevAdj = ms.adjustmentFromPrev;
   const now = new Date();
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const dayNo = Math.min(now.getDate(), daysInMonth);
-  const daysLeft = Math.max(1, daysInMonth - dayNo + 1);
+  const isCurMonth = ym === currentMonthKey();
+  const daysInMonth = new Date(Number(ym.slice(0, 4)),
+    Number(ym.slice(5)), 0).getDate();
+  const dayNo = isCurMonth ? Math.min(now.getDate(), daysInMonth)
+    : ym < currentMonthKey() ? daysInMonth : 0;
+  const daysLeft = isCurMonth
+    ? Math.max(1, daysInMonth - dayNo + 1) : daysInMonth;
   const monthPct = Math.round(dayNo / daysInMonth * 100);
   const startA = ms.starting?.actual || 0;
   const incA = ms.totalIncome?.actual || 0;
@@ -15002,8 +15034,8 @@ function dashboardView() {
     <span><i class="line"></i>End Balance</span></div>`;
 
   const forecast = forecastRows.map((r) =>
-    `<button type="button" class="dash-chip ${lowest && r.k === lowest.k && r.k !== ym ? "low" : ""}"
-      data-dash-month="${esc(r.k)}"><span>${r.k === prevYmDash ? "◀ " : r.k === ym ? "📍 " : ""}${esc(planLabel(r.k))}</span>
+    `<button type="button" class="dash-chip ${r.k === ym ? "selected" : lowest && r.k === lowest.k ? "low" : ""}"
+      data-dash-month="${esc(r.k)}"><span>${r.k === prevYmDash ? "◀ " : r.k === currentMonthKey() ? "📍 " : ""}${esc(planLabel(r.k))}</span>
       <strong class="${r.v < 0 ? "neg" : ""}">${mny(r.v)}</strong>
       <small>Budget End${isFutureMonth(r.k) ? "" :
         " · Actual " + mny(r.a)}</small></button>`).join("");
@@ -15027,11 +15059,11 @@ function dashboardView() {
   return `<div class="dashboard">
     <div class="dash-hero">
       <div class="dash-hero-main">
-        <span>📊 Dashboard · ${esc(planLabel(ym))} · day ${dayNo}/${daysInMonth}</span>
+        <span>📊 Dashboard · ${esc(planLabel(ym))}${isCurMonth ? ` · day ${dayNo}/${daysInMonth}` : ""}</span>
         <strong>${mny(endA)} <small>SAR</small></strong>
         <small>End Balance · Budget ${mny(endB)} · <b class="${endA >= endB ? "pos" : "neg"}">${mnySigned(endA - endB)} vs budget</b></small>
         <div class="dash-monthbar"><span style="width:${monthPct}%"></span></div>
-        <small>Month ${monthPct}% · ${daysLeft} day${daysLeft === 1 ? "" : "s"} left</small>
+        ${isCurMonth ? `<small>Month ${monthPct}% · ${daysLeft} day${daysLeft === 1 ? "" : "s"} left</small>` : ""}
       </div>
       <div class="dash-hero-side">
         <span>💵 In hand</span>
@@ -15051,7 +15083,8 @@ function dashboardView() {
       ${stat("Income", mny(incA), `Budget ${mny(ms.totalIncome?.budget || 0)}`, "pos")}
       ${stat("Expenses", mny(expA), `Budget ${mny(ms.totalExpenses?.budget || 0)} · ${pct(expA, ms.totalExpenses?.budget || 0)}%`, "neg")}
       ${stat("Budget left", mny((ms.totalExpenses?.budget || 0) - expA),
-        `${daysLeft} days left`, (ms.totalExpenses?.budget || 0) - expA < 0 ? "neg" : "pos")}
+        isCurMonth ? `${daysLeft} days left` : "",
+        (ms.totalExpenses?.budget || 0) - expA < 0 ? "neg" : "pos")}
     </div>
     ${card("money", "💰 Money — cash flow", `
       ${flow}
@@ -15077,7 +15110,9 @@ function dashboardView() {
         ${stat("Budget (one pool)", money(food.budget || 0))}
         ${stat("Spent", money(foodSpent), pct(foodSpent, food.budget || 0) + "% used")}
         ${stat("Remaining", money(food.remaining || 0),
-          (food.remaining || 0) > 0 ? money(food.remaining / daysLeft) + " / day left" : "over budget",
+          (food.remaining || 0) < 0 ? "over budget"
+            : isCurMonth && (food.remaining || 0) > 0
+              ? money(food.remaining / daysLeft) + " / day left" : "",
           (food.remaining || 0) < 0 ? "neg" : "pos")}
         ${stat("🛒 / 🍽️ split", `${money(split.groceries)} / ${money(split.dineout)}`,
           split.splitUnavailable ? "split not recorded" : "groceries / dine out")}
@@ -15088,7 +15123,9 @@ function dashboardView() {
         ${stat("Budget", money(petrol.budget))}
         ${stat("Actual", money(petrol.actual), pct(petrol.actual, petrol.budget) + "% used")}
         ${stat("Remaining", money(petrol.balance),
-          petrol.balance > 0 ? money(petrol.balance / daysLeft) + " / day left" : "over budget",
+          petrol.balance < 0 ? "over budget"
+            : isCurMonth && petrol.balance > 0
+              ? money(petrol.balance / daysLeft) + " / day left" : "",
           petrol.balance < 0 ? "neg" : "pos")}
         ${stat("Fills · Litres", `${petrol.fills} · ${petrol.litres ? fmtResult2(petrol.litres) + " L" : "—"}`,
           petrol.avgPrice ? money(petrol.avgPrice) + " /L avg" : "")}
@@ -15118,7 +15155,7 @@ function bindDashboard() {
     state.section = s === "food"
       ? (state.foodInner || "groceries") : s;
     if (s === "loan") {
-      state.loanMonth = null;
+      // v266: keep the selected month — every tab same month.
       state.loanExpandedPerson = null;
       state.expandedLoanDetailId = null;
     }
@@ -15126,10 +15163,9 @@ function bindDashboard() {
     void resumeSyncCheck(false, "tab");
   });
   $$("[data-dash-month]").forEach((b) => b.onclick = () => {
-    const ym = b.dataset.dashMonth;
-    state.moneyMonth = ym === currentMonthKey() ? null : ym;
-    state.section = "money";
-    render();
+    // v266: End Balance month select — all tabs change to it;
+    // Dashboard stays open showing that month.
+    if (setAllTabsMonth(b.dataset.dashMonth)) render();
   });
 }
 
@@ -15138,82 +15174,6 @@ function bindDashboard() {
 // tap a person for that month's records (edit/delete),
 // End Balances strip. No sections/cards/descriptions.
 // All loan data/postings/deletes are the existing ones.
-
-// v265: easy check of ALL previous loans, only when wanted.
-// Current pending list above stays pending/active only and the
-// shared summary stays current pending only; this owner-only
-// section is collapsed by default. Open it to search any
-// person (settled included) and tap a name for every month
-// (Planned / Actual / running Actual balance) + every record
-// with its date. Read from the same computed months as the
-// Loan list — no copied totals, nothing posted or changed.
-function loanPreviousHtml(all) {
-  const head = `<div class="loan-prev-head">
-    <span class="section-label">🕘 Previous loans</span>
-    <button type="button" class="btn btn-small ${state.loanPrevOpen ? "btn-ghost" : "btn-primary"}"
-      data-loan-prev-toggle aria-expanded="${!!state.loanPrevOpen}">${
-      state.loanPrevOpen ? "Hide" : "Check all"}</button></div>`;
-  if (!state.loanPrevOpen)
-    return `<div class="loan-prev-box">${head}</div>`;
-  const cur = currentMonthKey();
-  const months = availableMoneyMonths().filter((ym) =>
-    /^previous/.test(ym) || ym <= cur);
-  const details = loanDetailRecords();
-  let totTaken = 0, totGiven = 0, totBal = 0;
-  const blocks = loanPersons().map((person) => {
-    let run = 0, taken = 0, given = 0;
-    const rows = [];
-    for (const ym of months) {
-      const v = loanPersonMonth(person, ym, all);
-      if (Math.abs(v.budget) <= 0.004 &&
-          Math.abs(v.actual) <= 0.004) continue;
-      run = round2(run + v.actual);
-      if (v.actual > 0) taken = round2(taken + v.actual);
-      else given = round2(given - v.actual);
-      rows.push({ ym, ...v, run });
-    }
-    const mine = details.filter((e) =>
-      String(e.person || e.sub).toLowerCase() ===
-        person.toLowerCase());
-    if (!rows.length && !mine.length) return "";
-    totTaken = round2(totTaken + taken);
-    totGiven = round2(totGiven + given);
-    totBal = round2(totBal + run);
-    const open = state.loanPrevPerson === person;
-    const status = Math.abs(run) <= 0.004 ? "Settled ✓"
-      : run > 0 ? "Pending" : "Given more";
-    const monthRows = rows.slice().reverse().map((r) =>
-      `<div class="loan-prev-month"><span>${esc(planLabel(r.ym))}</span>
-        <span>${mnySigned(r.budget)}</span>
-        <span class="${r.actual < 0 ? "neg" : ""}">${mnySigned(r.actual)}</span>
-        <span class="${r.run < 0 ? "neg" : ""}">${mny(r.run)}</span></div>`).join("");
-    return `<div class="loan-prev-person" data-loan-prev-row="${esc(person.toLowerCase())}">
-      <button type="button" class="loan-prev-row" data-loan-prev-person="${esc(person)}"
-        aria-expanded="${open}">
-        <span class="loan-prev-name">${open ? "▾ " : "▸ "}${esc(person)}
-          <small>${status}</small></span>
-        <span>${mny(taken)}</span><span>${mny(given)}</span>
-        <span class="${run < 0 ? "neg" : ""}">${mny(run)}</span></button>
-      ${open ? `<div class="loan-prev-detail">
-        <div class="loan-prev-month loan-prev-month-head"><span>Month</span>
-          <span>Planned</span><span>Actual</span><span>Balance</span></div>
-        ${monthRows || `<p class="hint">—</p>`}
-        ${mine.length ? `<div class="loan-simple-records">${
-          mine.slice().reverse().map(loanRecordRowHtml).join("")}</div>` : ""}
-      </div>` : ""}</div>`;
-  }).join("");
-  return `<div class="loan-prev-box">${head}
-    <input type="search" class="loan-prev-search" data-loan-prev-search
-      placeholder="🔎 Person" aria-label="Search previous loans by person"
-      autocomplete="off">
-    <div class="loan-prev-row loan-prev-head-row"><span>Person</span>
-      <span>Taken</span><span>Given</span><span>Balance</span></div>
-    ${blocks || `<p class="hint">—</p>`}
-    <div class="loan-prev-row loan-prev-total"><span>Total</span>
-      <span>${mny(totTaken)}</span><span>${mny(totGiven)}</span>
-      <span class="${totBal < 0 ? "neg" : ""}">${mny(totBal)}</span></div>
-  </div>`;
-}
 
 function loanView() {
   const cur = currentMonthKey();
@@ -15312,7 +15272,6 @@ function loanView() {
       ${loanRemainingTotalHtml(rowsData.map(({ p }) => p))}
     </div>
     ${loanShareSectionHtml(all)}
-    ${loanPreviousHtml(all)}
   </div>`;
 }
 async function adjustPlanBudgetDelta(ym, row, person, delta) {
@@ -15634,9 +15593,8 @@ function bindLoan() {
     const k = b.dataset.loanEndMonth;
     if (!/^\d{4}-\d{2}$/.test(k) ||
         k < shiftMonth(currentMonthKey(), -1)) return;
-    state.loanMonth = k === currentMonthKey() ? null : k;
-    state.loanExpandedPerson = null;
-    render();
+    // v266: End Balance select — every tab changes to k.
+    if (setAllTabsMonth(k)) render();
   });
   $$("[data-loan-person-toggle]").forEach((b) => b.onclick = () => {
     const p = b.dataset.loanPersonToggle;
@@ -15647,24 +15605,6 @@ function bindLoan() {
   bindLoanInstantAdd(document,
     () => state.loanMonth || currentMonthKey());
   bindLoanEditControls(document);
-  $$("[data-loan-prev-toggle]").forEach((b) => b.onclick = () => {
-    state.loanPrevOpen = !state.loanPrevOpen;
-    if (!state.loanPrevOpen) state.loanPrevPerson = null;
-    render();
-  });
-  $$("[data-loan-prev-person]").forEach((b) => b.onclick = () => {
-    const p = b.dataset.loanPrevPerson;
-    state.loanPrevPerson = state.loanPrevPerson === p ? null : p;
-    render();
-  });
-  $$("[data-loan-prev-search]").forEach((el) =>
-    el.addEventListener("input", () => {
-      const q = el.value.trim().toLowerCase();
-      $$("[data-loan-prev-row]").forEach((row) => {
-        row.style.display = !q ||
-          row.dataset.loanPrevRow.includes(q) ? "" : "none";
-      });
-    }));
   $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
     createLoanShareLink());
   $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>
@@ -16478,8 +16418,13 @@ function bindMoney() {
   $$("[data-forecast-list]").forEach((b) => b.onclick = () => {
     state.showForecastList = !state.showForecastList; render();
   });
-  $$("[data-end-balance-month]").forEach((b) => b.onclick = () =>
-    openExpenseWindow(b.dataset.endBalanceMonth));
+  $$("[data-end-balance-month]").forEach((b) => b.onclick = () => {
+    // v266: End Balance select — every tab changes to that
+    // month; the expenses window still opens for it.
+    setAllTabsMonth(b.dataset.endBalanceMonth);
+    openExpenseWindow(b.dataset.endBalanceMonth);
+    render();
+  });
   bindExpenseWindowChrome();
   $$("[data-money-more]").forEach((b) => b.onclick = () => {
     state.showMoneyMore = !state.showMoneyMore; render();
@@ -17668,9 +17613,9 @@ async function boot() {
   $$("[data-section]").forEach((b) => b.addEventListener("click", () => {
     state.section = b.dataset.section === "food"
       ? (state.foodInner || "groceries") : b.dataset.section;
-    // v77: Loan opens on today/current month first, fast.
+    // v266: Loan opens on the selected month (current by
+    // default) — an End Balance selection is never reset.
     if (state.section === "loan") {
-      state.loanMonth = null;
       state.loanExpandedPerson = null;
       state.expandedLoanDetailId = null;
     }

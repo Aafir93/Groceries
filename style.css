@@ -3202,6 +3202,7 @@ html[data-theme="dark"] .dash-alert.bad{background:#4c0519;color:#fecdd3}
 .dash-chip{flex:0 0 auto;display:grid;gap:1px;padding:9px 11px;border:1.5px solid var(--border);border-radius:14px;background:var(--surface-2);color:inherit;font:inherit;font-variant-numeric:tabular-nums;cursor:pointer;text-align:left}
 .dash-chip span{font-size:.68rem;font-weight:900;color:var(--muted)}
 .dash-chip small{color:var(--muted);font-weight:700}
+.dash-chip.selected{border-color:var(--dash-teal,#0f766e);background:#ccfbf1;color:#134e4a}
 .dash-chip.low{border-color:var(--dash-amber);background:#fef3c7;color:#78350f}
 html[data-theme="dark"] .dash-chip.low{background:#451a03;color:#fde68a}
 .dash-two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
@@ -3542,17 +3543,3 @@ html[data-theme="dark"] .loan-gold-bar{background:linear-gradient(90deg,#f59e0b,
 .loan-gold-bar .pos{color:#065f46!important}.loan-gold-bar .neg{color:#9f1239!important}
 
 /* v265: previous loans check (collapsed, owner-only) */
-.loan-prev-box{margin-top:14px;border-top:1.5px solid var(--sage-200);padding-top:8px}
-.loan-prev-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
-.loan-prev-head .section-label{margin:0}
-.loan-prev-search{width:100%;min-height:40px;margin:8px 0 4px;padding:8px 10px;border-radius:10px;font-size:16px}
-.loan-prev-row{display:grid;grid-template-columns:minmax(0,1.2fr) .8fr .8fr .8fr;gap:5px;align-items:center;width:100%;padding:6px 0;border:0;border-top:1px solid var(--sage-200);background:none;color:inherit;font:inherit;font-size:.85rem;text-align:right;font-variant-numeric:tabular-nums;cursor:pointer}
-.loan-prev-head-row,.loan-prev-month-head{border-top:0;font-size:.72rem;font-weight:900;color:var(--muted);cursor:default}
-.loan-prev-head-row span:first-child,.loan-prev-month span:first-child{text-align:left}
-.loan-prev-name{text-align:left;font-weight:800;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.loan-prev-name small{display:block;font-weight:700;color:var(--muted);font-size:.7rem}
-.loan-prev-total{font-weight:900;border-top:1.5px solid var(--sage-200);cursor:default}
-.loan-prev-total span:first-child{text-align:left}
-.loan-prev-detail{padding:2px 0 8px 12px;border-top:1px dashed var(--sage-200)}
-.loan-prev-month{display:grid;grid-template-columns:minmax(0,1.2fr) .8fr .8fr .8fr;gap:5px;padding:4px 0;border-top:1px solid var(--sage-200);font-size:.82rem;text-align:right;font-variant-numeric:tabular-nums}
-@media(max-width:520px){.loan-prev-row,.loan-prev-month{grid-template-columns:minmax(0,1fr) .72fr .72fr .72fr;font-size:.76rem;gap:3px}}
