@@ -4533,3 +4533,6 @@ html[data-theme="light"] .sharing-link-body{background:#ffffff;color:#12233d}
   .sharing-link-body{padding:8px;border-radius:14px}
   .sharing-diff-label{font-size:.74rem}
 }
+
+/* v320 owner original vs modified sharing tab groups */
+.access-group-label{grid-column:1/-1;font-weight:900;font-size:.82rem;letter-spacing:.04em;color:var(--ink);margin-top:6px}

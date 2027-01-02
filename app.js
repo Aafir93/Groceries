@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v319";
+const APP_VERSION = "v320";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -148,7 +148,7 @@ const state = {
   accessGrants: [], accessRequests: [], accessLoadedFor: null,
   accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, // v299-v301 email access + My Will
   showShare: false, previewPerson: "", previewTab: "",
-  sharingTab: "loan", // v317 sharing-link tab shown in window
+  sharingTab: "modifiedLoan", // v320 tab shown in Sharing window
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
   moneyQuickMode: "add", moneyQuickCurrency: "SAR", moneyQuickRate: null,   // search quick-add: "add" on top | "set" total
@@ -2274,6 +2274,10 @@ function subscribeAll(force = false) {
       if (!snapChanged(name, docs) && state[key].length) return;
       state[key] = docs;
       if (sortFn) state[key].sort(sortFn);
+      // v320: keep the Groceries tab copy in each grant
+      // current — same-window tab, no other window.
+      if (name === "items" && isOwner())
+        void syncOwnerTabsToGrants();
       if (name === "history") state.historyLoaded = true;
       if (name === "dineout") state.dineoutLoaded = true;
       segregateGroceries();
@@ -2973,24 +2977,33 @@ async function deleteDocById(collection, id) {
 //  fingerprint, or a salted PBKDF2 PIN hash). No password is
 //  stored on the device; signing out still needs the password.
 // ============================================================
-// v318: the SAME tabs he has are the tabs a person can
-// 👁 View or ✏️ Edit when he gives permission for their
-// email — no separate own-vs-sharing tab kinds. Loan is
-// the one tab modified for sharing (Pending Loan Summary
-// format). 📊 Dashboard is owner only, not shareable:
-// removed from sharing (old Dashboard grants are ignored).
+// v320: two groups in 👥 Sharing, clearly named.
+// (1) 👑 Owner original tabs — the owner's own tabs; the
+// owner gives 👁 View or ✏️ Edit per email for each one.
+// (2) 🔗 Modified sharing tab — 🤝 Modified Loan, the Loan
+// tab modified for sharing (Pending Loan Summary format),
+// kept under its own name so it is never confused with
+// the original 🤝 Loan tab. 📊 Dashboard stays owner
+// only, not shareable (removed v318, old grants ignored).
 const ACCESS_TAB_DEFS = [
   ["groceries", "🛒 Groceries & Dine Out"],
   ["petrol", "⛽ Petrol"], ["money", "💰 Money"],
-  ["loan", "🤝 Loan"], ["bank", "🏦 Bank"],
-  ["will", "📜 My Will"]];
-// v314: every owner tab can be shared as a copy. Petrol /
-// Money / Bank copies live ONLY in that person's grant
-// (owner + that email), never in the shared doc and never
-// the owner sheet.
-const OWNER_COPY_TABS = ["petrol", "money", "bank"];
-const SHARED_COPY_TABS = ["loan", "petrol",
-  "money", "bank", "will"];
+  ["loan", "🤝 Loan"],
+  ["modifiedLoan", "🤝 Modified Loan"],
+  ["bank", "🏦 Bank"], ["will", "📜 My Will"]];
+const ORIGINAL_ACCESS_TABS = ["groceries", "petrol",
+  "money", "loan", "bank", "will"];
+const MODIFIED_ACCESS_TABS = ["modifiedLoan"];
+// v314/v320: original-tab copies (Groceries list, Petrol,
+// Money, original Loan list, Bank) live ONLY in that
+// person's grant (owner + that email), never in the
+// shared doc and never the owner sheet. Groceries is a
+// tab in the SAME main window / shared tab bar — it no
+// longer opens in another window.
+const OWNER_COPY_TABS = ["groceries", "petrol", "money",
+  "loan", "bank"];
+const SHARED_COPY_TABS = ["groceries", "petrol", "money",
+  "loan", "modifiedLoan", "bank", "will"];
 // v312: View or Edit is SELECTED per tab, under each
 // email (— / 👁 View / ✏️ Edit). Old grants have no modes:
 // Groceries was Edit, Loan/Dashboard/Will were View only.
@@ -3020,6 +3033,14 @@ const validEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail(v));
 function cleanAccessTabs(t) {
   const out = {};
   for (const [k] of ACCESS_TAB_DEFS) out[k] = !!t?.[k];
+  // v320 migration: an old grant's "loan" meant the
+  // modified sharing summary, so it becomes Modified Loan
+  // ONLY — nobody gains the original Loan tab until the
+  // owner selects it for their email.
+  if (t && !("modifiedLoan" in t) && t.loan) {
+    out.modifiedLoan = true;
+    out.loan = false;
+  }
   return out;
 }
 const anyAccessTab = (t) =>
@@ -3029,7 +3050,10 @@ const anySharedCopyTab = (t) =>
 function cleanAccessModes(tabs, modes) {
   const t = cleanAccessTabs(tabs), out = {};
   for (const [k] of ACCESS_TAB_DEFS) {
-    const m = modes?.[k];
+    // v320: old Loan mode moves to Modified Loan with it.
+    const m = k === "modifiedLoan" &&
+        !(modes && "modifiedLoan" in modes)
+      ? modes?.loan : modes?.[k];
     out[k] = !t[k] ? ""
       : m === "view" || m === "edit" ? m
       : k === "groceries" ? "edit" : "view";
@@ -3812,7 +3836,7 @@ function accessByEmailMap() {
     const tabs = accessTabsWithModes(g.tabs, g.modes);
     // Will-only people are NOT put in the shared doc copy:
     // their Will snapshot is in their own grant only.
-    if (email && tabs.loan) out[email] = tabs;
+    if (email && anySharedCopyTab(tabs)) out[email] = tabs;
   }
   return out;
 }
@@ -3896,6 +3920,21 @@ function ownerTabsSnapshot(existing) {
   const note = (k) => String(existing?.[k]?.note || "")
     .slice(0, 2000);
   return {
+    groceries: { month: cur, monthLabel: planLabel(cur),
+      items: (state.items || []).filter((i) => i && i.name)
+        .slice(0, 200).map((i) => ({
+          name: String(i.name).slice(0, 80),
+          qty: String(i.qty ?? i.quantity ?? "").slice(0, 20),
+          checked: !!i.checked })),
+      note: note("groceries") },
+    loan: { month: cur, monthLabel: planLabel(cur),
+      rows: loanShareRows(all).slice(0, 100).map((r) => ({
+        name: String(r.name || "").slice(0, 60),
+        pending: round2(r.pending || 0),
+        taken: round2(r.taken?.amount || 0),
+        given: round2(r.given?.amount || 0),
+        planned: round2(r.planned?.amount || 0) })),
+      note: note("loan") },
     petrol: { month: cur, monthLabel: planLabel(cur),
       budget: round2(p.budget || 0),
       actual: round2(p.actual || 0),
@@ -3926,8 +3965,23 @@ function cleanOwnerTabs(raw) {
     monthLabel: String(x.monthLabel || "").slice(0, 30),
     note: String(x.note || "").slice(0, 2000) } : null;
   const p = base(raw.petrol), m = base(raw.money);
+  const g = base(raw.groceries), l = base(raw.loan);
   const b = raw.bank && typeof raw.bank === "object" ? raw.bank : null;
   return {
+    groceries: g ? { ...g,
+      items: (Array.isArray(raw.groceries.items)
+        ? raw.groceries.items : []).slice(0, 200)
+        .filter((i) => i && i.name)
+        .map((i) => ({ name: String(i.name).slice(0, 80),
+          qty: String(i.qty ?? "").slice(0, 20),
+          checked: !!i.checked })) } : null,
+    loan: l ? { ...l,
+      rows: (Array.isArray(raw.loan.rows)
+        ? raw.loan.rows : []).slice(0, 100)
+        .filter((r) => r && r.name)
+        .map((r) => ({ name: String(r.name).slice(0, 60),
+          pending: num(r.pending), taken: num(r.taken),
+          given: num(r.given), planned: num(r.planned) })) } : null,
     petrol: p ? { ...p, budget: num(raw.petrol.budget),
       actual: num(raw.petrol.actual),
       balance: num(raw.petrol.balance),
@@ -3960,7 +4014,20 @@ function ownerCopyHtml(tab, data, editable, disabled) {
   const row = (label, val) =>
     `<div class="sharing-will-row"><span>${label}</span><strong>${val}</strong></div>`;
   let head = "", rows = "";
-  if (tab === "petrol") {
+  if (tab === "groceries") {
+    head = "🛒 Groceries & Dine Out";
+    const x = d?.groceries;
+    rows = x ? x.items.map((i) =>
+      row((i.checked ? "✓ " : "") + esc(i.name),
+        esc(i.qty))).join("") : "";
+  } else if (tab === "loan") {
+    // Original Loan tab list — NOT Modified Loan summary.
+    head = "🤝 Loan";
+    const x = d?.loan;
+    rows = x ? row(x.monthLabel || x.month, "") +
+      x.rows.map((r) => row(esc(r.name),
+        mny(r.pending))).join("") : "";
+  } else if (tab === "petrol") {
     head = "⛽ Petrol";
     const x = d?.petrol;
     rows = x ? row(x.monthLabel || x.month, "") +
@@ -4092,7 +4159,7 @@ async function removeAccessGrant(email, memberUid) {
 async function decideAccessRequest(req, approve, tabs) {
   if (approve) {
     const ok = await saveAccessGrant(req.email,
-      tabs || req.tabs || { loan: true });
+      tabs || req.tabs || { modifiedLoan: true });
     if (!ok) return;
   }
   await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db, "accessRequests", req.id), {
@@ -4159,6 +4226,18 @@ function accessTabsInputsHtml(prefix, tabs) {
         data-access-mode="${prefix}:${k}" value="${value}"
         ${t.modes[k] === value ? "checked" : ""}>
       <span>${label}</span></label>`;
+  const rowFor = ([k, label]) =>
+    `<span class="access-tab-row">
+      <span class="access-tab-name">${label}</span>
+      <span class="access-mode-seg" role="radiogroup"
+        aria-label="${label}">${opt(k, "", "—")}${
+        opt(k, "view", "👁 View")}${
+        opt(k, "edit", "✏️ Edit")}</span>
+    </span>`;
+  const group = (title, keys) =>
+    `<span class="access-group-label">${title}</span>` +
+    ACCESS_TAB_DEFS.filter(([k]) => keys.includes(k))
+      .map(rowFor).join("");
   return `<span class="access-tabs" role="group"
     aria-label="View or edit">
     <span class="access-all-row">
@@ -4168,13 +4247,9 @@ function accessTabsInputsHtml(prefix, tabs) {
         data-access-all="${prefix}:edit">All ✏️ Edit</button>
       <button type="button" class="btn btn-small btn-ghost"
         data-access-all="${prefix}:">Clear</button>
-    </span>${ACCESS_TAB_DEFS.map(([k, label]) =>
-    `<span class="access-tab-row">
-      <span class="access-tab-name">${label}</span>
-      <span class="access-mode-seg" role="radiogroup"
-        aria-label="${label}">${opt(k, "", "—")}${
-        opt(k, "view", "👁 View")}${opt(k, "edit", "✏️ Edit")}</span>
-    </span>`).join("")}</span>`;
+    </span>${group("👑 Owner original tabs",
+      ORIGINAL_ACCESS_TABS)}${group(
+      "🔗 Modified sharing tab", MODIFIED_ACCESS_TABS)}</span>`;
 }
 function readAccessTabs(prefix) {
   const modes = {}, out = {};
@@ -4270,7 +4345,7 @@ function accessControlHtml() {
           <small>${esc(r.email)}</small></span>
         <span class="access-status waiting">⏳ Waiting</span>
       </div>
-      ${accessTabsInputsHtml("req" + i, accessTabsWithModes(r.tabs || { loan: true }, r.modes))}
+      ${accessTabsInputsHtml("req" + i, accessTabsWithModes(r.tabs || { modifiedLoan: true }, r.modes))}
       <div class="access-person-actions">
         <button type="button" class="btn btn-small btn-primary"
           data-access-approve="${i}">Approve</button>
@@ -5376,10 +5451,9 @@ function previewView() {
         normEmail(g.email) === normEmail(person.email))
         ?.ownerTabs : null),
       tabs.modes[tab] === "edit", true);
-  } else if (tab === "loan") {
-    // Loan modified for sharing: Pending Loan Summary, no Note.
-    body = `<div class="share-sum-head">🤝 Aafir's Pending
-        Loan Summary</div>` +
+  } else if (tab === "modifiedLoan") {
+    // Modified Loan: Pending Loan Summary, no Note.
+    body = `<div class="share-sum-head">🤝 Modified Loan</div>` +
       loanShareTableHtml(loanShareRows(computeAllMonths()));
   }
   const who = person
@@ -5466,14 +5540,13 @@ function sharingTabBodyHtml(tab) {
   if (OWNER_COPY_TABS.includes(tab))
     return ownerCopyHtml(tab, ownerTabsSnapshot(null),
       false, true);
-  return `<div class="share-sum-head">🤝 Aafir's Pending
-      Loan Summary</div>` +
+  return `<div class="share-sum-head">🤝 Modified Loan</div>` +
     loanShareTableHtml(loanShareRows(computeAllMonths()));
 }
 function sharingTabsHtml() {
   const keys = ACCESS_TAB_DEFS.map(([k]) => k);
   const tab = keys.includes(state.sharingTab)
-    ? state.sharingTab : "loan";
+    ? state.sharingTab : "modifiedLoan";
   return `<section class="sharing-card sharing-diff">
     <div class="share-tabs sharing-link-tabs" role="tablist"
       aria-label="Tabs">
@@ -17325,7 +17398,7 @@ function loanShareSharedClean(raw) {
   }
   return dashboard || bank ? { dashboard, bank } : null;
 }
-let loanShareViewerTab = "loan";
+let loanShareViewerTab = "modifiedLoan";
 // v304: the signed-in viewer's OWN approval, read from
 // their access grant (the owner's approval itself), not
 // only from the copy inside the shared doc. One login
@@ -18469,14 +18542,14 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
   // alerts/KPIs/expense rows/graph, no separate Bank
   // tab. View only, asks nothing.
   const tabs = accessTabsWithModes(accessTabs ||
-    { loan: true },
+    { modifiedLoan: true },
     accessTabs?.modes || loanShareViewerAccess?.tabs?.modes);
   if (!anySharedCopyTab(tabs))
     message = message || "Not approved.";
   const tab = tabs[loanShareViewerTab] &&
       SHARED_COPY_TABS.includes(loanShareViewerTab)
     ? loanShareViewerTab
-    : SHARED_COPY_TABS.find((k) => tabs[k]) || "loan";
+    : SHARED_COPY_TABS.find((k) => tabs[k]) || "modifiedLoan";
   const tabBtn = (id, label) =>
     `<button type="button" role="tab"
       aria-selected="${tab === id}"
@@ -18506,9 +18579,9 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
     !!authCurrentUser &&
     vStatus !== "checking" && vStatus !== "";
   const body = message ? `<p class="hint">${esc(message)}</p>`
-    : tab === "loan"
-      ? `<div class="share-sum-head">🤝 Aafir's Pending
-          Loan Summary</div>` + loanShareTableHtml(rows)
+    : tab === "modifiedLoan"
+      ? `<div class="share-sum-head">🤝 Modified Loan</div>` +
+        loanShareTableHtml(rows)
       : tab === "will"
         ? loanShareWillHtml(tabs.modes.will === "edit")
       : OWNER_COPY_TABS.includes(tab)
@@ -18536,10 +18609,6 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       <button type="button" class="btn btn-small btn-ghost" data-share-pin>${authCurrentUser && quickConfig(authCurrentUser.uid)?.pin ? "PIN on ✓ · Change PIN" : "Set PIN"}</button>
       <button type="button" class="btn btn-small btn-ghost" data-share-signout>Sign out</button>
     </div>
-    ${tabs.groceries && authCurrentUser &&
-        !isOwnerSheetUser(authCurrentUser)
-      ? `<a class="share-owner-btn" href="?shared=1">🛒 Shared Groceries ›</a>`
-      : ""}
     ${authCurrentUser && !isOwnerSheetUser(authCurrentUser)
       ? `<a class="share-owner-btn" href="?own=1">🏠 My own budget ›</a>`
       : `<a class="share-owner-btn" href="?signin=1">👑 Open my app ›</a>`}
@@ -18572,11 +18641,11 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         uid: u.uid, email: normEmail(u.email),
         name: u.displayName || "", familyId, ownerUid,
         tabs: { groceries: false,
-          petrol: false, money: false, loan: true,
-          bank: false, will: false },
+          petrol: false, money: false, loan: false,
+          modifiedLoan: true, bank: false, will: false },
         modes: { groceries: "",
-          petrol: "", money: "", loan: "view",
-          bank: "", will: "" },
+          petrol: "", money: "", loan: "",
+          modifiedLoan: "view", bank: "", will: "" },
         status: "pending", createdAt: Date.now() });
       toast("Request sent ✓");
       // v304: now waiting — the Request button goes away.
@@ -18744,7 +18813,7 @@ async function loanShareViewerRefreshFromServer() {
     // the Loan/Dashboard doc is never read for them.
     const access = loanShareViewerAccess;
     if (access?.status === "approved" &&
-        !access.tabs.loan) {
+        !access.tabs.modifiedLoan) {
       if (!access.tabs[loanShareViewerTab])
         loanShareViewerTab =
           SHARED_COPY_TABS.find((k) => access.tabs[k]) || "will";
@@ -18753,7 +18822,7 @@ async function loanShareViewerRefreshFromServer() {
       return;
     }
     if (loanShareViewerAccess?.status === "approved" &&
-        !loanShareViewerAccess.tabs.loan) {
+        !loanShareViewerAccess.tabs.modifiedLoan) {
       renderLoanShareViewer([], null, null, "", null,
         accessTabsWithModes(loanShareViewerAccess.tabs));
       return;
@@ -18854,7 +18923,7 @@ async function loanShareFetchOwnAccess(u, familyId, ownerUid) {
         if (st === "approved")
           return { ...base, status: "approved", checked: true,
             tabs: accessTabsWithModes(
-              { loan: true }) };
+              { modifiedLoan: true }) };
         if (st === "rejected")
           return { ...base, status: "rejected", checked: true };
       }
