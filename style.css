@@ -3254,3 +3254,10 @@ html[data-theme="dark"] .dash-chip.low{background:#451a03;color:#fde68a}
 .money-ie-small{padding:4px 8px;font-size:.68rem}
 .loan-share-cols .loan-share-row{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)}
 @media(max-width:420px){.endbar-ba b{font-size:.72rem}.endbar-end .endbar-ba b{font-size:.8rem}.loan-share-cols .loan-share-row{font-size:.74rem;gap:4px}}
+
+/* v260: Budget End in End Balance lists + gold part mention */
+.fc-budget{font-size:.58rem;font-weight:700;color:var(--muted);white-space:nowrap;line-height:1.25;font-variant-numeric:tabular-nums}
+.forecast-list-head{font-size:.68rem;font-weight:900;color:var(--muted);cursor:default}
+.forecast-list-row>span:nth-child(2){font-variant-numeric:tabular-nums;white-space:nowrap}
+.loan-gold-part-row{display:flex;gap:6px;align-items:center;font-size:.72rem;font-weight:700}
+.loan-gold-part-row input{width:auto}
