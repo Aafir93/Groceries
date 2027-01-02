@@ -4710,3 +4710,19 @@ html[data-theme="dark"] .will-released{background:#123a36;color:#99f6e4}
   .will-hero-name{font-size:1.15rem}
   .will-cat{padding:11px;border-radius:17px}
 }
+/* v334: one hidden icon on every Will field */
+.will-cat-head{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.will-cat-head h3{margin:0}
+.will-field{display:grid;gap:6px}
+.will-field-label{font-weight:900}
+.will-vis-btn{flex:none;min-height:36px}
+/* v334: Will separate presentable boxes, click Edit, Save */
+.will-box{box-shadow:0 2px 10px rgba(15,23,42,.06)}
+.will-box-editing{border-color:#2563eb;box-shadow:0 6px 20px rgba(37,99,235,.18)}
+.will-box-title{border:0;background:transparent;color:inherit;font:inherit;
+  font-weight:950;text-align:left;padding:4px 0;cursor:pointer;min-width:0;
+  overflow-wrap:anywhere}
+.will-box-title-static{font-weight:950;min-width:0;overflow-wrap:anywhere}
+.will-box-foot{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.will-box-cat{color:var(--muted);font-size:.82rem;font-weight:800}
+.will-box-btns{display:inline-flex;gap:6px;flex:none;align-items:center}
