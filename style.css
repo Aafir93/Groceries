@@ -4460,3 +4460,55 @@ html[data-theme="dark"] .preview-chip{background:#2a3242;color:#ffffff;border-co
 html[data-theme="dark"] .preview-chip.selected{background:#1d4ed8;border-color:#93c5fd;color:#ffffff}
 html[data-theme="light"] .preview-chip{background:#ffffff;color:#12233d;border-color:#c3cede}
 html[data-theme="light"] .preview-chip.selected{background:#1d4ed8;border-color:#1d4ed8;color:#ffffff}
+
+/* v315: Sharing window compact + readable. All sharing
+   information lives here only; Loan tab has none. */
+.share-window{width:min(100%,560px);padding:0 10px 10px;border-radius:22px;gap:8px}
+.share-window-head{margin:0 -10px 8px;padding:10px 12px;border-radius:22px 22px 16px 16px}
+.share-window-title{gap:8px}
+.share-window-title strong{font-size:1.05rem}
+.share-window-icon{width:36px;height:36px;border-radius:12px;font-size:1.1rem}
+.share-window-close{width:36px;height:36px;border-radius:12px}
+.share-window .access-box{gap:8px}
+.access-box-head{padding:0 2px}
+.access-box-head .section-label{font-size:.95rem}
+.access-count{min-width:30px;height:30px;padding:0 8px;font-size:.85rem}
+.access-add-card,.access-person,.sharing-card{padding:10px;border-radius:16px;gap:8px}
+.access-add-title{font-size:.92rem}
+.access-avatar{width:36px;height:36px;border-radius:12px;font-size:.95rem}
+.access-person-head{gap:8px}
+.access-person-name strong{font-size:.92rem}
+.access-person-name small{font-size:.72rem}
+.access-status{padding:4px 7px;font-size:.66rem}
+.access-owner-tabs{gap:4px}
+.access-owner-tabs span{padding:4px 7px;font-size:.68rem}
+.access-email-field{gap:3px;font-size:.7rem}
+.access-email-field input,.share-window .access-email-field input{min-height:40px;padding:8px 10px;border-radius:12px}
+.access-tabs{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.access-tab-row{grid-template-columns:1fr;gap:4px;padding:6px;border-radius:12px}
+.access-tab-name{font-size:.78rem;line-height:1.15}
+.access-mode-seg{grid-template-columns:26px 1fr 1fr;gap:2px;padding:2px}
+.access-mode-opt span{min-height:30px;padding:4px 3px;font-size:.72rem}
+.access-person-actions{gap:6px}
+.access-person-actions .btn,.access-add-btn{min-height:38px;border-radius:12px}
+.access-list-label{margin:2px 2px 0;font-size:.7rem}
+.sharing-card-head strong{font-size:.92rem}
+.loan-share-actions{margin-top:0;gap:6px}
+.loan-share-actions .btn{min-height:38px;border-radius:12px}
+.loan-share-link{margin-top:0;min-height:40px;padding:8px 10px;border-radius:12px}
+.sharing-note-card .loan-share-note-view{min-height:36px;margin-top:0;padding:4px 2px;font-size:.9rem}
+.sharing-note-card .loan-share-note-input{margin-top:0;border-radius:12px}
+.loan-share-note-edit-row{display:flex;justify-content:flex-end}
+.share-more{gap:6px;padding-top:0}
+.share-more .btn{min-height:38px;border-radius:12px}
+.share-join{gap:6px;padding-top:8px}
+.share-join .btn{min-height:40px;border-radius:12px}
+@media(max-width:380px){
+  .share-window{border-radius:20px;padding:0 8px 8px}
+  .share-window-head{margin:0 -8px 8px;padding:9px 10px;border-radius:20px 20px 14px 14px}
+  .access-person,.access-add-card,.sharing-card{padding:9px;border-radius:14px}
+  .access-avatar{width:34px;height:34px;border-radius:11px}
+  .access-tab-name{font-size:.74rem}
+  .access-mode-seg{grid-template-columns:24px 1fr 1fr}
+  .access-mode-opt span{font-size:.68rem;padding:4px 2px}
+}

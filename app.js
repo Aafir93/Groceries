@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v314";
+const APP_VERSION = "v315";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -5491,7 +5491,8 @@ function sharePanelHtml() {
     </div>
     ${state.sharedOnly ? "" : switcher}
     ${ownerRow}
-    ${owner ? accessControlHtml() + sharingLinkHtml()
+    ${owner ? accessControlHtml() + sharingLinkHtml() +
+        sharingNoteHtml()
       : `<div>${memberRows || `<p class="hint">Loading members…</p>`}</div>`}
     ${owner ? `<div class="share-more">
         <button type="button" class="btn btn-small" data-create-invite>
@@ -5515,6 +5516,48 @@ function sharePanelHtml() {
    </div>
   </div>`;
 }
+function bindSharingNote() {
+  $$("[data-loan-share-note-edit]").forEach((b) => b.onclick = () => {
+    state.loanShareNoteEditing = true;
+    render();
+    const t = document.querySelector("[data-loan-share-note]");
+    if (t) {
+      t.focus();
+      const end = t.value.length;
+      try { t.setSelectionRange(end, end); } catch (e) {}
+    }
+  });
+  const finishLoanShareNoteEdit = () => {
+    const t = document.querySelector("[data-loan-share-note]");
+    if (t) state.loanShareNote = t.value.slice(0, 2000);
+    clearTimeout(loanShareNoteTimer);
+    loanShareNoteTimer = null;
+    void saveLoanShareNote(); // live save, shared view follows
+    state.loanShareNoteEditing = false;
+    render();
+  };
+  $$("[data-loan-share-note]").forEach((t) => {
+    t.oninput = () => {
+      state.loanShareNote = t.value.slice(0, 2000);
+      queueLoanShareNoteSave(); // saves live while typing
+    };
+    t.onchange = () => { // leaving the box: save now
+      state.loanShareNote = t.value.slice(0, 2000);
+      clearTimeout(loanShareNoteTimer);
+      loanShareNoteTimer = null;
+      void saveLoanShareNote();
+    };
+    t.onkeydown = (e) => {
+      if (e.key === "Escape" ||
+          (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
+        e.preventDefault();
+        finishLoanShareNoteEdit();
+      }
+    };
+  });
+  $$("[data-loan-share-note-done]").forEach((b) => b.onclick = () =>
+    finishLoanShareNoteEdit());
+}
 function bindSharePanel() {
   const closeShare = () => { state.showShare = false; render(); };
   $$("[data-share-close]").forEach((b) => b.onclick = closeShare);
@@ -5522,6 +5565,7 @@ function bindSharePanel() {
     if (e.target === b) closeShare();
   });
   bindAccessControl();
+  bindSharingNote();
   $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
     createLoanShareLink());
   $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>
@@ -18147,49 +18191,19 @@ function queueLoanShareNoteSave() {
     void saveLoanShareNote();
   }, 800);
 }
-// v301: add approved people right in Loan shared section.
-function loanSharePeopleHtml() {
-  void loadAccessControl();
-  const people = (state.accessGrants || []).filter((g) =>
-    anySharedCopyTab(g.tabs));
-  const rows = people.map((g) =>
-    `<div class="access-row-head"><span><strong>${esc(g.email)}</strong>
-</span>
-      <button type="button" class="btn btn-small btn-ghost"
-        data-loan-access-remove="${esc(g.email)}">Remove</button></div>`).join("");
-  const waiting = (state.accessRequests || []).length;
-  return `<div class="access-box">
-    <div class="section-label" style="margin:0">👥 Sharing</div>
-    ${waiting ? `<small class="hint">⏳ ${waiting} waiting approval</small>` : ""}
-    <form id="loan-access-add-form" class="form-grid">
-      <label class="field">Email
-        <input id="loan-access-email" type="email" autocomplete="off"
-          autocapitalize="none" placeholder="person@email.com"></label>
-      ${accessTabsInputsHtml("loannew", accessTabsWithModes({ loan: true, dashboard: true }))}
-      <button type="submit" class="btn btn-small btn-primary">Add person</button>
-    </form>
-    ${rows || `<small class="hint">No approved email yet.</small>`}
-  </div>`;
-}
-function loanShareSectionHtml(all) {
-  const rows = loanShareRows(all);
-  scheduleLoanShareSync(rows, state.loanShareNote,
-    { shared: loanShareSharedData(all) });
-  const link = state.loanShareLink ||
-    (state.loanShareToken
-      ? loanShareLinkFor(state.loanShareToken) : "");
-  return `<div class="loan-share-box">
-    <div class="section-label">👁️ Aafir's Shared Summary</div>
-    ${isOwner() ? loanSharePeopleHtml() : ""}
-    ${loanShareTableHtml(rows)}
-    <div class="loan-share-note-label">✍️ Note</div>
+// v315: Loan tab keeps no sharing information. People,
+// link and Note live in the Sharing window only.
+function sharingNoteHtml() {
+  if (!isOwner()) return "";
+  return `<section class="sharing-card sharing-note-card">
+    <div class="sharing-card-head"><strong>✍️ Note</strong>
+      <small class="loan-share-note-status"
+        data-loan-share-note-status>${esc(state.loanShareNoteSaveState || "")}</small></div>
     ${state.loanShareNoteEditing
       ? `<textarea id="loan-share-note" class="loan-share-note-input"
           data-loan-share-note rows="3" maxlength="2000"
           aria-label="Note">${esc(state.loanShareNote || "")}</textarea>
         <div class="loan-share-note-edit-row">
-          <small class="loan-share-note-status"
-            data-loan-share-note-status>${esc(state.loanShareNoteSaveState || "")}</small>
           <button type="button" class="btn btn-small btn-primary"
             data-loan-share-note-done>✓ Done</button>
         </div>`
@@ -18199,20 +18213,7 @@ function loanShareSectionHtml(all) {
           data-loan-share-note-edit
           aria-label="Edit note">${String(state.loanShareNote || "").trim()
             ? esc(state.loanShareNote) : "Tap to write"}</button>`}
-    <div class="loan-share-actions">
-      <button type="button" class="btn btn-small btn-primary"
-        data-loan-share-create>${state.loanShareToken
-          ? "🔗 Copy approved link" : "🔗 Create approved link"}</button>
-      ${state.loanShareToken ? `<button type="button"
-        class="btn btn-small btn-ghost" data-loan-share-revoke>
-        Stop link</button>` : ""}
-    </div>
-    ${link ? `<input class="loan-share-link" readonly
-      value="${esc(link)}" aria-label="Shared view-only link"
-      onclick="this.select()">` : ""}
-    ${state.loanShareStatus
-      ? `<small class="hint">${esc(state.loanShareStatus)}</small>` : ""}
-  </div>`;
+  </section>`;
 }
 // Owner-only dashboard summary (never in the shared view).
 function loanDashboardSummary(all, ym) {
@@ -19680,7 +19681,6 @@ function loanView() {
       ${state.loanHistoryPerson
         ? loanWholeHistoryHtml(state.loanHistoryPerson, all) : ""}
     </div>
-    ${loanShareSectionHtml(all)}
   </div>`;
 }
 async function adjustPlanBudgetDelta(ym, row, person, delta) {
@@ -20043,66 +20043,7 @@ function bindLoan() {
   bindLoanInstantAdd(document,
     () => state.loanMonth || currentMonthKey());
   bindLoanEditControls(document);
-  $$("[data-loan-share-note-edit]").forEach((b) => b.onclick = () => {
-    state.loanShareNoteEditing = true;
-    render();
-    const t = document.querySelector("[data-loan-share-note]");
-    if (t) {
-      t.focus();
-      const end = t.value.length;
-      try { t.setSelectionRange(end, end); } catch (e) {}
-    }
-  });
-  const finishLoanShareNoteEdit = () => {
-    const t = document.querySelector("[data-loan-share-note]");
-    if (t) state.loanShareNote = t.value.slice(0, 2000);
-    clearTimeout(loanShareNoteTimer);
-    loanShareNoteTimer = null;
-    void saveLoanShareNote(); // live save, shared view follows
-    state.loanShareNoteEditing = false;
-    render();
-  };
-  $$("[data-loan-share-note]").forEach((t) => {
-    t.oninput = () => {
-      state.loanShareNote = t.value.slice(0, 2000);
-      queueLoanShareNoteSave(); // saves live while typing
-    };
-    t.onchange = () => { // leaving the box: save now
-      state.loanShareNote = t.value.slice(0, 2000);
-      clearTimeout(loanShareNoteTimer);
-      loanShareNoteTimer = null;
-      void saveLoanShareNote();
-    };
-    t.onkeydown = (e) => {
-      if (e.key === "Escape" ||
-          (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
-        e.preventDefault();
-        finishLoanShareNoteEdit();
-      }
-    };
-  });
-  $$("[data-loan-share-note-done]").forEach((b) => b.onclick = () =>
-    finishLoanShareNoteEdit());
-  $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
-    createLoanShareLink());
-  const laf = $("#loan-access-add-form");
-  if (laf) laf.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    try {
-      const ok = await saveAccessGrant(
-        $("#loan-access-email").value, readAccessTabs("loannew"));
-      if (ok) render();
-    } catch (err) { console.error(err);
-      toast("Could not add person."); }
-  });
-  $$("[data-loan-access-remove]").forEach((b) => b.onclick = async () => {
-    const email = b.dataset.loanAccessRemove;
-    if (await confirmDialog("Remove link access for " + email + "?", "Remove"))
-      try { await removeAccessGrant(email); render(); }
-      catch (err) { console.error(err); toast("Could not remove access."); }
-  });
-  $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>
-    revokeLoanShareLink());
+
 }
 
 // ---------- Bank tab (v47, owner-only) ----------
