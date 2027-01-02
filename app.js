@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v287";
+const APP_VERSION = "v288";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -13120,6 +13120,60 @@ function loanRemainingTotalHtml(people) {
 // again in the gold bar. Value = grams x fixed rate at
 // that transaction time, actual records only (planned /
 // forecast gold is not Taken/Given yet).
+// v288: a gold record's Taken/Given VALUE must never read
+// 0 just because its fixed rate field is missing (Selma:
+// 23.03g showed Taken 0.00, so cash Pending/Taken still
+// included the gold part and Planned looked wrong). Value
+// = grams x fixed rate; if the rate is missing, the SAR
+// amount stored on the record itself is the value (and
+// value/grams is its fixed rate). Gold stays separate
+// from cash everywhere this is used.
+function goldRecordGrams(e) {
+  return Number(e?.goldGrams) ||
+    (e?.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
+}
+function goldRecordValue(e) {
+  const g = goldRecordGrams(e);
+  const rate = Number(e?.goldRateBorrow) ||
+    Number(e?.rateUsed) || 0;
+  if (g > 0 && rate > 0) return cleanDecimal(g * rate);
+  const sar = Math.abs(Number(e?.amountSar) || 0);
+  if (sar > 0.004) return cleanDecimal(sar);
+  const amt = Math.abs(Number(e?.amount) || 0);
+  // amount == grams is the grams figure, not SAR.
+  if (amt > 0.004 && Math.abs(amt - g) > 0.0005)
+    return cleanDecimal(amt);
+  // Detail-only gold part ("already in loan amount") with
+  // no stored value: its value is that month's loan amount
+  // for the person (Selma Apr 2023 movement 5,096.00 for
+  // 23.03g). Plausible-rate guard so a small cash movement
+  // in another month is never taken as the gold value.
+  try {
+    if (g > 0 && e && e.posted !== true &&
+        typeof state !== "undefined" && state.monthPlans) {
+      const ym = e.month || monthKeyOf(e.date || 0);
+      const line = (state.monthPlans[ym]?.lines || []).find((l) =>
+        l.group === "loan" &&
+        String(l.sub || "").toLowerCase() ===
+          String(e.person || e.sub || "").toLowerCase());
+      const movement = Number(line?.actual) ||
+        Number(line?.budget) || 0;
+      const sign = e.kind === "repayment" ? -1 : 1;
+      const rate = Math.abs(movement) / g;
+      if (movement && Math.sign(movement) === sign &&
+          rate >= 50 && rate <= 1000)
+        return cleanDecimal(Math.abs(movement));
+    }
+  } catch (err) {}
+  return 0;
+}
+function goldRecordRate(e) {
+  const rate = Number(e?.goldRateBorrow) ||
+    Number(e?.rateUsed) || 0;
+  if (rate > 0) return rate;
+  const g = goldRecordGrams(e), v = goldRecordValue(e);
+  return g > 0 && v > 0 ? cleanDecimal(v / g) : 0;
+}
 function loanGoldTakenGivenValues(person, fromYm = null,
     toYm = null) {
   const me = String(person).toLowerCase();
@@ -13134,15 +13188,13 @@ function loanGoldTakenGivenValues(person, fromYm = null,
     if (toYm && /^\d{4}-\d{2}$/.test(toYm) && m > toYm) continue;
     if (fromYm && /^\d{4}-\d{2}$/.test(fromYm) && m < fromYm)
       continue;
-    const g = Number(e.goldGrams) ||
-      (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
-    const rate = Number(e.goldRateBorrow) ||
-      Number(e.rateUsed) || 0;
-    if (!(g > 0) || !(rate > 0)) continue;
+    const g = goldRecordGrams(e);
+    const value = goldRecordValue(e); // v288 never 0-rate
+    if (!(g > 0) || !(value > 0)) continue;
     if (e.kind === "repayment") {
-      givenGrams += g; givenValue += g * rate;
+      givenGrams += g; givenValue += value;
     } else {
-      takenGrams += g; takenValue += g * rate;
+      takenGrams += g; takenValue += value;
     }
   }
   return { takenValue: cleanDecimal(takenValue),
@@ -13178,12 +13230,9 @@ function loanGoldPlannedByMonth(person, fromYm = null) {
     const m = e.month || monthKeyOf(e.date || 0);
     if (!/^\d{4}-\d{2}$/.test(m)) continue;
     if (fromYm && m < fromYm) continue;
-    const g = Number(e.goldGrams) ||
-      (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
-    const rate = Number(e.goldRateBorrow) ||
-      Number(e.rateUsed) || 0;
+    const g = goldRecordGrams(e);
     const signed = Number(e.amountSar) ||
-      (e.kind === "repayment" ? -1 : 1) * g * rate;
+      (e.kind === "repayment" ? -1 : 1) * goldRecordValue(e);
     if (!signed) continue;
     const bag = e.status === "forecast" ? fc : act;
     bag[m] = cleanDecimal((bag[m] || 0) + signed);
@@ -13621,10 +13670,11 @@ function loanGoldSummary(person, fromYm = null) {
   let plannedGrams = 0; // v279 planned gold give-back grams
   const fcGiveByMonth = {}, actGiveByMonth = {}; // v283
   for (const e of recs) {
-    const g = Number(e.goldGrams) ||
-      (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
-    // Fixed transaction rate — never the Malabar rate now.
-    const rate = Number(e.goldRateBorrow) || Number(e.rateUsed) || 0;
+    const g = goldRecordGrams(e);
+    // Fixed transaction value/rate — never Malabar now.
+    // v288: stored SAR amount is the value if rate missing.
+    const value = goldRecordValue(e);
+    const rate = goldRecordRate(e);
     const pct = goldMakingPctOf(e);
     if (Number(e.goldRateNow) > 0 &&
         (!latest || (e.date || 0) >= (latest.date || 0))) {
@@ -13652,14 +13702,14 @@ function loanGoldSummary(person, fromYm = null) {
     }
     const sign = e.kind === "repayment" ? -1 : 1;
     grams += sign * g;
-    baseValue += sign * g * rate; // no making at Taken/Given
+    baseValue += sign * value; // no making at Taken/Given
     if (sign > 0) {
       takenGramsAll += g; pctTakenGrams += g * pct;
     }
     const m = e.month || monthKeyOf(e.date || 0);
     if (!fromYm || m >= fromYm) {
-      if (sign > 0) { takenGrams += g; takenValue += g * rate; }
-      else { givenGrams += g; givenValue += g * rate; }
+      if (sign > 0) { takenGrams += g; takenValue += value; }
+      else { givenGrams += g; givenValue += value; }
     }
   }
   for (const fm of Object.keys(fcGiveByMonth)) {
@@ -14095,10 +14145,8 @@ function loanRecordRowHtml(e) {
         { day: "numeric", month: "short", year: "numeric" }))}
         ${e.currency === "GOLD" || Number(e.goldGrams) > 0
           ? ` · 🪙 ${fmtInputDecimal(e.goldGrams ?? e.amountOriginal)}g @ ${
-              mny(e.goldRateBorrow || e.rateUsed || 0)}/g = ${
-              mny((Number(e.goldGrams) || Number(e.amountOriginal) || 0) *
-                (Number(e.goldRateBorrow) || Number(e.rateUsed) || 0))
-              } · To settle ${esc(malabarQatarLabel(goldCurrentRateFor(e),
+              mny(goldRecordRate(e))}/g = ${
+              mny(goldRecordValue(e))} · To settle ${esc(malabarQatarLabel(goldCurrentRateFor(e),
                 e.goldRateNowQar))}${
               goldMakingLabel(goldMakingPctOf(e))} = ${
               mny(goldSettleValue(
@@ -14188,9 +14236,7 @@ async function updateLoanDetail(id, vals) {
   // the amount — making % only when settling.
   const goldRate = isGold
     ? (parseAmountInput(vals.goldRate) ||
-        Number(detail.goldRateBorrow) ||
-        (detail.currency === "GOLD" ? Number(detail.rateUsed) : 0) ||
-        0) : 0;
+        goldRecordRate(detail) || 0) : 0;
   const goldMakingPct = isGold
     ? parseAmountInput(vals.goldMakingPct) || 0 : 0;
   if (!person || !Number.isFinite(date) || !(amount > 0) ||
@@ -14812,8 +14858,27 @@ function bindLoanInstantAdd(root, ymOf) {
       const equalYm = form.querySelector('[name="equalMonth"]')?.value || "";
       const goldGrams = parseAmountInput(
         form.querySelector('[name="goldGrams"]')?.value);
-      const goldRate = parseAmountInput(
+      let goldRate = parseAmountInput(
         form.querySelector('[name="goldRate"]')?.value);
+      // v288: "Already in loan amount" + blank rate: the
+      // gold value is already in that month's loan amount
+      // for the person (Selma Apr 2023: 5,096 in the loan,
+      // 23.03g) — derive the fixed rate from it instead of
+      // recording grams with rate 0 / Taken 0.00.
+      if (curKind() === "gold" && goldGrams > 0 &&
+          !(goldRate > 0) &&
+          form.querySelector('[name="goldPartOnly"]')?.checked) {
+        const plan = state.monthPlans[budgetYm];
+        const line = (plan?.lines || []).find((l) =>
+          l.group === "loan" &&
+          String(l.sub || "").toLowerCase() ===
+            rawPerson.toLowerCase());
+        const movement = Number(line?.actual) ||
+          Number(line?.budget) || 0;
+        if (movement && Math.sign(movement) === curSign())
+          goldRate = cleanDecimal(
+            Math.abs(movement) / goldGrams);
+      }
       const goldMakingPct = parseAmountInput(
         form.querySelector('[name="goldMakingPct"]')?.value) || 0;
       const isGold = curKind() === "gold";
@@ -15116,8 +15181,11 @@ function loanGoldBarHtml(name, gold, opts = {}) {
   if (!gold || !(Number(gold.grams) > 0)) return "";
   const takenGrams = gold.takenGrams == null
     ? Number(gold.grams) || 0 : Number(gold.takenGrams) || 0;
-  const takenValue = gold.takenValue == null
-    ? Number(gold.borrowValue) || 0 : Number(gold.takenValue) || 0;
+  // v288: Taken/Given amount never 0 when a value is known
+  // (old shared rows carried takenValue 0 with borrowValue).
+  const takenValue = Number(gold.takenValue) > 0.004
+    ? Number(gold.takenValue)
+    : Math.max(Number(gold.borrowValue) || 0, 0);
   const givenGrams = Number(gold.givenGrams) || 0;
   const givenValue = Number(gold.givenValue) || 0;
   // v281: VERY SIMPLE, phone one view — no long line, no
@@ -15400,13 +15468,38 @@ function loanShareUpdateServiceWorker() {
     }).catch(() => {});
 }
 async function writeLoanShareDoc(token, rows,
-    note = state.loanShareNote) {
+    note = state.loanShareNote, opts = {}) {
   // v287: returns { noteShared }. Before, a failed write
   // WITH the Note silently retried WITHOUT it and was then
   // marked done in localStorage — rows updated, the Note
   // never reached the shared link, and the saved hash
   // blocked every later re-sync of the same rows+note.
-  const noteText = String(note || "").slice(0, 2000);
+  let noteText = String(note || "").slice(0, 2000);
+  // v288: a sync from a device whose Note has not loaded
+  // (empty here) must NEVER wipe the Note already shared —
+  // that is why the Note went missing on the link while
+  // rows kept updating. Preserve the shared Note unless
+  // the owner explicitly cleared it in the Note editor,
+  // and heal this device's Note from it.
+  if (!noteText && !opts.explicitNoteClear) {
+    try {
+      const snap = await withTimeout(fb.fsMod.getDoc(
+        fb.fsMod.doc(fb.db, "loanShares", token)),
+        8000, "loan share note read");
+      const existing = snap.exists()
+        ? String(snap.data()?.note || "").slice(0, 2000) : "";
+      if (existing) {
+        noteText = existing;
+        if (!state.loanShareNote && !state.loanShareNoteEditing) {
+          state.loanShareNote = existing;
+          try { await fb.fsMod.setDoc(
+            docRef("money", LOAN_SHARE_DOC_ID),
+            { note: existing, updatedAt: Date.now() },
+            { merge: true }); } catch (e) {}
+        }
+      }
+    } catch (e) { /* write below still tries */ }
+  }
   const data = { familyId: state.familyId,
     ownerUid: state.user.uid, rows, active: true,
     note: noteText, updatedAt: Date.now(), version: 1 };
@@ -15419,8 +15512,8 @@ async function writeLoanShareDoc(token, rows,
       { method: "PATCH", body: JSON.stringify({ fields }) });
     // Verify the Note really landed in the shared doc.
     const landed = body?.fields?.note?.stringValue;
-    if (landed === noteText) return { noteShared: true };
-    if (!noteText) return { noteShared: true };
+    if (landed === noteText) return { noteShared: true, note: noteText };
+    if (!noteText) return { noteShared: true, note: noteText };
     throw new Error("loan share note missing in write");
   } catch (e) {
     // Second route WITH the Note: Firestore SDK setDoc.
@@ -15428,7 +15521,7 @@ async function writeLoanShareDoc(token, rows,
       await withTimeout(fb.fsMod.setDoc(
         fb.fsMod.doc(fb.db, "loanShares", token), data),
         8000, "loan share write");
-      return { noteShared: true };
+      return { noteShared: true, note: noteText };
     } catch (e2) { /* fall through to rows-only */ }
     // Last resort: rows without the Note, so the link at
     // least updates — but report noteShared:false so the
@@ -15438,7 +15531,7 @@ async function writeLoanShareDoc(token, rows,
     delete retry.note;
     await restFetch(restDocUrl(["loanShares", token]),
       { method: "PATCH", body: JSON.stringify({ fields: retry }) });
-    return { noteShared: !noteText };
+    return { noteShared: !noteText, note: noteText };
   }
 }
 // v287: share sync is self-healing. The done-hash lives in
@@ -15459,7 +15552,8 @@ function scheduleLoanShareSync(rows,
     return;
   }
   const noteText = String(note || "").slice(0, 2000);
-  const hash = JSON.stringify({ rows, note: noteText });
+  const hash = JSON.stringify({ rows, note: noteText,
+    clear: !!opts.explicitNoteClear });
   if (!opts.force && hash === loanShareLastHash) {
     if (opts.onDone) opts.onDone(true);
     return;
@@ -15468,7 +15562,8 @@ function scheduleLoanShareSync(rows,
     loanShareRetryCount = 0; // explicit save: try again
   const waiters = loanSharePendingJob?.waiters || [];
   if (opts.onDone) waiters.push(opts.onDone);
-  loanSharePendingJob = { rows, note: noteText, hash, waiters };
+  loanSharePendingJob = { rows, note: noteText, hash, waiters,
+    explicitNoteClear: !!opts.explicitNoteClear };
   clearTimeout(loanShareSyncTimer);
   loanShareSyncTimer = setTimeout(runLoanShareSync,
     opts.force ? 0 : 900);
@@ -15482,10 +15577,16 @@ async function runLoanShareSync() {
   let ok = false;
   try {
     const res = await writeLoanShareDoc(
-      state.loanShareToken, job.rows, job.note);
+      state.loanShareToken, job.rows, job.note,
+      { explicitNoteClear: job.explicitNoteClear });
     ok = !!res?.noteShared;
     if (ok) {
-      loanShareLastHash = job.hash;
+      // Preserved Note may differ from this device's empty
+      // one — remember the written hash so it does not loop.
+      loanShareLastHash = res.note && res.note !== job.note
+        ? JSON.stringify({ rows: job.rows, note: res.note,
+            clear: false })
+        : job.hash;
       loanShareRetryHash = "";
       loanShareRetryCount = 0;
       if (/not shared|retrying/i.test(state.loanShareStatus || ""))
@@ -15575,7 +15676,9 @@ async function createLoanShareLink() {
       loanShareLastHash = JSON.stringify({ rows,
         note: String(state.loanShareNote || "").slice(0, 2000) });
     await fb.fsMod.setDoc(docRef("money", LOAN_SHARE_DOC_ID),
-      { token, note: String(state.loanShareNote || "").slice(0, 2000),
+      { token, ...(String(state.loanShareNote || "").trim()
+          ? { note: String(state.loanShareNote).slice(0, 2000) }
+          : {}),
         updatedAt: Date.now() }, { merge: true });
     state.loanShareStatus = res?.noteShared
       ? "Live view-only link — updates when Loan changes."
@@ -15628,7 +15731,7 @@ async function saveLoanShareNote() {
   // the shared doc — before, a note-stripped write still
   // showed Saved live while viewers never saw the Note.
   scheduleLoanShareSync(loanShareRows(computeAllMonths()), note, {
-    force: true,
+    force: true, explicitNoteClear: !note,
     onDone: (ok) => {
       if (String(state.loanShareNote || "").slice(0, 2000) !== note)
         return; // newer typing already queued
@@ -15805,13 +15908,25 @@ function loanShareViewerRows(raw) {
   // the shared link shows cash Pending / To settle 1,131.72
   // and gold only in the gold bar, even before the owner
   // app re-syncs the row. New marked rows are already cash.
+  const goldNetOf = (gold) => gold
+    ? Math.max(Number(gold.borrowValue) || 0,
+        (Number(gold.takenValue) || 0) -
+          (Number(gold.givenValue) || 0)) : 0;
   const separateGold = (pending, gold, marked) => {
     const book = Number(pending) || 0;
-    const goldNet = !marked && gold
-      ? Number(gold.borrowValue) || 0 : 0;
+    const goldNet = !marked ? goldNetOf(gold) : 0;
     if (!(goldNet > 0.004)) return book;
     const cash = cleanDecimal(book - goldNet);
     return book > 0.004 && cash < 0 ? 0 : cash;
+  };
+  // v288: old unmarked rows also carry gold inside the
+  // Taken/Given cells — separate those too, gold only in
+  // its bar. Marked rows are already cash-only.
+  const separateCell = (x, goldValue, marked) => {
+    const c = cell(x);
+    if (!c || marked || !(Number(goldValue) > 0.004)) return c;
+    const cash = cleanDecimal(c.amount - Number(goldValue));
+    return cash > 0.004 ? { ...c, amount: cash } : null;
   };
   if (!Array.isArray(raw)) return [];
   const cell = (x) => x && typeof x === "object" ? {
@@ -15827,8 +15942,10 @@ function loanShareViewerRows(raw) {
         (r[2] === null || typeof r[2] === "object")) {
       // v258 snapshot: [name, pending, taken, given, planned, gold]
       out.push({ name: String(r[0] || ""),
-        pending: separateGold(r[1], r[5], r[7]), taken: cell(r[2]),
-        given: cell(r[3]), planned: cell(r[4]),
+        pending: separateGold(r[1], r[5], r[7]),
+        taken: separateCell(r[2], r[5]?.takenValue, r[7]),
+        given: separateCell(r[3], r[5]?.givenValue, r[7]),
+        planned: cell(r[4]),
         gold: r[5] && typeof r[5] === "object" ? r[5] : null,
         plannedList: Array.isArray(r[6])
           ? r[6].map(cell).filter(Boolean) : [] });
@@ -15845,8 +15962,12 @@ function loanShareViewerRows(raw) {
       if (r.taken !== undefined || r.pending !== undefined)
         out.push({ name: String(r.name),
           pending: separateGold(r.pending, r.gold,
-            r.goldSeparate), taken: cell(r.taken),
-          given: cell(r.given), planned: cell(r.planned),
+            r.goldSeparate),
+          taken: separateCell(r.taken, r.gold?.takenValue,
+            r.goldSeparate),
+          given: separateCell(r.given, r.gold?.givenValue,
+            r.goldSeparate),
+          planned: cell(r.planned),
           plannedList: Array.isArray(r.plannedList)
             ? r.plannedList.map(cell).filter(Boolean) : [],
           gold: r.gold || null });
@@ -16570,7 +16691,11 @@ async function addLoanDetail(form, overrides = null) {
   const ym = monthKeyOf(date);
   const amount = parseAmountInput(get("amount"));
   const goldGrams = parseAmountInput(get("goldGrams"));
-  const goldRate = parseAmountInput(get("goldRate"));
+  let goldRate = parseAmountInput(get("goldRate"));
+  if (!(goldRate > 0) && goldGrams > 0 &&
+      parseAmountInput(get("goldAmountSar")) > 0)
+    goldRate = cleanDecimal(
+      parseAmountInput(get("goldAmountSar")) / goldGrams);
   const goldMakingPct = parseAmountInput(get("goldMakingPct")) || 0;
   const goldAmountSar = parseAmountInput(get("goldAmountSar"));
   const isGold = kind !== "rate-change" &&
