@@ -46,9 +46,11 @@ service cloud.firestore {
     function authEmail() {
       return signedIn() ? request.auth.token.get('email', '') : '';
     }
-    function emailVerified() {
-      return signedIn()
-        && request.auth.token.get('email_verified', false) == true;
+    // v302: no verification email. The owner adding /
+    // approving the exact email is the gate, so a signed-in
+    // account with that email is enough.
+    function hasAuthEmail() {
+      return signedIn() && authEmail() != '';
     }
     function validAccessTabs(t) {
       return t is map
@@ -142,9 +144,10 @@ service cloud.firestore {
             && get(/databases/$(database)/documents/invites/$(request.resource.data.lastJoinCode)).data.active == true
             && get(/databases/$(database)/documents/invites/$(request.resource.data.lastJoinCode)).data.expiresAt
                  > request.time.toMillis())
-        // v299 self-join with an owner-approved email grant
-        // (Groceries tab): verified email must match grant.
-        || (emailVerified()
+        // v299/v302 self-join with an owner-approved email
+        // grant (Groceries tab): signed-in email must match
+        // the grant exactly. No verification email.
+        || (hasAuthEmail()
             && changedOnly(['members', 'memberProfiles', 'lastAccessGrant'])
             && !(request.auth.uid in resource.data.members)
             && request.auth.uid in request.resource.data.members
@@ -193,12 +196,12 @@ service cloud.firestore {
       }
     }
 
-    // v299: owner-approved access by email. Owner adds an
-    // email + tabs (groceries/loan/dashboard); that person
-    // signs up with that email, sets their own password and
-    // verifies the email. Only owner or that email can read
-    // a grant. Requests: signed-in verified user asks, the
-    // named owner approves/rejects in Sharing.
+    // v299/v302: owner-approved access by email. Owner adds
+    // an email + tabs (groceries/loan/dashboard); that person
+    // signs up with that exact email and sets their own
+    // password — no verification email. Only owner or that
+    // email can read a grant. Requests: signed-in user asks,
+    // the named owner approves/rejects in Sharing.
     match /accessGrants/{grantId} {
       allow get, list: if signedIn()
         && (resource.data.ownerUid == request.auth.uid
@@ -223,7 +226,7 @@ service cloud.firestore {
       allow get, list: if signedIn()
         && (resource.data.ownerUid == request.auth.uid
             || resource.data.uid == request.auth.uid);
-      allow create: if emailVerified()
+      allow create: if hasAuthEmail()
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.email == authEmail()
         && request.resource.data.status == 'pending'
@@ -240,7 +243,7 @@ service cloud.firestore {
           && request.resource.data.status in ['approved', 'rejected'])
         // v301: requester may ask again after a rejection
         // (same doc id) — back to pending, nothing else moves.
-        || (emailVerified()
+        || (hasAuthEmail()
           && resource.data.uid == request.auth.uid
           && request.resource.data.uid == resource.data.uid
           && request.resource.data.email == authEmail()
@@ -256,16 +259,16 @@ service cloud.firestore {
             || resource.data.uid == request.auth.uid);
     }
 
-    // v250/v299: Loan/Dashboard shared summary link. Anyone WITH the
-    // token AND an owner-approved verified email can GET
-    // that one summary doc. No listing. Only the workspace
-    // owner creates/updates/deletes it.
+    // v250/v299/v302: Loan/Dashboard shared summary link.
+    // Anyone WITH the token AND an owner-approved email can
+    // GET that one summary doc. No listing. Only the
+    // workspace owner creates/updates/deletes it.
     match /loanShares/{token} {
-      // v299 approved-email only: owner, or a verified
-      // signed-in email the owner added for Loan/Dashboard.
+      // Approved-email only: owner, or a signed-in email the
+      // owner added for Loan/Dashboard. No verification email.
       allow get: if signedIn() && resource.data.active == true
         && (resource.data.ownerUid == request.auth.uid
-            || (emailVerified()
+            || (hasAuthEmail()
                 && authEmail() in resource.data.get('allowedEmails', [])));
       allow list: if false;
       allow create: if signedIn()

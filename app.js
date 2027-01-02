@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v301";
+const APP_VERSION = "v302";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -1767,12 +1767,6 @@ function installAuthListener() {
       const appUser = { uid: user.uid, username,
         email: user.email || "", emailVerified: !!user.emailVerified,
         displayName: user.displayName || "" };
-      if (needsEmailVerification(user)) {
-        state.user = null;
-        showVerifyGate();
-        return;
-      }
-      const act = $("#verify-actions"); if (act) act.hidden = true;
       if (loanShareTokenFromUrl(location.search, location.hash)) {
         state.user = appUser;
         loanShareViewerKey = "";
@@ -2905,14 +2899,16 @@ async function deleteDocById(collection, id) {
 
 
 // ============================================================
-//  v299: Face ID / PIN quick unlock, email-verified sign-up,
-//  owner-approved access by email, and My Will reference.
+//  v299: Face ID / PIN quick unlock, owner-approved access
+//  by email, and My Will reference. v302: NO verification
+//  email — an email the owner already added/approved opens
+//  its tabs as soon as that person signs up / signs in with
+//  that exact email and their own password.
 //  Quick unlock is a DEVICE lock over the signed-in Firebase
 //  session (WebAuthn platform authenticator = Face ID /
 //  fingerprint, or a salted PBKDF2 PIN hash). No password is
 //  stored on the device; signing out still needs the password.
 // ============================================================
-const VERIFY_REQUIRED_AFTER = Date.parse("2027-01-02T09:30:00Z");
 const ACCESS_TAB_DEFS = [
   ["groceries", "🛒 Groceries"], ["loan", "🤝 Loan"],
   ["dashboard", "📊 Dashboard"]];
@@ -2923,32 +2919,10 @@ function cleanAccessTabs(t) {
     dashboard: !!t?.dashboard };
 }
 const accessGrantId = (fid, email) => fid + "__" + normEmail(email);
-function needsEmailVerification(user) {
-  if (!user || DEMO_MODE) return false;
-  const email = normEmail(user.email);
-  if (!email || email.endsWith("@family.local")) return false;
-  if (user.emailVerified) return false;
-  const created = Date.parse(user.metadata?.creationTime || "");
-  return Number.isFinite(created) && created >= VERIFY_REQUIRED_AFTER;
-}
-function showVerifyGate(message) {
-  delete document.documentElement.dataset.shareView;
-  const box = $("#loan-share-view"); if (box) box.hidden = true;
-  $("#app-screen").hidden = true;
-  $("#login-screen").hidden = false;
-  const err = $("#login-error");
-  if (err) { err.textContent = message ||
-    "Check your email and tap the verification link, then continue.";
-    err.hidden = false; }
-  const act = $("#verify-actions"); if (act) act.hidden = false;
-  renderNet();
-}
-async function sendVerificationEmail(user) {
-  if (!user || !fb?.authMod?.sendEmailVerification) return false;
-  const url = location.origin + location.pathname + location.search + location.hash;
-  await fb.authMod.sendEmailVerification(user, { url });
-  return true;
-}
+// v302: verification email removed at the owner's request.
+// Owner approval (the exact email added in Sharing) is the
+// gate — no email link to tap, for new or existing accounts.
+function needsEmailVerification(user) { return false; }
 // ---- quick unlock storage (per user, this device only) ----
 const quickKey = (uid) => "fgQuickLock:" + uid;
 function quickConfig(uid) {
@@ -3310,10 +3284,11 @@ async function decideAccessRequest(req, approve, tabs) {
   toast(approve ? "Approved " + req.email + " ✓" : "Request rejected");
 }
 // A person the owner added by email joins Groceries by
-// themselves after sign-up + email verification — the
+// themselves after sign-up with that exact email — the
 // grant (checked in Firestore rules) is the approval.
+// v302: no verification email needed.
 async function claimGroceriesGrant(user) {
-  if (DEMO_MODE || !fb || !user?.email || !user.emailVerified) return;
+  if (DEMO_MODE || !fb || !user?.email) return;
   try {
     const { collection, query, where, getDocs, doc, updateDoc, arrayUnion } =
       fb.fsMod;
@@ -3377,9 +3352,9 @@ function accessControlHtml() {
   return `<div class="access-box">
     <div class="section-label" style="margin:0">🔐 Access by email</div>
     <small class="hint">Add the person's email and choose tabs. They sign up
-      with that exact email, set their own password, verify the email — then
-      only those tabs open. Groceries only = they open the app, not the
-      Loan/Dashboard link. Requests from the link arrive here under
+      with that exact email and set their own password — no verification
+      email — then only those tabs open. Groceries only = they open the app,
+      not the Loan/Dashboard link. Requests from the link arrive here under
       ⏳ Waiting approval.</small>
     ${state.accessError ? `<small class="hint">${esc(state.accessError)}
       <button type="button" class="btn btn-small" data-access-retry>Retry</button></small>` : ""}
@@ -4674,9 +4649,9 @@ async function handleLogin(event) {
     const email = cleaned.includes("@") ? cleaned : cleaned + "@family.local";
     if (state.authMode === "signup") {
       // v299 good-format sign-up: full name + real email +
-      // own password, then email verification approval.
-      // Shared tabs also need the owner to add/approve
-      // that exact email (Sharing > Access by email).
+      // own password. v302: no verification email — shared
+      // tabs open when the owner has added/approved that
+      // exact email (Sharing > Access by email).
       const name = $("#signup-name")?.value.trim() || "";
       if (name.length < 2) {
         errorEl.textContent = "Enter your full name.";
@@ -4710,9 +4685,7 @@ async function handleLogin(event) {
         setExplicitWorkspace(cred.user.uid, cred.user.uid);
         try { sessionStorage.setItem(
           "fgJustSignedUp:" + cred.user.uid, "1"); } catch (e) {}
-        await sendVerificationEmail(cred.user);
-        showVerifyGate("Account created. We sent a verification email to " +
-          email + " — tap the link in that email, then continue here.");
+        toast("Account created ✓ — opening your approved tabs…");
       }
     } else {
       await fb.authMod.signInWithEmailAndPassword(fb.auth, email, password);
@@ -17002,9 +16975,9 @@ function loanShareSectionHtml(all) {
     <div class="section-label">👁️ Aafir's Shared Summary ·
       Loan · Dashboard</div>
     <small class="hint">Approved email only — add people here or in
-      👥 Sharing. They sign up with that exact email, set their
-      own password and verify it. A request from the link goes
-      to 👥 Sharing → ⏳ Waiting approval.</small>
+      👥 Sharing. They sign up with that exact email and set their
+      own password — no verification email. A request from the link
+      goes to 👥 Sharing → ⏳ Waiting approval.</small>
     ${isOwner() ? loanSharePeopleHtml() : ""}
     ${loanShareTableHtml(rows)}
     <div class="loan-share-note-label">✍️ Note</div>
@@ -17318,11 +17291,6 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
     const ownerUid = q.get("owner") || "";
     const u = authCurrentUser;
     if (!u) return;
-    if (!u.emailVerified && validEmail(u.email)) {
-      showVerifyGate("Verify your email first — tap the link we sent to " +
-        u.email + ", then open this shared link again.");
-      return;
-    }
     if (!familyId || !ownerUid) {
       toast("This old link cannot send a request — ask the owner to copy the new approved link from Loan tab.");
       return;
@@ -17339,7 +17307,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       reqBtn.disabled = true;
     } catch (e) { console.error(e);
       toast(e?.code === "permission-denied"
-        ? "Request could not send — verify your email first, then try again."
+        ? "Request could not send — sign in with your email, then try again."
         : "Request could not send — check connection."); }
   };
   box.querySelector("[data-share-face]")?.addEventListener("click", setupFaceId);
@@ -17557,7 +17525,8 @@ function loanShareViewerBoot() {
     const u = fb.auth.currentUser || authCurrentUser;
     if (!u) {
       // Approved person signs in / signs up with the email
-      // the owner added, sets their own password, verifies.
+      // the owner added and sets their own password.
+      // v302: no verification email.
       const box = $("#loan-share-view"); if (box) box.hidden = true;
       delete document.documentElement.dataset.shareView;
       showLogin();
@@ -17566,26 +17535,8 @@ function loanShareViewerBoot() {
         "Shared summary — sign in with the email the owner approved";
       return;
     }
-    if (needsEmailVerification(u)) { showVerifyGate(); return; }
-    // v301: shared rules need a VERIFIED email even for an
-    // older account (Selma) — reload once in case she just
-    // verified, else show Resend / I verified instead of a
-    // silent "not approved".
-    if (validEmail(u.email) && !u.emailVerified &&
-        !loanShareViewerBoot._verifyChecked) {
-      loanShareViewerBoot._verifyChecked = true;
-      u.reload().then(() => u.getIdToken(true)).then(() => {
-        loanShareViewerKey = ""; loanShareViewerBoot();
-      }).catch(() => showVerifyGate(
-        "Verify your email first — tap the link we sent to " +
-        u.email + ", then open this shared link again."));
-      return;
-    }
-    if (validEmail(u.email) && !u.emailVerified) {
-      showVerifyGate("Verify your email first — tap the link we sent to " +
-        u.email + ", then open this shared link again.");
-      return;
-    }
+    // v302: no verification email — an owner-approved
+    // exact email opens its tabs straight after sign-in.
     if (quickEnabled(u.uid) && !quickUnlocked(u.uid)) {
       showQuickLock(u, () => {
         loanShareViewerKey = "";
@@ -20503,38 +20454,6 @@ async function boot() {
   syncVersionVisibility();
   $("#login-form").addEventListener("submit", handleLogin);
   bindQuickLock();
-  $("#verify-resend")?.addEventListener("click", async () => {
-    try {
-      await ensureFirebaseReady();
-      const u = fb.auth.currentUser;
-      if (!u) { toast("Sign in first, then resend."); return; }
-      await sendVerificationEmail(u);
-      toast("Verification email sent ✓");
-    } catch (e) { toast("Could not send — wait a minute and try again."); }
-  });
-  $("#verify-continue")?.addEventListener("click", async () => {
-    try {
-      await ensureFirebaseReady();
-      const u = fb.auth.currentUser;
-      if (!u) { toast("Sign in first."); return; }
-      await u.reload();
-      await u.getIdToken(true);
-      if (needsEmailVerification(u)) {
-        showVerifyGate("Email not verified yet — tap the link in your email first.");
-        return;
-      }
-      $("#verify-actions").hidden = true;
-      authCurrentUser = u;
-      const appUser = { uid: u.uid,
-        username: u.displayName || (u.email || "").split("@")[0],
-        email: u.email || "", emailVerified: true,
-        displayName: u.displayName || "" };
-      if (loanShareTokenFromUrl(location.search, location.hash)) {
-        state.user = appUser; loanShareViewerKey = "";
-        loanShareViewerBoot();
-      } else enterApp(appUser);
-    } catch (e) { toast("Could not check verification — try again."); }
-  });
   $("#demo-button").addEventListener("click", () => {
     localStorage.setItem("familyGroceriesDemoUser", "demo");
     enterApp({ uid: "demo", username: "demo" });
@@ -20645,7 +20564,7 @@ async function boot() {
       : "Create account";
     const sub = $("#login-mode-sub");
     if (sub) sub.textContent = signup
-      ? "Create account — verify your email, owner approves shared tabs"
+      ? "Create account — owner-approved email opens shared tabs"
       : (loanShareTokenFromUrl(location.search, location.hash)
           ? "Sign in with the email the owner approved"
           : "Sign in");
