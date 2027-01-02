@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v323";
+const APP_VERSION = "v324";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2826,6 +2826,12 @@ function membershipButtonLabel(m) {
 // otherwise both phones show "My workspace 👑 Owner" and neither
 // sees the other's list.
 function sharedWorkspaceBannerHtml() {
+  // v324: in the shared workspace say whose shared tabs
+  // these are — only the given tabs, View/Edit as given.
+  // Own budget shows every tab with full access instead.
+  if (!DEMO_MODE && inSharedWorkspace())
+    return `<div class="card" role="status">
+      <strong>${esc(sharedTabsTitle())}</strong></div>`;
   if (state.workspaceNotice) return `<div class="card" role="status">
     <strong>🏠 ${esc(state.workspaceNotice)}</strong>
     <div class="form-row" style="margin-top:8px">
@@ -3028,6 +3034,30 @@ const SHARED_COPY_TABS = ["groceries", "petrol", "money",
 // email (— / 👁 View / ✏️ Edit). Old grants have no modes:
 // Groceries was Edit, Loan/Dashboard/Will were View only.
 const ACCESS_MODE_LABEL = { view: "👁 View", edit: "✏️ Edit" };
+// v324: shared vs own access are different. OWN budget
+// (their uid workspace, role owner) = full access, every
+// tab modify from the beginning. AAFIR SHARED tabs (grant
+// workspace) = ONLY the tabs given to that email, View or
+// Edit as given. Recipient-facing names never say
+// "Modified": Modified Loan shows as 🤝 Loan (same name
+// as original Loan — with Selma original, without
+// Selma/Other modified) and Modified Summary as
+// 📊 Summary. Only the owner sees the real Modified
+// names, in 👥 Sharing / his own top tab bar.
+const SHARED_TAB_LABELS = { modifiedLoan: "🤝 Loan",
+  modifiedSummary: "📊 Summary" };
+const sharedTabLabel = (k, label) =>
+  SHARED_TAB_LABELS[k] || label;
+function sharedOwnerLabel() {
+  const prof = state.memberProfiles?.[state.ownerUid] || {};
+  let name = String(prof.username || prof.displayName ||
+    (prof.email || "").split("@")[0] || "").trim();
+  if (!name || name.toLowerCase() === "swatchat4" ||
+      state.familyId === DEFAULT_FAMILY_ID) name = "Aafir";
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+const sharedTabsTitle = () =>
+  "🤝 " + sharedOwnerLabel() + " shared tabs";
 // v319: same link, two places. The sharing link / app
 // link opens the tabs selected for that email; the same
 // person can also tap My own budget and build THEIR OWN
@@ -4102,7 +4132,8 @@ function cleanModifiedSummary(raw) {
       .map((i) => ({ label: String(i.label).slice(0, 80),
         budget: num(i.budget), actual: num(i.actual) })) };
 }
-function modifiedSummaryHtml(data, ownerManage = false) {
+function modifiedSummaryHtml(data, ownerManage = false,
+    recipient = false) {
   const d = ownerManage ? modifiedSummaryData()
     : cleanModifiedSummary(data);
   const picked = modifiedSummaryItems();
@@ -4176,7 +4207,8 @@ function modifiedSummaryHtml(data, ownerManage = false) {
   return `<div class="msum">
     <div class="msum-hero">
       <div class="msum-hero-text">
-        <div class="share-sum-head">📊 Modified Summary</div>
+        <div class="share-sum-head">${recipient
+          ? "📊 Summary" : "📊 Modified Summary"}</div>
         <div class="msum-month">${esc(d?.monthLabel || "")}</div>
       </div>
       <div class="msum-ring${left < -0.004 ? " over" : ""}"
@@ -4614,7 +4646,9 @@ function accessTabsInputsHtml(prefix, tabs) {
         data-access-all="${prefix}:">Clear</button>
     </span>${group("👑 Owner original tabs",
       ORIGINAL_ACCESS_TABS)}${group(
-      "🔗 Modified sharing tabs", MODIFIED_ACCESS_TABS)}</span>`;
+      "🔗 " + sharedOwnerLabel() +
+        " shared tabs · Modified (owner only)",
+      MODIFIED_ACCESS_TABS)}</span>`;
 }
 function readAccessTabs(prefix) {
   const modes = {}, out = {};
@@ -4630,7 +4664,8 @@ function accessTabsSummary(tabs) {
   const t = accessTabsWithModes(tabs);
   const names = ACCESS_TAB_DEFS.filter(([k]) => t[k])
     .map(([k, label]) =>
-      label + " " + ACCESS_MODE_LABEL[t.modes[k]]).join(" · ");
+      sharedTabLabel(k, label) + " " +
+      ACCESS_MODE_LABEL[t.modes[k]]).join(" · ");
   return names || "No tabs";
 }
 // v306: ONE people list. Actual workspace editors (e.g.
@@ -5787,7 +5822,7 @@ function previewView() {
     `<button type="button" role="tab"
       aria-selected="${tab === key}"
       class="share-tab${tab === key ? " selected" : ""}"
-      data-preview-tab="${key}">${label}
+      data-preview-tab="${key}" title="${label}">${sharedTabLabel(key, label)}
       <small>${ACCESS_MODE_LABEL[tabs.modes[key]]}</small></button>`;
   let body = `<p class="hint">No tabs</p>`;
   if (tab === "groceries") body = previewGroceriesHtml();
@@ -5800,11 +5835,12 @@ function previewView() {
         ?.ownerTabs : null),
       tabs.modes[tab] === "edit", true);
   } else if (tab === "modifiedLoan") {
-    // Modified Loan: Pending Loan Summary, no Note.
-    body = `<div class="share-sum-head">🤝 Modified Loan</div>` +
+    // Recipient sees 🤝 Loan (no Selma/Other); real
+    // Modified name is owner-only (tab title tooltip).
+    body = `<div class="share-sum-head">🤝 Loan</div>` +
       loanShareTableHtml(loanShareRows(computeAllMonths()));
   } else if (tab === "modifiedSummary") {
-    body = modifiedSummaryHtml(null, true);
+    body = modifiedSummaryHtml(null, true, true);
   }
   const who = person
     ? (person.username || person.email || "Editor") +
@@ -5825,11 +5861,12 @@ function previewView() {
     <div class="loan-share-view-card preview-card">
       <h1>${tab === "groceries"
         ? "🛒 Groceries &amp; Dine Out"
-        : "🤝 Aafir's Shared Summary"}</h1>
+        : esc(sharedTabsTitle())}</h1>
       <p class="hint">✓ ${esc(who)}</p>
       ${keys.length ? `<div class="share-tabs" role="tablist">
         ${ACCESS_TAB_DEFS.filter(([k]) => tabs[k])
-          .map(([k, label]) => tabBtn(k, label)).join("")}
+          .map(([k, label]) =>
+          tabBtn(k, sharedTabLabel(k, label))).join("")}
       </div>` : ""}
       ${body}
     </div>
@@ -6005,10 +6042,10 @@ function sharePanelHtml() {
       style="flex-wrap:wrap">
       <button type="button" class="btn btn-small ${
         inSharedTabs ? "" : "btn-ghost"}"
-        data-open-shared-tabs>${inSharedTabs ? "● " : ""}🤝 Shared tabs</button>
+        data-open-shared-tabs>${inSharedTabs ? "● " : ""}${esc(sharedTabsTitle())}</button>
       <button type="button" class="btn btn-small ${
         inOwnBudget ? "" : "btn-ghost"}"
-        data-open-own-budget>${inOwnBudget ? "● " : ""}🏠 My own budget</button>
+        data-open-own-budget>${inOwnBudget ? "● " : ""}🏠 My own budget · full access</button>
     </div>` : "";
   return `<div class="share-window-backdrop" data-share-backdrop>
    <div class="card form-grid share-panel share-window" role="dialog"
@@ -8849,7 +8886,10 @@ function modifiedLoanView() {
     ? loanShareRows(computeAllMonths())
     : (cleanOwnerTabs(state.sharedGrant?.ownerTabs)
         ?.modifiedLoan?.rows || []);
-  return `<div class="card"><div class="share-sum-head">🤝 Modified Loan</div>${
+  // Owner (own budget) sees real name; shared recipient
+  // sees 🤝 Loan only — without Selma/Other either way.
+  return `<div class="card"><div class="share-sum-head">${isOwner()
+      ? "🤝 Modified Loan" : "🤝 Loan"}</div>${
     state.moneyLoaded || rows.length
       ? loanShareTableHtml(rows)
       : `<p class="hint">Loading…</p>`}</div>`;
@@ -8859,7 +8899,7 @@ function modifiedSummaryView() {
     : cleanOwnerTabs(state.sharedGrant?.ownerTabs)
         ?.modifiedSummary;
   return `<div class="card">${modifiedSummaryHtml(data,
-    isOwner())}</div>`;
+    isOwner(), !isOwner())}</div>`;
 }
 
 // ============================================================
@@ -8906,6 +8946,15 @@ function render(opts) {
   const topSection = (state.section === "groceries" ||
     state.section === "dineout") ? "food" : state.section;
   $$("[data-section]").forEach((b) => {
+    // v324: recipient top bar never says Modified —
+    // 🤝 Loan / 📊 Summary. Owner own bar keeps the
+    // real Modified names only he knows.
+    if (b.dataset.section === "modifiedLoan")
+      b.textContent = isOwner()
+        ? "🤝 Modified Loan" : "🤝 Loan";
+    if (b.dataset.section === "modifiedSummary")
+      b.textContent = isOwner()
+        ? "📊 Modified Summary" : "📊 Summary";
     b.hidden = !isOwner() && (b.dataset.section ===
         "dashboard" || b.dataset.section === "preview" ||
       !canViewSection(b.dataset.section));
@@ -18928,7 +18977,7 @@ function loanShareWillHtml(editable) {
 }
 function renderLoanShareViewer(rows, updatedAt, message, note,
     shared, accessTabs) {
-  document.title = "Aafir's Shared Summary";
+  document.title = sharedTabsTitle();
   // v299: approved-email only. Login/app stay in the DOM
   // (hidden) so sign-in, sign-up and Face ID/PIN work here.
   document.documentElement.dataset.shareView = "1";
@@ -18986,11 +19035,12 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
     vStatus !== "checking" && vStatus !== "";
   const body = message ? `<p class="hint">${esc(message)}</p>`
     : tab === "modifiedLoan"
-      ? `<div class="share-sum-head">🤝 Modified Loan</div>` +
+      ? `<div class="share-sum-head">🤝 Loan</div>` +
         loanShareTableHtml(rows)
       : tab === "modifiedSummary"
         ? modifiedSummaryHtml(
-            loanShareViewerAccess?.ownerTabs?.modifiedSummary)
+            loanShareViewerAccess?.ownerTabs?.modifiedSummary,
+            false, true)
       : tab === "will"
         ? loanShareWillHtml(tabs.modes.will === "edit")
       : OWNER_COPY_TABS.includes(tab)
@@ -18999,7 +19049,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
             tabs.modes[tab] === "edit", false)
       : `<p class="hint">—</p>`;
   box.innerHTML = `<div class="loan-share-view-card">
-    <h1>🤝 Aafir's Shared Summary</h1>
+    <h1>${esc(sharedTabsTitle())}</h1>
     ${approvedLine}
     ${message ? "" : `<div class="share-tabs" role="tablist">
       ${ACCESS_TAB_DEFS.filter(([k]) =>
