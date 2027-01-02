@@ -1,4 +1,6 @@
-# Our Family Basket — v309 (login: select Email / Face ID / PIN, no remarks)
+# Our Family Basket — v310 (login font colour clearly visible)
+
+> **v310:** **Login font colour fixed — clearly visible in Dark and White.** The Email / Face ID / PIN selector was white text on a light grey background in Dark theme (undefined colour variable); now every login and lock-screen text is pinned with explicit high-contrast colours in both themes — title, labels, selector tabs (selected/unselected/disabled), typed email/password/PIN, placeholders, autofill, Sign up and error text, owner and shared alike. Amounts/equations/rules unchanged.
 
 > **v309:** **Login — select ONE way, not all together.** Login page and lock screen (owner + shared) now have an **✉️ Email · Face ID · PIN** selector; only the selected panel shows. Face ID set up → Face panel selected and Face ID opens by itself (no passkey click); PIN only → PIN panel; neither → Email. Tapping another way switches panels; a tapped choice is never overridden. **No remarks/descriptions** on the login page, Settings quick login, Sharing tab/cards, People & tabs, My Will tab, Loan shared section or shared summary — labels, names, status and buttons only (short status/errors kept). Amounts/equations/rules unchanged.
 

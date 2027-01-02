@@ -3937,3 +3937,42 @@ form[data-loan-kind="gold"] .loan-f-grams input{font-size:1.15rem;font-weight:90
 .login-method-user:empty{display:none}
 .quick-lock-card .login-methods{margin:14px 0 0}
 .quick-lock-card .login-method-panel{margin-top:14px}
+
+/* v310: login font colour — clearly visible in BOTH themes.
+   Root cause: the v309 Email/Face ID/PIN selector used an
+   undefined --surface-muted, so it fell back to a light grey
+   background in Dark theme while its text was white. This
+   final layer pins every login/lock surface + font pairing
+   with explicit colours (owner + shared, login + lock). */
+.login-card,.quick-lock-card{background:#ffffff!important;color:#111827!important;border:1.5px solid #94a3b8}
+.login-card h1,.quick-lock-card h2,.login-card label,.quick-lock-card label,
+.login-card .field,.quick-lock-card .field{color:#111827!important}
+.login-sub,.login-net,.login-method-user{color:#334155!important}
+.login-methods{background:#e2e8f0!important;border-color:#94a3b8!important}
+.login-methods button{background:transparent!important;color:#111827!important;opacity:1}
+.login-methods button.selected{background:linear-gradient(120deg,#1d4ed8,#0f766e)!important;color:#ffffff!important}
+.login-methods button:disabled{color:#475569!important;opacity:.85}
+.login-card input,.quick-lock-card input{background:#fff7e6!important;color:#111827!important;-webkit-text-fill-color:#111827;caret-color:#111827;border-color:#b45309!important}
+.login-card input::placeholder,.quick-lock-card input::placeholder{color:#5b4a1f!important;opacity:1}
+.login-card input:focus,.quick-lock-card input:focus{background:#ffffff!important;color:#111827!important;-webkit-text-fill-color:#111827;border-color:#1d4ed8!important}
+.login-card input:-webkit-autofill,.quick-lock-card input:-webkit-autofill{-webkit-text-fill-color:#111827!important;box-shadow:inset 0 0 0 1000px #fff7e6!important;caret-color:#111827}
+.login-card .btn-ghost,.quick-lock-card .btn-ghost{background:#ffffff!important;color:#111827!important;border-color:#64748b!important}
+.login-card .btn-primary,.quick-lock-card .btn-primary{color:#ffffff!important}
+.login-card .form-error,.quick-lock-card .form-error{color:#be123c!important}
+html[data-theme="dark"] .login-card,html[data-theme="dark"] .quick-lock-card{background:#2a3242!important;color:#ffffff!important;border-color:#64748b}
+html[data-theme="dark"] .login-card h1,html[data-theme="dark"] .quick-lock-card h2,
+html[data-theme="dark"] .login-card label,html[data-theme="dark"] .quick-lock-card label,
+html[data-theme="dark"] .login-card .field,html[data-theme="dark"] .quick-lock-card .field{color:#ffffff!important}
+html[data-theme="dark"] .login-sub,html[data-theme="dark"] .login-net,
+html[data-theme="dark"] .login-method-user{color:#e2e8f0!important}
+html[data-theme="dark"] .login-methods{background:#111827!important;border-color:#64748b!important}
+html[data-theme="dark"] .login-methods button{background:transparent!important;color:#ffffff!important;opacity:1}
+html[data-theme="dark"] .login-methods button.selected{background:linear-gradient(120deg,#1d4ed8,#0f766e)!important;color:#ffffff!important}
+html[data-theme="dark"] .login-methods button:disabled{color:#cbd5e1!important;opacity:.85}
+html[data-theme="dark"] .login-card input,html[data-theme="dark"] .quick-lock-card input{background:#111827!important;color:#ffffff!important;-webkit-text-fill-color:#ffffff;caret-color:#ffffff;border-color:#fcd34d!important}
+html[data-theme="dark"] .login-card input::placeholder,html[data-theme="dark"] .quick-lock-card input::placeholder{color:#cbd5e1!important;opacity:1}
+html[data-theme="dark"] .login-card input:focus,html[data-theme="dark"] .quick-lock-card input:focus{background:#1f2937!important;color:#ffffff!important;-webkit-text-fill-color:#ffffff;border-color:#93c5fd!important}
+html[data-theme="dark"] .login-card input:-webkit-autofill,html[data-theme="dark"] .quick-lock-card input:-webkit-autofill{-webkit-text-fill-color:#ffffff!important;box-shadow:inset 0 0 0 1000px #111827!important;caret-color:#ffffff}
+html[data-theme="dark"] .login-card .btn-ghost,html[data-theme="dark"] .quick-lock-card .btn-ghost{background:#111827!important;color:#ffffff!important;border-color:#94a3b8!important}
+html[data-theme="dark"] .login-card .btn-primary,html[data-theme="dark"] .quick-lock-card .btn-primary{color:#ffffff!important}
+html[data-theme="dark"] .login-card .form-error,html[data-theme="dark"] .quick-lock-card .form-error{color:#fda4af!important}
