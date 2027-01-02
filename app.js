@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v338";
+const APP_VERSION = "v339";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2668,6 +2668,7 @@ function ensureMoneySubscription() {
       // shared doc from current state before returning.
       // Hash dedupe in scheduleLoanShareSync stops rewrites.
       maybeLoanShareSyncFromMoneySnapshot(snap);
+      if (isOwner()) void syncWillToGrants();
       return;
     }
     const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID) ||
@@ -2772,6 +2773,9 @@ function ensureMoneySubscription() {
     // a plain stale boot-cache snapshot does not (it could
     // regress the shared doc before the server snapshot).
     maybeLoanShareSyncFromMoneySnapshot(snap);
+    // v339: Money arriving after the access list must
+    // still fill Bank/Loan in each Will grant copy.
+    if (isOwner()) void syncWillToGrants();
     if (state.accessSyncPending && state.loanShareToken &&
         state.accessLoadedFor === fid) {
       state.accessSyncPending = false;
@@ -4376,7 +4380,12 @@ async function saveAccessGrant(email, tabs, opts = {}) {
   // v336: load the vault first — giving Will access
   // before opening My Will used to write an EMPTY
   // copy, so the access person saw nothing.
-  if (tabs.will) await ensureWillLoaded();
+  if (tabs.will) {
+    await ensureWillLoaded();
+    const auto = willAutoSnapshot();
+    if (auto && state.will)
+      state.will = { ...state.will, auto };
+  }
   const existingGrant = (state.accessGrants || [])
     .find((g) => normEmail(g.email) === email);
   const grantDoc = { familyId: state.familyId,
@@ -4705,6 +4714,27 @@ function bindModifiedSummary() {
     });
 }
 
+// v339: Bank balances for shared copies / My Will.
+// loanShareSharedData() returns {} since v318 (no shared
+// Dashboard), so reading bank from it gave EVERY recipient
+// empty accounts — Will showed Bank "—" and Loan "—" when
+// the grant copy was written before Money loaded. Build
+// bank directly from the accounts; null until ready so a
+// not-ready snapshot never overwrites real balances.
+function bankSnapshot() {
+  if (!accountsReady()) return null;
+  return { accounts: accountList().map((a) => {
+      const bal = accountBalance(a);
+      return { name: a.name, emoji: a.emoji || "🏦",
+        currency: a.currency || "SAR",
+        balance: round2(bal),
+        sar: round2(a.currency === "LKR"
+          ? slSarEquivalent(bal) : bal) };
+    }),
+    totalInHand: round2(inHandTotal() || 0),
+    tally: tallyVariance(),
+    rate: round2(slRate()) };
+}
 // v314: Petrol / Money / Bank shared copies (totals only).
 function ownerTabsSnapshot(existing) {
   const cur = currentMonthKey();
@@ -4749,10 +4779,10 @@ function ownerTabsSnapshot(existing) {
       endBudget: round2(c[5]?.budget || 0),
       endActual: round2(c[5]?.actual || 0),
       note: note("money") },
-    bank: { accounts: shared.bank?.accounts || [],
-      totalInHand: shared.bank?.totalInHand || 0,
-      tally: shared.dashboard?.tally ?? null,
-      rate: shared.bank?.rate || 0, note: note("bank") },
+    bank: { ...(bankSnapshot() ||
+        cleanOwnerTabs(existing)?.bank ||
+        { accounts: [], totalInHand: 0, tally: null,
+          rate: 0 }), note: note("bank") },
     modifiedSummary: modifiedSummaryData(all),
     modifiedLoan: { rows: loanShareRows(all).slice(0, 100) },
     modifiedLoanNoSelma: { rows:
@@ -4928,7 +4958,8 @@ function willAutoSnapshot() {
   if (!state.moneyLoaded && !DEMO_MODE) return null;
   try {
     const snap = ownerTabsSnapshot(null);
-    return cleanWillAuto({ bank: snap.bank,
+    return cleanWillAuto({
+      bank: snap.bank?.accounts?.length ? snap.bank : null,
       loan: snap.loan, updatedAt: Date.now() });
   } catch (e) { return null; }
 }
@@ -5144,8 +5175,24 @@ async function fetchReleasedWillVault(familyId, quiet) {
   } catch (e) { if (!quiet) console.warn("will vault", e);
     return null; }
 }
+let willSyncInFlight = false;
+let willSyncQueued = false;
 async function syncWillToGrants() {
   if (DEMO_MODE || !fb || !isOwner() || !state.familyId) return;
+  // v339: Money snapshots now trigger this too — never
+  // run two grant syncs at once; queue one rerun instead.
+  if (willSyncInFlight) { willSyncQueued = true; return; }
+  willSyncInFlight = true;
+  try { await syncWillToGrantsInner(); }
+  finally {
+    willSyncInFlight = false;
+    if (willSyncQueued) {
+      willSyncQueued = false;
+      void syncWillToGrants();
+    }
+  }
+}
+async function syncWillToGrantsInner() {
   await ensureWillLoaded();
   if (state.willLoadedDone !== willLoadKey()) return;
   // Owner alert: someone tapped Confirmed passed away.
@@ -5161,7 +5208,13 @@ async function syncWillToGrants() {
       "within 24 hours.", 12000);
   }
   // Keep bank/loan fully-shown copy current in the vault.
-  const auto = willAutoSnapshot();
+  // v339: a not-ready bank (null) keeps the last real
+  // balances instead of blanking the recipient's Will.
+  const freshAuto = willAutoSnapshot();
+  const oldAuto = cleanWillAuto(state.will?.auto);
+  const auto = freshAuto ? { ...freshAuto,
+    bank: freshAuto.bank || oldAuto?.bank || null,
+    loan: freshAuto.loan || oldAuto?.loan || null } : null;
   if (auto && JSON.stringify({ ...auto, updatedAt: 0 }) !==
       JSON.stringify({ ...(cleanWillAuto(state.will?.auto) ||
         {}), updatedAt: 0 })) {
@@ -5185,11 +5238,15 @@ async function syncWillToGrants() {
     } catch (e) { console.warn("will instant", e); }
   }
   const snap = willShareSnapshot();
-  const key = JSON.stringify(snap);
   const targets = (state.accessGrants || []).filter((g) =>
     g.tabs?.will &&
     JSON.stringify(cleanWillShare(g.will) || {}) !==
       JSON.stringify(cleanWillShare(snap) || {}));
+  // v339: key includes WHO still needs it — before, a
+  // person added after an earlier sync in the same owner
+  // session was skipped forever (blank Will for them).
+  const key = JSON.stringify(snap) + "|" +
+    targets.map((g) => normEmail(g.email)).join(",");
   if (!targets.length || key === willGrantSyncKey) return;
   willGrantSyncKey = key;
   for (const g of targets) {
