@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v270";
+const APP_VERSION = "v271";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -13270,6 +13270,8 @@ async function fetchMalabar22k() {
 async function applyMalabarRate(rate, at) {
   // Latest gold record per person only — one write per
   // person, and only when the rate actually changed.
+  // v271: writes goldRateNow ONLY — the fixed transaction
+  // rate (goldRateBorrow) and amount are never touched.
   const byPerson = new Map();
   for (const e of loanDetailRecords()) {
     if (!(e.currency === "GOLD" || Number(e.goldGrams) > 0) ||
@@ -13331,6 +13333,33 @@ function maybeRefreshMalabarRate(force = false) {
   })();
   return malabarFetchInFlight;
 }
+// v271: gold rate at Taken/Given time is FIXED on that
+// record (goldRateBorrow) — Malabar auto never overwrites
+// it; Malabar rate only calculates the CURRENT value.
+// Making charge % is included in the Actual value:
+// Actual = grams x fixed rate x (1 + making % / 100),
+// and current = grams owed x Malabar now x (1 + making %).
+function goldMakingPctOf(e) {
+  const pct = Number(e?.goldMakingPct);
+  return Number.isFinite(pct) && pct > 0 ? cleanDecimal(pct) : 0;
+}
+function goldActualValue(grams, rate, pct) {
+  return cleanDecimal((Number(grams) || 0) * (Number(rate) || 0) *
+    (1 + (Number(pct) || 0) / 100));
+}
+function goldMakingLabel(pct) {
+  return Number(pct) > 0 ? ` +${fmtInputDecimal(pct)}%` : "";
+}
+function goldCurrentRateFor(e) {
+  const auto = malabarCachedRate();
+  const manualFresh = e?.goldRateSource === "manual" &&
+    Date.now() - (Number(e.goldRateAt) || 0) < 24 * 60 * 60 * 1000;
+  if (auto && !manualFresh &&
+      (auto.at >= (Number(e?.goldRateAt) || 0) ||
+        !(Number(e?.goldRateNow) > 0))) return auto.rate;
+  return Number(e?.goldRateNow) || Number(e?.goldRateBorrow) ||
+    Number(e?.rateUsed) || 0;
+}
 function loanGoldSummary(person) {
   const me = String(person).toLowerCase();
   const recs = loanDetailRecords().filter((e) =>
@@ -13338,23 +13367,29 @@ function loanGoldSummary(person) {
     (e.currency === "GOLD" || Number(e.goldGrams) > 0) &&
     e.kind !== "rate-change");
   if (!recs.length) return null;
-  let grams = 0, borrowValue = 0, rateNow = 0, latest = null;
+  let grams = 0, baseValue = 0, borrowValue = 0, pctGrams = 0,
+    rateNow = 0, latest = null;
   for (const e of recs) {
     const g = Number(e.goldGrams) ||
       (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
+    // Fixed transaction rate — never the Malabar rate now.
     const rate = Number(e.goldRateBorrow) || Number(e.rateUsed) || 0;
+    const pct = goldMakingPctOf(e);
     if (Number(e.goldRateNow) > 0 &&
         (!latest || (e.date || 0) >= (latest.date || 0))) {
       latest = e; rateNow = Number(e.goldRateNow);
     }
     if (e.status === "forecast") continue; // planned, not owed yet
-    if (e.kind === "repayment") {
-      grams -= g; borrowValue -= g * rate;
-    } else { grams += g; borrowValue += g * rate; }
+    const sign = e.kind === "repayment" ? -1 : 1;
+    grams += sign * g;
+    baseValue += sign * g * rate;
+    borrowValue += sign * goldActualValue(g, rate, pct);
+    pctGrams += sign * g * pct;
   }
   grams = cleanDecimal(grams);
   if (!(grams > 0.0005)) return null;
-  const borrowRate = borrowValue > 0 ? borrowValue / grams : 0;
+  const borrowRate = baseValue > 0 ? baseValue / grams : 0;
+  const makingPct = cleanDecimal(Math.max(0, pctGrams / grams));
   if (!(rateNow > 0)) rateNow = borrowRate;
   // v262: automatic Malabar 22K rate wins when it is newer
   // than the record's stored rate (or the record has none),
@@ -13368,10 +13403,13 @@ function loanGoldSummary(person) {
     rateNow = auto.rate; rateAuto = true; rateAt = auto.at;
   }
   maybeRefreshMalabarRate(); // stale-check only; no storm
-  const valueNow = cleanDecimal(grams * rateNow);
+  const valueNowBase = cleanDecimal(grams * rateNow);
+  const valueNow = goldActualValue(grams, rateNow, makingPct);
   return { grams, borrowRate: cleanDecimal(borrowRate),
+    baseValue: cleanDecimal(baseValue), makingPct,
     borrowValue: cleanDecimal(borrowValue), rateNow,
-    valueNow, diff: cleanDecimal(valueNow - borrowValue),
+    valueNowBase, valueNow,
+    diff: cleanDecimal(valueNow - borrowValue),
     rateAuto, rateAt,
     recordId: latest?.id || recs[recs.length - 1].id };
 }
@@ -13381,7 +13419,8 @@ function loanGoldHtml(person) {
   const when = g.rateAt ? " · " + new Date(g.rateAt)
     .toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
   return `<span>🪙 Gold part ${fmtInputDecimal(g.grams)}g @ ${
-    mny(g.borrowRate)} = ${mny(g.borrowValue)} · Malabar 22K ${
+    mny(g.borrowRate)}/g${goldMakingLabel(g.makingPct)} = ${
+    mny(g.borrowValue)} · Malabar 22K ${
     g.rateAuto ? "auto " : ""}<b class="plain-text-edit"
     data-gold-rate-edit="${esc(g.recordId)}" role="button" tabindex="0"
     title="Malabar rate SAR/g">${mny(g.rateNow)}/g</b>${
@@ -13696,13 +13735,21 @@ function loanDetailEditHtml(e) {
         <input data-loan-field="goldGrams" type="text" data-amount-input
           inputmode="decimal" value="${esc(e.goldGrams ?? "")}"
           placeholder="" ${frozen ? "disabled" : ""}></label>
+      <label class="field">🪙 Gold rate SAR/g
+        <input data-loan-field="goldRate" type="text" data-amount-input
+          inputmode="decimal" value="${esc(e.goldRateBorrow ?? (e.currency === "GOLD" ? e.rateUsed ?? "" : ""))}"
+          placeholder="" ${frozen ? "disabled" : ""}></label>
+      <label class="field">Making charge %
+        <input data-loan-field="goldMakingPct" type="text" data-amount-input
+          inputmode="decimal" value="${esc(e.goldMakingPct ?? "")}"
+          placeholder="" ${frozen ? "disabled" : ""}></label>
       <label class="field">Malabar SAR/g now
         <input data-loan-field="goldRateNow" type="text" data-amount-input
           inputmode="decimal" value="${esc(e.goldRateNow ?? e.goldRateBorrow ?? "")}"
           placeholder="" ${frozen ? "disabled" : ""}></label>
-      <label class="field">Rate (LKR / 🪙 SAR/g)
+      <label class="field">Rate 1 SAR = LKR
         <input data-loan-field="rate" type="text" data-amount-input
-          inputmode="decimal" value="${esc(e.rateUsed ?? slRate())}" ${frozen ? "disabled" : ""}></label>
+          inputmode="decimal" value="${esc(e.currency === "LKR" ? e.rateUsed ?? slRate() : slRate())}" ${frozen ? "disabled" : ""}></label>
     </div>
     <div class="form-row">
       <label class="field">Borrowed rate
@@ -13742,10 +13789,12 @@ function loanRecordRowHtml(e) {
         { day: "numeric", month: "short", year: "numeric" }))}
         ${e.currency === "GOLD" || Number(e.goldGrams) > 0
           ? ` · 🪙 ${fmtInputDecimal(e.goldGrams ?? e.amountOriginal)}g @ ${
-              mny(e.goldRateBorrow || e.rateUsed || 0)}/g · Malabar now ${
-              mny(e.goldRateNow || e.goldRateBorrow || 0)}/g = ${
-              mny((Number(e.goldGrams) || 0) *
-                (Number(e.goldRateNow) || Number(e.goldRateBorrow) || 0))}`
+              mny(e.goldRateBorrow || e.rateUsed || 0)}/g${
+              goldMakingLabel(goldMakingPctOf(e))} · Malabar now ${
+              mny(goldCurrentRateFor(e))}/g = ${
+              mny(goldActualValue(
+                Number(e.goldGrams) || Number(e.amountOriginal) || 0,
+                goldCurrentRateFor(e), goldMakingPctOf(e)))}`
           : e.currency === "LKR" || e.kind === "rate-change"
           ? ` · ${mny(e.amountOriginal, " LKR")}` : ""}
         ${e.note ? " · " + esc(e.note) : ""}<br>Budget ${
@@ -13826,11 +13875,21 @@ async function updateLoanDetail(id, vals) {
   const returnRate = parseAmountInput(vals.returnRate);
   const post = !!vals.post;
   const grams = isGold ? (goldGramsIn > 0 ? goldGramsIn : amount) : 0;
+  // v271: fixed rate at transaction time, kept separate
+  // from Malabar now; making % included in Actual.
   const goldRate = isGold
-    ? (parseAmountInput(vals.goldRate) || rate) : 0;
+    ? (parseAmountInput(vals.goldRate) ||
+        Number(detail.goldRateBorrow) ||
+        (detail.currency === "GOLD" ? Number(detail.rateUsed) : 0) ||
+        0) : 0;
+  const goldMakingPct = isGold
+    ? parseAmountInput(vals.goldMakingPct) || 0 : 0;
   if (!person || !Number.isFinite(date) || !(amount > 0) ||
-      (isGold && !(grams > 0 && goldRate > 0))) {
-    toast(isGold ? "🪙 Enter gold grams + rate SAR/g (Rate field)"
+      (isGold && !(grams > 0 && goldRate > 0)) ||
+      (isGold && !(goldMakingPct >= 0 && goldMakingPct <= 100))) {
+    toast(isGold && goldMakingPct > 100
+      ? "🪙 Making charge % — enter 0 to 100"
+      : isGold ? "🪙 Enter gold grams + gold rate SAR/g"
       : "Enter person, date and a valid amount"); render(); return;
   }
   const oldYm = detail.month || monthKeyOf(detail.date || Date.now());
@@ -13844,7 +13903,9 @@ async function updateLoanDetail(id, vals) {
     }
     signedSar = amountSar;
   } else if (isGold) {
-    amountSar = cleanDecimal(grams * goldRate);
+    amountSar = status === "actual"
+      ? goldActualValue(grams, goldRate, goldMakingPct)
+      : cleanDecimal(grams * goldRate);
     signedSar = kind === "repayment" ? -amountSar : amountSar;
   } else {
     amountSar = currency === "LKR" ? lkrToSar(amount, rate)
@@ -13877,6 +13938,7 @@ async function updateLoanDetail(id, vals) {
       currency,
       goldGrams: isGold ? cleanDecimal(grams) : null,
       goldRateBorrow: isGold ? cleanDecimal(goldRate) : null,
+      goldMakingPct: isGold ? cleanDecimal(goldMakingPct) : null,
       goldRateNow: isGold
         ? cleanDecimal(parseAmountInput(vals.goldRateNow) ||
             detail.goldRateNow || goldRate) : null,
@@ -13909,6 +13971,7 @@ async function updateLoanDetail(id, vals) {
               : round2(amount),
             goldGrams: isGold ? cleanDecimal(grams) : null,
             goldRateBorrow: isGold ? cleanDecimal(goldRate) : null,
+            goldMakingPct: isGold ? cleanDecimal(goldMakingPct) : null,
             rateUsed: isGold ? cleanDecimal(goldRate)
               : currency === "LKR" ? rate : null,
             date, note: detail.note, loanDetailId: id,
@@ -14033,6 +14096,8 @@ function bindLoanEditControls(root) {
         date: get("date")?.value, amount: get("amount")?.value,
         currency: get("currency")?.value, rate: get("rate")?.value,
         goldGrams: get("goldGrams")?.value,
+        goldRate: get("goldRate")?.value,
+        goldMakingPct: get("goldMakingPct")?.value,
         goldRateNow: get("goldRateNow")?.value,
         borrowRate: get("borrowRate")?.value,
         returnRate: get("returnRate")?.value,
@@ -14056,8 +14121,10 @@ function bindLoanEditControls(root) {
             date: dateInputValue(d.date || Date.now()),
             amount: raw, currency: d.currency || "SAR",
             goldGrams: d.goldGrams ?? "",
+            goldRate: d.goldRateBorrow ?? d.rateUsed ?? "",
+            goldMakingPct: d.goldMakingPct ?? "",
             goldRateNow: d.goldRateNow ?? "",
-            rate: d.goldRateBorrow ?? d.rateUsed ?? slRate(),
+            rate: slRate(),
             borrowRate: d.borrowRate ?? "",
             returnRate: d.returnRate ?? "", note: d.note || "",
             post: !!d.posted });
@@ -14212,10 +14279,13 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
         <label class="field loan-f-grams">🪙 Gold grams
           <input name="goldGrams" type="text" data-amount-input
             inputmode="decimal" placeholder=""></label>
-        <label class="field loan-f-rate">Malabar 22K SAR/g
+        <label class="field loan-f-rate">🪙 Gold rate SAR/g
           <input name="goldRate" type="text" data-amount-input
             inputmode="decimal" placeholder=""
             value="${esc(malabarCachedRate()?.rate ?? "")}"></label>
+        <label class="field loan-f-making">Making charge %
+          <input name="goldMakingPct" type="text" data-amount-input
+            inputmode="decimal" placeholder=""></label>
         <label class="field loan-gold-part loan-f-goldpart"><span>🪙 Gold part only</span>
           <span class="loan-gold-part-row"><input name="goldPartOnly"
             type="checkbox"></span></label>
@@ -14284,7 +14354,14 @@ function bindLoanInstantAdd(root, ymOf) {
         field("budgetAmount")?.focus(); preview(); });
     const eqBtn = form.querySelector("[data-loan-actual-eq]");
     if (eqBtn) eqBtn.onclick = () => {
-      field("actualAmount").value = field("budgetAmount").value;
+      // Gold: Actual = Budget gold value + making charge %.
+      const grams = parseAmountInput(field("goldGrams")?.value);
+      const rate = parseAmountInput(field("goldRate")?.value);
+      const pct = parseAmountInput(field("goldMakingPct")?.value) || 0;
+      field("actualAmount").value = grams > 0 && rate > 0
+        ? String(cleanDecimal(curSign() *
+            goldActualValue(grams, rate, pct)))
+        : field("budgetAmount").value;
       preview(); };
     const preview = () => {
       const box = form.querySelector("[data-loan-preview]");
@@ -14294,14 +14371,24 @@ function bindLoanInstantAdd(root, ymOf) {
       const actual = parseAmountInput(field("actualAmount")?.value);
       const grams = parseAmountInput(field("goldGrams")?.value);
       const rate = parseAmountInput(field("goldRate")?.value);
+      const makingPct = parseAmountInput(
+        field("goldMakingPct")?.value) || 0;
       const dateStr = String(field("loanDate")?.value || "");
       const equalYm = field("equalMonth")?.value || "";
       const signed = (v) => (v < 0 ? "−" : "+") + money(Math.abs(v));
       const parts = [];
       if (person) parts.push(person);
-      if (grams > 0 && rate > 0) parts.push(
-        `🪙 ${fmtInputDecimal(grams)}g × ${money(rate)} = ${
-          money(cleanDecimal(grams * rate))}`);
+      if (grams > 0 && rate > 0) {
+        parts.push(
+          `🪙 ${fmtInputDecimal(grams)}g × ${money(rate)}${
+            goldMakingLabel(makingPct)} · Budget ${
+            money(cleanDecimal(grams * rate))} · Actual ${
+            money(goldActualValue(grams, rate, makingPct))}`);
+        const malabarNow = malabarCachedRate()?.rate || 0;
+        if (malabarNow > 0 && Math.abs(malabarNow - rate) > 0.004)
+          parts.push(`Malabar now ${money(malabarNow)} = ${
+            money(goldActualValue(grams, malabarNow, makingPct))}`);
+      }
       // v268: typed sign records Taken (+) / Given (−).
       const word = (v) => v < 0 ? "Given" : "Taken";
       if (Number.isFinite(budget) && budget) parts.push(
@@ -14359,22 +14446,26 @@ function bindLoanInstantAdd(root, ymOf) {
         form.querySelector('[name="goldGrams"]')?.value);
       const goldRate = parseAmountInput(
         form.querySelector('[name="goldRate"]')?.value);
+      const goldMakingPct = parseAmountInput(
+        form.querySelector('[name="goldMakingPct"]')?.value) || 0;
       const isGold = goldGrams > 0;
       if (isGold && !(goldRate > 0)) {
-        toast("🪙 Enter Malabar rate SAR/g"); return; }
+        toast("🪙 Enter gold rate SAR/g"); return; }
+      if (isGold && !(goldMakingPct >= 0 && goldMakingPct <= 100)) {
+        toast("🪙 Making charge % — enter 0 to 100"); return; }
       // v260: gold PART of an existing loan (Selma) — mention
       // it with the loan without changing any amount: a
       // detail-only gold record, nothing posted to Money.
       if (form.querySelector('[name="goldPartOnly"]')?.checked) {
         if (!rawPerson) { toast("Enter the person name"); return; }
         if (!isGold) {
-          toast("🪙 Enter gold grams + Malabar rate SAR/g"); return; }
+          toast("🪙 Enter gold grams + gold rate SAR/g"); return; }
         const person0 = loanPersons().find((p) =>
           p.toLowerCase() === rawPerson.toLowerCase()) || rawPerson;
         if (await addLoanDetail(form, {
           person: person0, kind: "borrowed", status: "actual",
           date: dateStr, amount: goldGrams, currency: "GOLD",
-          goldGrams, goldRate, post: "",
+          goldGrams, goldRate, goldMakingPct, post: "",
           note: "Gold part only — already included in loan (mention only)" })) {
           state.loanExpandedPerson = person0;
           toast(`🪙 ${person0} part gold ${fmtInputDecimal(goldGrams)}g mentioned — loan amount unchanged`);
@@ -14390,8 +14481,8 @@ function bindLoanInstantAdd(root, ymOf) {
       if (Number.isFinite(budgetAmt) && budgetAmt > 0 &&
           !/^[+\-−]/.test(budgetRaw) && curSign() < 0)
         budgetAmt = -budgetAmt;
-      // Gold: SAR amount = grams x Malabar rate (borrow value);
-      // return will be gold at the rate then, not this riyal.
+      // v271: Budget = grams x fixed transaction rate;
+      // Actual also includes making charge %.
       if (isGold && !Number.isFinite(budgetAmt))
         budgetAmt = cleanDecimal(curSign() * goldGrams * goldRate);
       const actualRaw = String(
@@ -14400,7 +14491,9 @@ function bindLoanInstantAdd(root, ymOf) {
       if (Number.isFinite(actualAmt) && actualAmt > 0 &&
           !/^[+\-−]/.test(actualRaw) && curSign() < 0)
         actualAmt = -actualAmt;
-      if (isGold && !actualRaw) actualAmt = budgetAmt;
+      if (isGold && !actualRaw)
+        actualAmt = cleanDecimal((budgetAmt < 0 ? -1 : 1) *
+          goldActualValue(goldGrams, goldRate, goldMakingPct));
       if (!rawPerson) { toast("Enter the person name"); return; }
       if (/splitwise/i.test(rawPerson)) {
         toast("Splitwise follows its bank-account balance in 🏦 Bank");
@@ -14435,6 +14528,8 @@ function bindLoanInstantAdd(root, ymOf) {
           currency: isGold ? "GOLD" : "SAR",
           goldGrams: isGold ? goldGrams : null,
           goldRate: isGold ? goldRate : null,
+          goldMakingPct: isGold ? goldMakingPct : null,
+          goldAmountSar: isGold ? Math.abs(signed) : null,
           post: "on", note });
       // 1) Budget first (selected date), 2) equal opposite
       // Budget (same day, equal month), 3) Actual (selected
@@ -14613,7 +14708,8 @@ function loanShareRows(all) {
       taken: cell(dates.taken), given: cell(dates.given),
       planned, plannedList,
       gold: gold ? { grams: gold.grams,
-        rateBorrow: gold.borrowRate, rateNow: gold.rateNow,
+        rateBorrow: gold.borrowRate, makingPct: gold.makingPct,
+        borrowValue: gold.borrowValue, rateNow: gold.rateNow,
         valueNow: gold.valueNow, diff: gold.diff } : null });
   }
   return rows;
@@ -14625,7 +14721,10 @@ function loanGoldBarHtml(name, gold) {
   const diff = Number(gold.diff) || 0;
   return `<div class="loan-gold-bar" role="row">
     <span>🪙 Gold · ${esc(name)}</span>
-    <span>${fmtInputDecimal(gold.grams)}g · Malabar ${
+    <span>${fmtInputDecimal(gold.grams)}g${
+      Number(gold.rateBorrow) > 0
+        ? ` @ ${mny(gold.rateBorrow)}/g${
+            goldMakingLabel(gold.makingPct)}` : ""} · Malabar ${
       mny(gold.rateNow)}/g = <strong>${mny(gold.valueNow)}</strong>${
       Math.abs(diff) > 0.004
         ? ` · <span class="${diff < 0 ? "neg" : "pos"}">${
@@ -15516,6 +15615,8 @@ async function addLoanDetail(form, overrides = null) {
   const amount = parseAmountInput(get("amount"));
   const goldGrams = parseAmountInput(get("goldGrams"));
   const goldRate = parseAmountInput(get("goldRate"));
+  const goldMakingPct = parseAmountInput(get("goldMakingPct")) || 0;
+  const goldAmountSar = parseAmountInput(get("goldAmountSar"));
   const isGold = kind !== "rate-change" &&
     (String(get("currency") || "") === "GOLD" || goldGrams > 0);
   const currency = kind === "rate-change" ? "LKR"
@@ -15528,8 +15629,11 @@ async function addLoanDetail(form, overrides = null) {
   const grams = isGold
     ? (goldGrams > 0 ? goldGrams : amount) : 0;
   if (!Number.isFinite(date) || !(amount > 0) ||
-      (isGold && !(grams > 0 && goldRate > 0))) {
-    toast(isGold ? "🪙 Enter gold grams + Malabar rate SAR/g"
+      (isGold && !(grams > 0 && goldRate > 0)) ||
+      (isGold && !(goldMakingPct >= 0 && goldMakingPct <= 100))) {
+    toast(isGold && goldMakingPct > 100
+      ? "🪙 Making charge % — enter 0 to 100"
+      : isGold ? "🪙 Enter gold grams + gold rate SAR/g"
       : "Enter date and a valid amount"); return false; }
   if (!guardLoanMonthOpen(ym)) return false;
   let amountSar, signedSar;
@@ -15540,7 +15644,12 @@ async function addLoanDetail(form, overrides = null) {
       return false; }
     signedSar = amountSar;
   } else if (isGold) {
-    amountSar = cleanDecimal(grams * goldRate);
+    // Typed Budget/Actual SAR wins; otherwise Budget is
+    // grams x fixed rate and Actual adds making charge %.
+    amountSar = goldAmountSar > 0 ? cleanDecimal(goldAmountSar)
+      : status === "actual"
+        ? goldActualValue(grams, goldRate, goldMakingPct)
+        : cleanDecimal(grams * goldRate);
     signedSar = kind === "repayment" ? -amountSar : amountSar;
   } else {
     amountSar = currency === "LKR" ? lkrToSar(amount, rate)
@@ -15557,7 +15666,12 @@ async function addLoanDetail(form, overrides = null) {
     currency,
     goldGrams: isGold ? cleanDecimal(grams) : null,
     goldRateBorrow: isGold ? cleanDecimal(goldRate) : null,
-    goldRateNow: isGold ? cleanDecimal(goldRate) : null,
+    goldMakingPct: isGold ? cleanDecimal(goldMakingPct) : null,
+    goldRateNow: isGold
+      ? cleanDecimal(malabarCachedRate()?.rate || goldRate) : null,
+    goldRateAt: isGold && malabarCachedRate()
+      ? malabarCachedRate().at : null,
+    goldRateSource: isGold && malabarCachedRate() ? "auto" : null,
     rateUsed: isGold ? cleanDecimal(goldRate)
       : currency === "LKR" && kind !== "rate-change" ? rate : null,
     borrowRate: kind === "rate-change" ? borrowRate : null,
@@ -15593,6 +15707,7 @@ async function addLoanDetail(form, overrides = null) {
               : round2(amount),
             goldGrams: isGold ? cleanDecimal(grams) : null,
             goldRateBorrow: isGold ? cleanDecimal(goldRate) : null,
+            goldMakingPct: isGold ? cleanDecimal(goldMakingPct) : null,
             rateUsed: isGold ? cleanDecimal(goldRate)
               : currency === "LKR" ? rate : null,
             date, note: detail.note, loanDetailId: savedDetail.id,
