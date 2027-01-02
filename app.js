@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v282";
+const APP_VERSION = "v283";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -13153,12 +13153,18 @@ function loanGoldTakenGivenValues(person, fromYm = null,
 // twice, once at the old rate under the name and again in
 // the gold bar at the current rate.
 function loanGoldPlannedByMonth(person, fromYm = null) {
+  // v283: planned gold = forecast gold still OUTSTANDING in
+  // that month (forecast minus actual gold already recorded
+  // in the same month, like money Planned). A gold Given
+  // recorded today (Budget twin + Actual) is Given, never
+  // also Planned; only a future Equal/Budget give with no
+  // Actual yet is Planned, with its month.
   const me = String(person).toLowerCase();
-  const byMonth = {};
+  const fc = {}, act = {};
   for (const e of loanDetailRecords()) {
     if (String(e.person || e.sub).toLowerCase() !== me ||
         !(e.currency === "GOLD" || Number(e.goldGrams) > 0) ||
-        e.kind === "rate-change" || e.status !== "forecast")
+        e.kind === "rate-change")
       continue;
     const m = e.month || monthKeyOf(e.date || 0);
     if (!/^\d{4}-\d{2}$/.test(m)) continue;
@@ -13169,8 +13175,14 @@ function loanGoldPlannedByMonth(person, fromYm = null) {
       Number(e.rateUsed) || 0;
     const signed = Number(e.amountSar) ||
       (e.kind === "repayment" ? -1 : 1) * g * rate;
-    if (signed) byMonth[m] = cleanDecimal(
-      (byMonth[m] || 0) + signed);
+    if (!signed) continue;
+    const bag = e.status === "forecast" ? fc : act;
+    bag[m] = cleanDecimal((bag[m] || 0) + signed);
+  }
+  const byMonth = {};
+  for (const m of Object.keys(fc)) {
+    const out = loanPlannedOutstanding(fc[m], act[m] || 0);
+    if (Math.abs(out) > 0.004) byMonth[m] = out;
   }
   return byMonth;
 }
@@ -13598,6 +13610,7 @@ function loanGoldSummary(person, fromYm = null) {
     rateNow = 0, rateNowQar = 0, latest = null;
   const settleMonths = [];
   let plannedGrams = 0; // v279 planned gold give-back grams
+  const fcGiveByMonth = {}, actGiveByMonth = {}; // v283
   for (const e of recs) {
     const g = Number(e.goldGrams) ||
       (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
@@ -13610,15 +13623,23 @@ function loanGoldSummary(person, fromYm = null) {
       rateNowQar = Number(e.goldRateNowQar) || 0;
     }
     if (e.status === "forecast") {
-      // Planned give-back month = gold settle date.
+      // v283: Planned give = forecast give still outstanding
+      // in that month (net of gold already Given that month).
+      // Its month is the settle date shown; no such record =
+      // Planned amount shows with Date not planned.
       const fm = e.month || monthKeyOf(e.date || 0);
       if (e.kind === "repayment" &&
           /^\d{4}-\d{2}$/.test(fm) &&
-          fm >= currentMonthKey()) {
-        plannedGrams += g;
-        if (!settleMonths.includes(fm)) settleMonths.push(fm);
-      }
+          fm >= currentMonthKey())
+        fcGiveByMonth[fm] = cleanDecimal(
+          (fcGiveByMonth[fm] || 0) + g);
       continue; // planned, not owed yet
+    }
+    if (e.kind === "repayment") {
+      const am = e.month || monthKeyOf(e.date || 0);
+      if (/^\d{4}-\d{2}$/.test(am))
+        actGiveByMonth[am] = cleanDecimal(
+          (actGiveByMonth[am] || 0) + g);
     }
     const sign = e.kind === "repayment" ? -1 : 1;
     grams += sign * g;
@@ -13630,6 +13651,14 @@ function loanGoldSummary(person, fromYm = null) {
     if (!fromYm || m >= fromYm) {
       if (sign > 0) { takenGrams += g; takenValue += g * rate; }
       else { givenGrams += g; givenValue += g * rate; }
+    }
+  }
+  for (const fm of Object.keys(fcGiveByMonth)) {
+    const out = cleanDecimal(fcGiveByMonth[fm] -
+      (actGiveByMonth[fm] || 0));
+    if (out > 0.0005) {
+      plannedGrams += out;
+      if (!settleMonths.includes(fm)) settleMonths.push(fm);
     }
   }
   grams = cleanDecimal(grams);
@@ -14465,6 +14494,40 @@ function bindLoanEditControls(root) {
       b.disabled = true; b.textContent = "…";
       await maybeRefreshMalabarRate(true);
       expenseWindowSig = null; render(); });
+  // v283: gold repay / plan is one tap from the gold bar —
+  // fills the ＋ Loan form (person + Taken/Given) and puts
+  // the cursor in Gold grams. Enter grams + rate, Add:
+  // Given records the gold repay separate from cash;
+  // Plan give: pick Equal month (or a future date) — that
+  // month shows as the Planned date, no date = Date not
+  // planned with the Planned amount.
+  $$("[data-gold-add]", root).forEach((b) => b.onclick = (ev) => {
+    ev.stopPropagation();
+    const [mode, ...rest] = b.dataset.goldAdd.split("|");
+    const person = rest.join("|");
+    const section = b.closest(".expense-loan");
+    const form = (section &&
+      section.querySelector("form[data-loan-instant-ym]")) ||
+      document.querySelector("#loan-instant-form-top") ||
+      document.querySelector("form[data-loan-instant-ym]");
+    if (!form) { toast("Open Loan tab to add gold"); return; }
+    const f = (n) => form.querySelector(`[name="${n}"]`);
+    if (f("person")) f("person").value = person;
+    const signBtn = form.querySelector(
+      `[data-loan-sign="${mode === "taken" ? "1" : "-1"}"]`);
+    if (signBtn && !signBtn.classList.contains("active"))
+      signBtn.click();
+    if (f("budgetAmount")) f("budgetAmount").value = "";
+    if (f("actualAmount")) f("actualAmount").value = "";
+    form.scrollIntoView({ behavior: "smooth", block: "center" });
+    const gramsEl = f("goldGrams");
+    if (gramsEl) { gramsEl.focus(); gramsEl.select?.(); }
+    toast(mode === "taken"
+      ? `🪙 ${person} gold Taken — enter grams`
+      : mode === "given"
+        ? `🪙 ${person} gold Given (repay) — enter grams`
+        : `🪙 ${person} Plan give — grams + Equal month`);
+  });
   $$("[data-del-loan-detail]", root).forEach((b) => b.onclick =
     (ev) => { ev.stopPropagation();
       deleteLoanDetail(b.dataset.delLoanDetail); });
@@ -14732,13 +14795,22 @@ function bindLoanInstantAdd(root, ymOf) {
           toast("🪙 Enter gold grams + gold rate SAR/g"); return; }
         const person0 = loanPersons().find((p) =>
           p.toLowerCase() === rawPerson.toLowerCase()) || rawPerson;
+        // v283: gold part is separate — Taken or Given
+        // (repay) follows the toggle, future date = Planned
+        // give/take. Detail-only: cash loan amount unchanged,
+        // gold Taken/Given/Planned records it.
+        const goldKind = curSign() < 0 ? "repayment" : "borrowed";
+        const goldStatus = dateStr.slice(0, 7) > currentMonthKey()
+          ? "forecast" : "actual";
         if (await addLoanDetail(form, {
-          person: person0, kind: "borrowed", status: "actual",
+          person: person0, kind: goldKind, status: goldStatus,
           date: dateStr, amount: goldGrams, currency: "GOLD",
           goldGrams, goldRate, goldMakingPct, post: "",
           note: "Gold part only — already included in loan (mention only)" })) {
           state.loanExpandedPerson = person0;
-          toast(`🪙 ${person0} part gold ${fmtInputDecimal(goldGrams)}g mentioned — loan amount unchanged`);
+          toast(goldStatus === "forecast"
+            ? `🪙 ${person0} gold Planned ${goldKind === "repayment" ? "give" : "take"} ${fmtInputDecimal(goldGrams)}g · ${planLabel(dateStr.slice(0, 7))}`
+            : `🪙 ${person0} gold ${goldKind === "repayment" ? "Given" : "Taken"} ${fmtInputDecimal(goldGrams)}g — cash loan unchanged`);
           render();
         }
         return;
@@ -14761,7 +14833,9 @@ function bindLoanInstantAdd(root, ymOf) {
       if (Number.isFinite(actualAmt) && actualAmt > 0 &&
           !/^[+\-−]/.test(actualRaw) && curSign() < 0)
         actualAmt = -actualAmt;
-      if (isGold && !actualRaw)
+      // v283: future gold Budget is Planned only — Actual
+      // auto-fills only for current/past (Taken/Given done).
+      if (isGold && !actualRaw && budgetYm <= currentMonthKey())
         actualAmt = cleanDecimal((budgetAmt < 0 ? -1 : 1) *
           goldGrams * goldRate);
       if (!rawPerson) { toast("Enter the person name"); return; }
@@ -15051,10 +15125,15 @@ function loanGoldBarHtml(name, gold, opts = {}) {
   return `<div class="loan-gold-bar" role="row">
     <div class="gold-head"><span>🪙 Gold · ${esc(name)}</span><small>${esc(settleWhen)}</small></div>
     ${row("Taken", takenGrams, takenValue)}
-    ${givenGrams > 0.0005 ? row("Given", givenGrams, givenValue) : ""}
+    ${row("Given", givenGrams, givenValue)}
     ${row("Planned", plannedShownGrams, plannedValue, true)}
     ${partial ? row("To settle", Number(gold.grams) || 0, settleValue) : ""}
     <div class="gold-calc">${fmtInputDecimal(plannedShownGrams)}g × ${rateHtml}${goldMakingLabel(gold.makingPct)}${rateQar > 0 ? ` · Malabar Qatar ${mny(rateQar)} QAR/g` : ""}${refreshBtn}</div>
+    ${opts.editable ? `<div class="gold-actions">
+      <button type="button" data-gold-add="taken|${esc(name)}">＋ Gold taken</button>
+      <button type="button" data-gold-add="given|${esc(name)}">− Gold given</button>
+      <button type="button" data-gold-add="plan|${esc(name)}">📅 Plan give</button>
+    </div>` : ""}
   </div>`;
 }
 function loanShareTableHtml(rows) {
