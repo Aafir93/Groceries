@@ -3641,3 +3641,51 @@ form[data-loan-kind="gold"] .loan-f-grams input{font-size:1.15rem;font-weight:90
 .dash-flow-row.budget .dash-flow-tag{border:2px solid var(--dash-violet,#7c3aed)}
 .dash-flow-row.actual .dash-flow-tag{border:2px solid var(--dash-teal,#0d9488)}
 @media(max-width:640px){.dash-flow-row{grid-template-columns:58px 1fr;gap:5px}.dash-flow-tag{font-size:.68rem;padding:7px 2px}}
+
+/* v291 shared link tabs: Dashboard | Loan | Bank */
+.share-tabs{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;margin:10px 0 12px}
+.share-tab{padding:9px 4px;border:1.5px solid var(--sage-200);border-radius:12px;background:var(--card);color:inherit;font:inherit;font-size:.85rem;font-weight:800;cursor:pointer}
+.share-tab.selected{background:var(--green-700,#166b4a);border-color:var(--green-700,#166b4a);color:#fff}
+.share-sum-head{font-size:1rem;font-weight:900;margin:2px 0 4px}
+.share-sum-row{display:flex;justify-content:space-between;gap:10px;align-items:baseline;padding:7px 0;border-top:1px solid var(--sage-200);font-size:.92rem;font-variant-numeric:tabular-nums}
+.share-sum-row strong{text-align:right}
+.share-sum-row.total{border-top:2px solid var(--sage-200);font-size:1rem;font-weight:900}
+.share-sum-label{margin:14px 0 6px;font-size:.78rem;font-weight:900;color:var(--muted)}
+.share-months{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:6px}
+.share-month{display:grid;gap:1px;padding:7px 8px;border:1.5px solid var(--sage-200);border-radius:10px;background:var(--card);color:inherit;font:inherit;font-size:.76rem;text-align:left;cursor:pointer;font-variant-numeric:tabular-nums}
+.share-month.selected{border-color:var(--green-700,#166b4a);outline:1.5px solid var(--green-700,#166b4a)}
+/* v291 Dashboard phone narrow: one phone view, no sideways overflow */
+@media(max-width:480px){
+  .dashboard{gap:8px}
+  .dash-hero{padding:12px;gap:8px;border-radius:16px}
+  .dash-hero-main{min-width:0;flex:1 1 58%}
+  .dash-hero-main>strong{font-size:1.35rem}
+  .dash-hero-main>strong.dash-hero-budget{font-size:1.12rem}
+  .dash-hero span{font-size:.7rem}
+  .dash-hero small{font-size:.7rem}
+  .dash-hero-side{flex:0 1 auto}
+  .dash-hero-side strong{font-size:.88rem;overflow-wrap:anywhere}
+  .dash-kpis{gap:6px}
+  .dash-card{padding:10px}
+  .dash-stat{padding:7px}
+  .dash-stat strong{font-size:.86rem}
+  .dash-flow>div{padding:7px 3px}
+  .dash-flow strong{font-size:.78rem}
+  .dash-row,.dash-cat-top{font-size:.8rem;gap:8px}
+  .dash-chip{padding:7px 8px}
+  #loan-share-view{padding:10px 8px 32px}
+  .loan-share-view-card{padding:12px 10px;border-radius:14px}
+  .loan-share-view-card h1{font-size:1.02rem}
+  .share-tabs{gap:4px;margin:8px 0 10px}
+  .share-tab{padding:8px 2px;font-size:.78rem;border-radius:10px;white-space:nowrap}
+  .share-sum-head{font-size:.94rem}
+  .share-sum-row{padding:6px 0;font-size:.86rem;gap:8px}
+  .share-sum-row.total{font-size:.94rem}
+  .share-months{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  .share-month{padding:6px;font-size:.7rem}
+}
+@media(max-width:360px){
+  .share-tab{font-size:.72rem}
+  .share-months{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .dash-hero-main>strong{font-size:1.2rem}
+}

@@ -183,9 +183,10 @@ service cloud.firestore {
         && request.resource.data.rows.size() <= 300
         && request.resource.data.get('note', '') is string
         && request.resource.data.get('note', '').size() <= 2000
+        && request.resource.data.get('shared', {}) is map
         && request.resource.data.keys().hasOnly(
              ['familyId', 'ownerUid', 'rows', 'active',
-              'updatedAt', 'version', 'note']);
+              'updatedAt', 'version', 'note', 'shared']);
       allow update: if signedIn()
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.ownerUid == request.auth.uid
@@ -195,9 +196,10 @@ service cloud.firestore {
         && request.resource.data.rows.size() <= 300
         && request.resource.data.get('note', '') is string
         && request.resource.data.get('note', '').size() <= 2000
+        && request.resource.data.get('shared', {}) is map
         && request.resource.data.keys().hasOnly(
              ['familyId', 'ownerUid', 'rows', 'active',
-              'updatedAt', 'version', 'note']);
+              'updatedAt', 'version', 'note', 'shared']);
       allow delete: if signedIn()
         && resource.data.ownerUid == request.auth.uid;
     }

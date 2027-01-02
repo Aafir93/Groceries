@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v290";
+const APP_VERSION = "v291";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -15246,6 +15246,126 @@ function loanGoldBarHtml(name, gold, opts = {}) {
     </div>` : ""}
   </div>`;
 }
+
+// v291: SAME shared link now has Dashboard | Loan | Bank
+// tabs on top under Aafir's name. Dashboard shared summary
+// is BUDGET ONLY totals — Starting balance + Income -
+// Expense = End Balance, monthly (previous, current and
+// every forecast month). NO expense details: no categories,
+// no items, no Actual figures are ever put in the shared
+// doc. Bank shares account balances + Total in hand.
+// Loan rows/note are exactly as before.
+function loanShareSharedData(all) {
+  const monthsAll = all || computeAllMonths();
+  const cur = currentMonthKey();
+  const prev = shiftMonth(cur, -1);
+  const keys = [prev, ...currentForecastMonths()]
+    .filter((k, i, a) => /^\d{4}-\d{2}$/.test(k) &&
+      availableMoneyMonths().includes(k) && a.indexOf(k) === i);
+  const months = keys.map((k) => {
+    const c = monthsAll[k]?.comp || {};
+    return { month: k, monthLabel: planLabel(k),
+      starting: round2(c[2]?.budget || 0),
+      income: round2(c[3]?.budget || 0),
+      expense: round2(c[4]?.budget || 0),
+      endBalance: round2(c[5]?.budget || 0) };
+  });
+  let bank = null;
+  if (accountsReady()) {
+    bank = { accounts: accountList().map((a) => {
+        const bal = accountBalance(a);
+        return { name: a.name, emoji: a.emoji || "🏦",
+          currency: a.currency || "SAR",
+          balance: round2(bal),
+          sar: round2(a.currency === "LKR"
+            ? slSarEquivalent(bal) : bal) };
+      }),
+      totalInHand: round2(inHandTotal() || 0),
+      rate: round2(slRate()) };
+  }
+  return { dashboard: { month: cur, months }, bank };
+}
+// Viewer-side clean: only budget totals / bank balances can
+// ever render, whatever an old or edited doc contains.
+function loanShareSharedClean(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+  let dashboard = null, bank = null;
+  const d = raw.dashboard;
+  if (d && Array.isArray(d.months)) {
+    const months = d.months.slice(0, 60)
+      .filter((m) => m && /^\d{4}-\d{2}$/.test(m.month || ""))
+      .map((m) => ({ month: m.month,
+        monthLabel: String(m.monthLabel || planLabel(m.month)),
+        starting: num(m.starting), income: num(m.income),
+        expense: num(m.expense),
+        endBalance: num(m.endBalance) }));
+    if (months.length) dashboard = {
+      month: /^\d{4}-\d{2}$/.test(d.month || "")
+        ? d.month : months[0].month, months };
+  }
+  const b = raw.bank;
+  if (b && Array.isArray(b.accounts)) {
+    bank = { accounts: b.accounts.slice(0, 30)
+        .filter((a) => a && a.name)
+        .map((a) => ({ name: String(a.name).slice(0, 60),
+          emoji: String(a.emoji || "🏦").slice(0, 4),
+          currency: String(a.currency || "SAR").slice(0, 5),
+          balance: num(a.balance), sar: num(a.sar) })),
+      totalInHand: num(b.totalInHand), rate: num(b.rate) };
+  }
+  return dashboard || bank ? { dashboard, bank } : null;
+}
+let loanShareViewerTab = "dashboard";
+let loanShareViewerMonth = "";
+function loanShareDashboardHtml(shared) {
+  const d = shared?.dashboard;
+  if (!d?.months?.length)
+    return `<p class="hint">Dashboard updating…</p>`;
+  const sel = d.months.find((m) =>
+      m.month === loanShareViewerMonth) ||
+    d.months.find((m) => m.month === d.month) || d.months[0];
+  const row = (label, val, cls = "", strong = false) =>
+    `<div class="share-sum-row${strong ? " total" : ""}">
+      <span>${label}</span><strong class="${cls}">${
+      mny(val)}</strong></div>`;
+  return `<div class="share-sum-head">📊 Dashboard ·
+      Shared Summary</div>
+    <p class="hint">${esc(sel.monthLabel)} · Budget</p>
+    ${row("Starting balance", sel.starting)}
+    ${row("+ Income", sel.income, "pos")}
+    ${row("− Expense", sel.expense, "neg")}
+    ${row("= End Balance", sel.endBalance,
+      sel.endBalance < 0 ? "neg" : "", true)}
+    <div class="share-sum-label">End Balance · Budget monthly</div>
+    <div class="share-months">${d.months.map((m) =>
+      `<button type="button" class="share-month${
+        m.month === sel.month ? " selected" : ""}"
+        data-share-month="${esc(m.month)}">
+        <span>${m.month === d.month ? "📍 " : ""}${
+          esc(m.monthLabel)}</span>
+        <strong class="${m.endBalance < 0 ? "neg" : ""}">${
+          mny(m.endBalance)}</strong></button>`).join("")}
+    </div>`;
+}
+function loanShareBankHtml(shared) {
+  const b = shared?.bank;
+  if (!b?.accounts?.length)
+    return `<p class="hint">Bank updating…</p>`;
+  return `<div class="share-sum-head">🏦 Bank</div>
+    ${b.accounts.map((a) =>
+      `<div class="share-sum-row"><span>${esc(a.emoji)} ${
+        esc(a.name)}</span><strong class="${
+        a.balance < 0 ? "neg" : ""}">${money(a.balance)} ${
+        esc(a.currency)}${a.currency === "LKR"
+          ? ` <small>≈ ${money(a.sar)} SAR</small>` : ""}
+        </strong></div>`).join("")}
+    <div class="share-sum-row total"><span>Total in hand</span>
+      <strong>${mny(b.totalInHand)} SAR</strong></div>
+    ${b.rate > 0 ? `<div class="share-sum-row">
+      <span>Rate</span><strong>1 SAR = ${
+      fmtResult2(b.rate)} LKR</strong></div>` : ""}`;
+}
 function loanShareTableHtml(rows) {
   if (!rows.length)
     return `<p class="hint">No active pending loans ✓</p>`;
@@ -15469,6 +15589,10 @@ function loanShareUpdateServiceWorker() {
 }
 async function writeLoanShareDoc(token, rows,
     note = state.loanShareNote, opts = {}) {
+  // v291: shared = Dashboard budget totals + Bank balances
+  // riding in the same doc/link as the Loan rows.
+  let shared = opts.shared !== undefined
+    ? opts.shared : loanShareSharedData();
   // v287: returns { noteShared }. Before, a failed write
   // WITH the Note silently retried WITHOUT it and was then
   // marked done in localStorage — rows updated, the Note
@@ -15481,14 +15605,24 @@ async function writeLoanShareDoc(token, rows,
   // rows kept updating. Preserve the shared Note unless
   // the owner explicitly cleared it in the Note editor,
   // and heal this device's Note from it.
-  if (!noteText && !opts.explicitNoteClear) {
+  if ((!noteText && !opts.explicitNoteClear) ||
+      !shared?.dashboard || !shared?.bank) {
+    // Also preserve Dashboard/Bank already shared when this
+    // device has not loaded accounts yet (bank null) — an
+    // empty sync must never blank a tab viewers can see.
     try {
       const snap = await withTimeout(fb.fsMod.getDoc(
         fb.fsMod.doc(fb.db, "loanShares", token)),
         8000, "loan share note read");
-      const existing = snap.exists()
-        ? String(snap.data()?.note || "").slice(0, 2000) : "";
-      if (existing) {
+      const prevDoc = snap.exists() ? snap.data() : null;
+      const prevShared = loanShareSharedClean(prevDoc?.shared);
+      if (prevShared && (!shared?.dashboard || !shared?.bank))
+        shared = { dashboard: shared?.dashboard ||
+            prevShared.dashboard,
+          bank: shared?.bank || prevShared.bank };
+      const existing = prevDoc
+        ? String(prevDoc.note || "").slice(0, 2000) : "";
+      if (existing && !noteText && !opts.explicitNoteClear) {
         noteText = existing;
         if (!state.loanShareNote && !state.loanShareNoteEditing) {
           state.loanShareNote = existing;
@@ -15502,7 +15636,8 @@ async function writeLoanShareDoc(token, rows,
   }
   const data = { familyId: state.familyId,
     ownerUid: state.user.uid, rows, active: true,
-    note: noteText, updatedAt: Date.now(), version: 1 };
+    note: noteText, shared: shared || null,
+    updatedAt: Date.now(), version: 2 };
   const fields = {};
   for (const [k, v] of Object.entries(data))
     fields[k] = restValue(v);
@@ -15510,28 +15645,48 @@ async function writeLoanShareDoc(token, rows,
     const body = await restFetch(
       restDocUrl(["loanShares", token]),
       { method: "PATCH", body: JSON.stringify({ fields }) });
-    // Verify the Note really landed in the shared doc.
+    // Verify the Note + Dashboard/Bank really landed.
     const landed = body?.fields?.note?.stringValue;
-    if (landed === noteText) return { noteShared: true, note: noteText };
-    if (!noteText) return { noteShared: true, note: noteText };
-    throw new Error("loan share note missing in write");
+    const sharedLanded = !!body?.fields?.shared?.mapValue;
+    if ((landed === noteText || !noteText) && sharedLanded)
+      return { noteShared: true, sharedShared: true,
+        note: noteText, shared };
+    throw new Error("loan share note/shared missing in write");
   } catch (e) {
     // Second route WITH the Note: Firestore SDK setDoc.
     try {
       await withTimeout(fb.fsMod.setDoc(
         fb.fsMod.doc(fb.db, "loanShares", token), data),
         8000, "loan share write");
-      return { noteShared: true, note: noteText };
-    } catch (e2) { /* fall through to rows-only */ }
+      return { noteShared: true, sharedShared: true,
+        note: noteText, shared };
+    } catch (e2) { /* fall through */ }
+    // Old rules (no 'shared' key published yet): write rows
+    // + Note so the Loan tab stays live, report
+    // sharedShared:false so the caller keeps retrying
+    // Dashboard/Bank instead of marking them done.
+    try {
+      const noShared = { ...fields };
+      delete noShared.shared;
+      const body2 = await restFetch(
+        restDocUrl(["loanShares", token]),
+        { method: "PATCH",
+          body: JSON.stringify({ fields: noShared }) });
+      const landed2 = body2?.fields?.note?.stringValue;
+      return { noteShared: landed2 === noteText || !noteText,
+        sharedShared: false, note: noteText, shared };
+    } catch (e3) { /* last resort below */ }
     // Last resort: rows without the Note, so the link at
     // least updates — but report noteShared:false so the
     // caller keeps retrying the Note instead of marking
     // this rows+note as done forever.
     const retry = { ...fields };
     delete retry.note;
+    delete retry.shared;
     await restFetch(restDocUrl(["loanShares", token]),
       { method: "PATCH", body: JSON.stringify({ fields: retry }) });
-    return { noteShared: !noteText, note: noteText };
+    return { noteShared: !noteText, sharedShared: false,
+      note: noteText, shared };
   }
 }
 // v287: share sync is self-healing. The done-hash lives in
@@ -15541,6 +15696,7 @@ async function writeLoanShareDoc(token, rows,
 // with backoff instead of console-only, and the latest
 // rows+note always wins over an in-flight older write.
 let loanShareLastHash = "";
+const loanShareDoneHashes = new Set();
 let loanSharePendingJob = null;
 let loanShareRetryHash = "";
 let loanShareRetryCount = 0;
@@ -15552,9 +15708,12 @@ function scheduleLoanShareSync(rows,
     return;
   }
   const noteText = String(note || "").slice(0, 2000);
-  const hash = JSON.stringify({ rows, note: noteText,
+  const shared = opts.shared !== undefined
+    ? opts.shared : loanShareSharedData();
+  const hash = JSON.stringify({ rows, note: noteText, shared,
     clear: !!opts.explicitNoteClear });
-  if (!opts.force && hash === loanShareLastHash) {
+  if (!opts.force && (hash === loanShareLastHash ||
+      loanShareDoneHashes.has(hash))) {
     if (opts.onDone) opts.onDone(true);
     return;
   }
@@ -15562,8 +15721,8 @@ function scheduleLoanShareSync(rows,
     loanShareRetryCount = 0; // explicit save: try again
   const waiters = loanSharePendingJob?.waiters || [];
   if (opts.onDone) waiters.push(opts.onDone);
-  loanSharePendingJob = { rows, note: noteText, hash, waiters,
-    explicitNoteClear: !!opts.explicitNoteClear };
+  loanSharePendingJob = { rows, note: noteText, shared, hash,
+    waiters, explicitNoteClear: !!opts.explicitNoteClear };
   clearTimeout(loanShareSyncTimer);
   loanShareSyncTimer = setTimeout(runLoanShareSync,
     opts.force ? 0 : 900);
@@ -15578,22 +15737,28 @@ async function runLoanShareSync() {
   try {
     const res = await writeLoanShareDoc(
       state.loanShareToken, job.rows, job.note,
-      { explicitNoteClear: job.explicitNoteClear });
-    ok = !!res?.noteShared;
+      { explicitNoteClear: job.explicitNoteClear,
+        shared: job.shared });
+    ok = !!res?.noteShared && res?.sharedShared !== false;
     if (ok) {
-      // Preserved Note may differ from this device's empty
-      // one — remember the written hash so it does not loop.
-      loanShareLastHash = res.note && res.note !== job.note
-        ? JSON.stringify({ rows: job.rows, note: res.note,
-            clear: false })
-        : job.hash;
+      // Preserved Note/Bank may differ from this device's
+      // empty ones — remember both hashes so it never loops.
+      loanShareLastHash = job.hash;
+      loanShareDoneHashes.add(job.hash);
+      loanShareDoneHashes.add(JSON.stringify({ rows: job.rows,
+        note: res.note ?? job.note,
+        shared: res.shared ?? job.shared, clear: false }));
+      if (loanShareDoneHashes.size > 8)
+        loanShareDoneHashes.delete(
+          loanShareDoneHashes.values().next().value);
       loanShareRetryHash = "";
       loanShareRetryCount = 0;
       if (/not shared|retrying/i.test(state.loanShareStatus || ""))
         state.loanShareStatus = "";
     } else {
-      state.loanShareStatus =
-        "Note not shared yet — retrying…";
+      state.loanShareStatus = !res?.noteShared
+        ? "Note not shared yet — retrying…"
+        : "Dashboard/Bank not shared yet — retrying…";
     }
   } catch (e) {
     console.warn("loan share sync", e);
@@ -15616,20 +15781,21 @@ async function runLoanShareSync() {
         loanShareRetryCount * 8000);
       return; // waiters resolve on the retry outcome
     }
-    state.loanShareStatus = job.note
-      ? "Note could not share — open Loan tab to retry."
-      : "Shared link could not update — open Loan tab to retry.";
+    state.loanShareStatus =
+      "Shared link could not fully update — open Loan tab to retry.";
   }
   job.waiters.forEach((fn) => { try { fn(ok); } catch (e) {} });
   if (loanSharePendingJob && !loanShareSyncTimer)
     void runLoanShareSync();
 }
-function loanShareSnapshotLink(rows, note = state.loanShareNote) {
+function loanShareSnapshotLink(rows, note = state.loanShareNote,
+    shared = loanShareSharedData()) {
   const compact = rows.map((r) => [r.name, r.pending,
     r.taken, r.given, r.planned, r.gold, r.plannedList || [],
     r.goldSeparate ? 1 : 0]);
   const bytes = new TextEncoder().encode(JSON.stringify(
-    { r: compact, n: String(note || "").slice(0, 2000) }));
+    { r: compact, n: String(note || "").slice(0, 2000),
+      s: shared }));
   let bin = "";
   bytes.forEach((b) => { bin += String.fromCharCode(b); });
   const enc = btoa(bin).replace(/\+/g, "-")
@@ -15640,7 +15806,7 @@ async function copyLoanShareLink(link) {
   state.loanShareLink = link;
   try {
     await navigator.clipboard.writeText(link);
-    toast("🔗 Loan view-only link copied");
+    toast("🔗 View-only link copied");
   } catch (e) {
     toast("🔗 Link ready below — tap and copy it");
   }
@@ -15655,10 +15821,13 @@ async function createLoanShareLink() {
     render();
     return;
   }
-  const rows = loanShareRows(computeAllMonths());
+  const all = computeAllMonths();
+  const rows = loanShareRows(all);
+  const shared = loanShareSharedData(all);
   if (DEMO_MODE) {
     state.loanShareStatus = "Demo snapshot link (view only).";
-    await copyLoanShareLink(loanShareSnapshotLink(rows));
+    await copyLoanShareLink(
+      loanShareSnapshotLink(rows, state.loanShareNote, shared));
     return;
   }
   let token = state.loanShareToken;
@@ -15670,29 +15839,33 @@ async function createLoanShareLink() {
         [b % 64]).join("");
   }
   try {
-    const res = await writeLoanShareDoc(token, rows);
+    const res = await writeLoanShareDoc(token, rows,
+      state.loanShareNote, { shared });
     state.loanShareToken = token;
-    if (res?.noteShared)
-      loanShareLastHash = JSON.stringify({ rows,
-        note: String(state.loanShareNote || "").slice(0, 2000) });
+    if (res?.noteShared && res?.sharedShared !== false)
+      loanShareLastHash = JSON.stringify({ rows, shared,
+        note: String(state.loanShareNote || "").slice(0, 2000),
+        clear: false });
     await fb.fsMod.setDoc(docRef("money", LOAN_SHARE_DOC_ID),
       { token, ...(String(state.loanShareNote || "").trim()
           ? { note: String(state.loanShareNote).slice(0, 2000) }
           : {}),
         updatedAt: Date.now() }, { merge: true });
-    state.loanShareStatus = res?.noteShared
-      ? "Live view-only link — updates when Loan changes."
-      : "Live link copied — Note not shared yet, retrying…";
-    if (!res?.noteShared)
+    state.loanShareStatus = res?.noteShared &&
+        res?.sharedShared !== false
+      ? "Live view-only link — Dashboard · Loan · Bank."
+      : "Live link copied — finishing share, retrying…";
+    if (!res?.noteShared || res?.sharedShared === false)
       scheduleLoanShareSync(rows, state.loanShareNote,
-        { force: true });
+        { force: true, shared });
     await copyLoanShareLink(loanShareLinkFor(token));
   } catch (e) {
     console.error("loan share create", e);
     state.loanShareStatus =
       "Live link needs the updated Firestore rules published " +
       "once — snapshot view-only link copied instead.";
-    await copyLoanShareLink(loanShareSnapshotLink(rows));
+    await copyLoanShareLink(
+      loanShareSnapshotLink(rows, state.loanShareNote, shared));
   }
 }
 async function revokeLoanShareLink() {
@@ -15730,8 +15903,10 @@ async function saveLoanShareNote() {
   // and only say Saved live once the Note is verified in
   // the shared doc — before, a note-stripped write still
   // showed Saved live while viewers never saw the Note.
-  scheduleLoanShareSync(loanShareRows(computeAllMonths()), note, {
+  const allNote = computeAllMonths();
+  scheduleLoanShareSync(loanShareRows(allNote), note, {
     force: true, explicitNoteClear: !note,
+    shared: loanShareSharedData(allNote),
     onDone: (ok) => {
       if (String(state.loanShareNote || "").slice(0, 2000) !== note)
         return; // newer typing already queued
@@ -15765,12 +15940,14 @@ function queueLoanShareNoteSave() {
 }
 function loanShareSectionHtml(all) {
   const rows = loanShareRows(all);
-  scheduleLoanShareSync(rows);
+  scheduleLoanShareSync(rows, state.loanShareNote,
+    { shared: loanShareSharedData(all) });
   const link = state.loanShareLink ||
     (state.loanShareToken
       ? loanShareLinkFor(state.loanShareToken) : "");
   return `<div class="loan-share-box">
-    <div class="section-label">👁️ Aafir's Pending Loan Summary</div>
+    <div class="section-label">👁️ Aafir's Shared Summary ·
+      Dashboard · Loan · Bank</div>
     ${loanShareTableHtml(rows)}
     <div class="loan-share-note-label">✍️ Note</div>
     ${state.loanShareNoteEditing
@@ -15798,7 +15975,7 @@ function loanShareSectionHtml(all) {
         Stop link</button>` : ""}
     </div>
     ${link ? `<input class="loan-share-link" readonly
-      value="${esc(link)}" aria-label="Loan view-only link"
+      value="${esc(link)}" aria-label="Shared view-only link"
       onclick="this.select()">` : ""}
     ${state.loanShareStatus
       ? `<small class="hint">${esc(state.loanShareStatus)}</small>` : ""}
@@ -15814,7 +15991,8 @@ function loanDashboardHtml(all, ym) {
   // v279: cash only; gold settle separate (Actual to pay).
   const pendingActual = round2(active.reduce((a, p) =>
     a + loanGoldCashPending(p.person, p.cumulative || 0), 0));
-  scheduleLoanShareSync(loanShareRows(all));
+  scheduleLoanShareSync(loanShareRows(all),
+    state.loanShareNote, { shared: loanShareSharedData(all) });
   // v276: cash planned/to-pay excludes gold; gold settle
   // is separate at the actual current rate.
   const goldOf = (person) => loanGoldSummary(person,
@@ -15983,8 +16161,9 @@ function loanShareViewerRows(raw) {
   }
   return out.filter((r) => r.name);
 }
-function renderLoanShareViewer(rows, updatedAt, message, note) {
-  document.title = "Loan summary";
+function renderLoanShareViewer(rows, updatedAt, message, note,
+    shared) {
+  document.title = "Aafir's Shared Summary";
   // v282: remove login/app entirely — shared link asks
   // nothing, no username/password form exists to prompt.
   document.documentElement.dataset.shareView = "1";
@@ -15996,22 +16175,57 @@ function renderLoanShareViewer(rows, updatedAt, message, note) {
     box.id = "loan-share-view";
     document.body.appendChild(box);
   }
+  // v291: Aafir's name on top, then Dashboard | Loan | Bank
+  // tabs. Dashboard = budget totals only (no expense
+  // details), Loan = Pending Loan Summary + Note as before,
+  // Bank = account balances. View only, asks nothing.
+  const tab = ["dashboard", "loan", "bank"]
+    .includes(loanShareViewerTab) ? loanShareViewerTab
+    : "dashboard";
+  const tabBtn = (id, label) =>
+    `<button type="button" role="tab"
+      aria-selected="${tab === id}"
+      class="share-tab${tab === id ? " selected" : ""}"
+      data-share-tab="${id}">${label}</button>`;
+  const body = message ? `<p class="hint">${esc(message)}</p>`
+    : tab === "loan"
+      ? `<div class="share-sum-head">🤝 Aafir's Pending
+          Loan Summary</div>` +
+        loanShareTableHtml(rows) + loanShareNoteHtml(note)
+      : tab === "bank" ? loanShareBankHtml(shared)
+      : loanShareDashboardHtml(shared);
   box.innerHTML = `<div class="loan-share-view-card">
-    <h1>🤝 Aafir's Pending Loan Summary</h1>
+    <h1>🤝 Aafir's Shared Summary</h1>
     <p class="hint">View only${updatedAt
       ? " · updated " + esc(new Date(updatedAt)
           .toLocaleString(undefined,
             { day: "numeric", month: "short",
               hour: "numeric", minute: "2-digit" }))
       : ""}</p>
-    ${message ? `<p class="hint">${esc(message)}</p>`
-      : loanShareTableHtml(rows) + loanShareNoteHtml(note)}
+    <div class="share-tabs" role="tablist">
+      ${tabBtn("dashboard", "📊 Dashboard")}
+      ${tabBtn("loan", "🤝 Loan")}
+      ${tabBtn("bank", "🏦 Bank")}
+    </div>
+    ${body}
     <p class="loan-share-signin"><a href="?signin=1">Family Basket sign in</a></p>
   </div>`;
+  box.querySelectorAll("[data-share-tab]").forEach((b) =>
+    b.onclick = () => {
+      loanShareViewerTab = b.dataset.shareTab;
+      renderLoanShareViewer(rows, updatedAt, message, note,
+        shared);
+    });
+  box.querySelectorAll("[data-share-month]").forEach((b) =>
+    b.onclick = () => {
+      loanShareViewerMonth = b.dataset.shareMonth;
+      renderLoanShareViewer(rows, updatedAt, message, note,
+        shared);
+    });
 }
 let loanShareViewerKey = "";
 let loanShareViewerUnsub = null;
-let loanShareViewerLast = null; // {token, rows, note, updatedAt}
+let loanShareViewerLast = null; // {token, rows, note, shared, updatedAt}
 // v287: belt-and-braces live refresh. If the Firestore
 // listener dies silently (iOS suspend, socket drop), the
 // open summary re-reads the shared doc from the SERVER
@@ -16035,9 +16249,11 @@ async function loanShareViewerRefreshFromServer() {
     if (loanShareViewerLast?.token === token &&
         loanShareViewerLast.updatedAt === d.updatedAt) return;
     const rows = loanShareViewerRows(d.rows);
+    const shared = loanShareSharedClean(d.shared);
     loanShareViewerLast = { token, rows,
-      note: d.note, updatedAt: d.updatedAt };
-    renderLoanShareViewer(rows, d.updatedAt, null, d.note);
+      note: d.note, shared, updatedAt: d.updatedAt };
+    renderLoanShareViewer(rows, d.updatedAt, null, d.note,
+      shared);
   } catch (e) { /* listener / next tick retries */ }
 }
 function loanShareViewerBoot() {
@@ -16107,7 +16323,9 @@ function loanShareViewerBoot() {
       const rows = loanShareViewerRows(
         Array.isArray(parsed) ? parsed : parsed?.r);
       renderLoanShareViewer(rows, null, null,
-        Array.isArray(parsed) ? "" : parsed?.n);
+        Array.isArray(parsed) ? "" : parsed?.n,
+        Array.isArray(parsed) ? null
+          : loanShareSharedClean(parsed?.s));
     } catch (e) {
       renderLoanShareViewer([], null, "This link is not valid.");
     }
@@ -16122,7 +16340,7 @@ function loanShareViewerBoot() {
   if (loanShareViewerLast?.token === token)
     renderLoanShareViewer(loanShareViewerLast.rows,
       loanShareViewerLast.updatedAt, null,
-      loanShareViewerLast.note);
+      loanShareViewerLast.note, loanShareViewerLast.shared);
   else renderLoanShareViewer([], null, "Loading…");
   if (DEMO_MODE) {
     renderLoanShareViewer([], null, "This link is not available.");
@@ -16142,9 +16360,11 @@ function loanShareViewerBoot() {
         return;
       }
       const rows = loanShareViewerRows(d.rows);
+      const shared = loanShareSharedClean(d.shared);
       loanShareViewerLast = { token, rows,
-        note: d.note, updatedAt: d.updatedAt };
-      renderLoanShareViewer(rows, d.updatedAt, null, d.note);
+        note: d.note, shared, updatedAt: d.updatedAt };
+      renderLoanShareViewer(rows, d.updatedAt, null, d.note,
+        shared);
     }, (err) => {
       console.error("loan share view", err);
       if (!loanShareViewerLast)
