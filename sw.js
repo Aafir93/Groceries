@@ -5,14 +5,14 @@
 //
 // Bump CACHE_VERSION whenever you change app files, so phones
 // pick up the new version.
-const CACHE_VERSION = "family-groceries-v284";
+const CACHE_VERSION = "family-groceries-v285";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./style.css?v=284",
-  "./app.js?v=284",
-  "./config.js?v=284",
-  "./seed.js?v=284",
+  "./style.css?v=285",
+  "./app.js?v=285",
+  "./config.js?v=285",
+  "./seed.js?v=285",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
@@ -69,11 +69,18 @@ self.addEventListener("fetch", (event) => {
   // "live editing is not updating". Fresh code when online always.
   event.respondWith(
     fetch(event.request, { cache: "no-store" }).then((resp) => {
+      // v285: never cache live-check / share-link URLs (they
+      // carry the token and must always hit the network);
+      // navigations are cached only as the plain shell.
+      if (url.searchParams.has("livecheck")) return resp;
       const copy = resp.clone();
       const shellCopy = resp.clone();
       caches.open(CACHE_VERSION).then((c) => {
-        c.put(event.request, copy);
-        // v284: a share-link navigation (?loan=…) is the same
+        if (event.request.mode !== "navigate" &&
+            !url.searchParams.has("loan") &&
+            !url.searchParams.has("live"))
+          c.put(event.request, copy);
+        // v285: a share-link navigation (?loan=…) is the same
         // shell; also cache it as index.html so a bare
         // home-screen reopen works offline and restores the
         // summary instead of the login window.

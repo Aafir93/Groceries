@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v284";
+const APP_VERSION = "v285";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -15191,8 +15191,13 @@ function loanShareLinkFor(token) {
   // a redirect / app-open, the link opens view-only and
   // asks for no username or password.
   const enc = encodeURIComponent(token);
+  // v285: &live=vNNN makes each newly copied link a fresh
+  // URL, so WhatsApp / Safari / GitHub Pages cache can never
+  // serve an old index.html (the username/password window)
+  // for it. The viewer also self-checks for newer versions.
   return location.origin + location.pathname +
-    "?loan=" + enc + "#loan=" + enc;
+    "?loan=" + enc + "&live=" + APP_VERSION +
+    "#loan=" + enc;
 }
 function loanShareTokenFromUrl(search, hash) {
   const q = new URLSearchParams(search || "").get("loan");
@@ -15238,35 +15243,119 @@ function loanShareForgetView() {
   try { localStorage.removeItem(LOAN_SHARE_VIEW_KEY); }
   catch (e) {}
 }
-let loanShareSwChecked = false;
+// v285: share link must live-update by itself. The phone
+// kept showing the old username/password window after a new
+// version was published: GitHub Pages / Safari / WhatsApp
+// cache, an old service worker, and a reload guard keyed to
+// the RUNNING version (a second update in one session never
+// reloaded). Now the viewer checks the live sw.js (unique
+// URL, no-store — bypasses every cache) on open, on return
+// to the tab, on reconnect and every minute while visible.
+// A newer version forces one cache-busting reload keeping
+// the token; if that still lands on old code, app caches
+// are deleted and the worker unregistered before retrying.
+let loanShareSwReg = null;
+let loanShareLiveCheckAt = 0;
+function loanShareLiveUrl(version) {
+  const token = loanShareTokenFromUrl(location.search,
+    location.hash);
+  const snap = location.hash.startsWith("#loanview=")
+    ? location.hash : "";
+  const q = new URLSearchParams();
+  if (token) q.set("loan", token);
+  q.set("live", version);
+  return location.pathname + "?" + q.toString() +
+    (token ? "#loan=" + encodeURIComponent(token) : snap);
+}
+async function loanShareForceLiveUpdate(force) {
+  const now = Date.now();
+  if (!force && now - loanShareLiveCheckAt < 30000) return;
+  loanShareLiveCheckAt = now;
+  if (!navigator.onLine) return;
+  try {
+    const resp = await fetch(
+      "sw.js?livecheck=" + now, { cache: "no-store" });
+    if (!resp.ok) return;
+    const text = await resp.text();
+    const m = text.match(/family-groceries-v(\d+)/);
+    if (!m) return;
+    const live = "v" + m[1];
+    if (Number(m[1]) <= Number(APP_VERSION.slice(1))) return;
+    let tried = "";
+    try {
+      tried = sessionStorage.getItem("fgShareLiveForced") || "";
+      sessionStorage.setItem("fgShareLiveForced", live);
+    } catch (e) {}
+    if (tried === live) {
+      // Already forced once and still on old code: remove
+      // the stale worker + caches, then reload fresh.
+      try {
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys
+            .filter((k) => k.startsWith("family-groceries-"))
+            .map((k) => caches.delete(k)));
+        }
+        const regs = await navigator.serviceWorker
+          ?.getRegistrations?.() || [];
+        await Promise.all(regs.map((r) => r.unregister()));
+      } catch (e) {}
+      location.replace(loanShareLiveUrl(live + "-" + now));
+      return;
+    }
+    location.replace(loanShareLiveUrl(live));
+  } catch (e) {}
+}
 function loanShareUpdateServiceWorker() {
-  // v284: share boot used to return before the normal SW
-  // registration/update code, so a phone that only ever
-  // opened the share link could stay on old cached code
-  // (the login window). Register + check for an update
-  // here too; reload once when a new worker takes control.
-  if (loanShareSwChecked || !("serviceWorker" in navigator) ||
+  void loanShareForceLiveUpdate(true);
+  if (!("serviceWorker" in navigator) ||
       !(location.protocol === "https:" ||
         location.hostname === "localhost")) return;
-  loanShareSwChecked = true;
-  let reloading = false;
-  navigator.serviceWorker.addEventListener(
-    "controllerchange", () => {
-      if (reloading) return;
-      try {
-        if (sessionStorage.getItem("fgSwReloaded") ===
-            APP_VERSION) return;
-        sessionStorage.setItem("fgSwReloaded", APP_VERSION);
-      } catch (e) {}
-      reloading = true;
-      setTimeout(() => location.reload(), 200);
-    });
+  const hadController = !!navigator.serviceWorker.controller;
+  if (!loanShareUpdateServiceWorker._bound) {
+    loanShareUpdateServiceWorker._bound = true;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener(
+      "controllerchange", () => {
+        // Only an UPDATE taking over reloads (not first
+        // install claim); time guard stops reload loops
+        // without blocking the next real update.
+        if (!hadController || reloading) return;
+        try {
+          const last = Number(sessionStorage
+            .getItem("fgSwReloadedAt") || 0);
+          if (Date.now() - last < 15000) return;
+          sessionStorage.setItem("fgSwReloadedAt",
+            String(Date.now()));
+        } catch (e) {}
+        reloading = true;
+        setTimeout(() => location.reload(), 200);
+      });
+  }
+  const activate = (reg) => {
+    if (reg.waiting && navigator.serviceWorker.controller)
+      reg.waiting.postMessage({ type: "SKIP_WAITING" });
+  };
+  const check = (reg) => {
+    activate(reg);
+    reg.update().then(() => activate(reg)).catch(() => {});
+  };
+  if (loanShareSwReg) { check(loanShareSwReg); return; }
   navigator.serviceWorker.register(
     "sw.js?v=" + APP_VERSION.slice(1),
     { updateViaCache: "none" }).then((reg) => {
-      if (reg.waiting && navigator.serviceWorker.controller)
-        reg.waiting.postMessage({ type: "SKIP_WAITING" });
-      return reg.update().catch(() => {});
+      loanShareSwReg = reg;
+      reg.addEventListener("updatefound", () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener("statechange", () => {
+          if ((nw.state === "installed" ||
+               nw.state === "activated") &&
+              navigator.serviceWorker.controller)
+            nw.postMessage({ type: "SKIP_WAITING" });
+        });
+      });
+      check(reg);
     }).catch(() => {});
 }
 async function writeLoanShareDoc(token, rows,
@@ -15657,8 +15746,9 @@ function renderLoanShareViewer(rows, updatedAt, message, note) {
     <h1>🤝 Aafir's Pending Loan Summary</h1>
     <p class="hint">View only${updatedAt
       ? " · updated " + esc(new Date(updatedAt)
-          .toLocaleDateString(undefined,
-            { day: "numeric", month: "short", year: "numeric" }))
+          .toLocaleString(undefined,
+            { day: "numeric", month: "short",
+              hour: "numeric", minute: "2-digit" }))
       : ""}</p>
     ${message ? `<p class="hint">${esc(message)}</p>`
       : loanShareTableHtml(rows) + loanShareNoteHtml(note)}
@@ -15666,6 +15756,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note) {
   </div>`;
 }
 let loanShareViewerKey = "";
+let loanShareViewerUnsub = null;
 function loanShareViewerBoot() {
   if (new URLSearchParams(location.search).get("signin")) {
     loanShareForgetView();
@@ -15690,14 +15781,35 @@ function loanShareViewerBoot() {
   loanShareUpdateServiceWorker();
   if (!loanShareViewerBoot._bound) {
     loanShareViewerBoot._bound = true;
-    const again = () => { loanShareViewerKey = "";
-      loanShareViewerBoot(); };
-    window.addEventListener("hashchange", again);
+    let lastRevive = 0;
+    const again = (force) => {
+      // v285: iOS suspends the Firestore listener while the
+      // tab/app is away — re-subscribe on return/reconnect
+      // so rows live-update again without reopening the link.
+      const now = Date.now();
+      if (!force && now - lastRevive < 5000) return;
+      lastRevive = now;
+      loanShareViewerKey = "";
+      loanShareViewerBoot();
+    };
+    window.addEventListener("hashchange", () => again(true));
     window.addEventListener("pageshow", (e) => {
       // Back/forward cache restore can resurrect the login
       // DOM under the summary; re-render the viewer.
-      if (e.persisted) again();
+      if (e.persisted) again(true);
+      else void loanShareForceLiveUpdate(false);
     });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") again();
+    });
+    window.addEventListener("focus", () => again());
+    window.addEventListener("online", () => again(true));
+    // While the summary stays open, check for a newer app
+    // version every minute (small sw.js, no Firestore read).
+    setInterval(() => {
+      if (document.visibilityState === "visible")
+        void loanShareForceLiveUpdate(false);
+    }, 60000);
   }
   if (hash) {
     try {
@@ -15729,7 +15841,11 @@ function loanShareViewerBoot() {
   }
   initFirebase().then(() => {
     const ref = fb.fsMod.doc(fb.db, "loanShares", token);
-    fb.fsMod.onSnapshot(ref, (snap) => {
+    if (loanShareViewerUnsub) {
+      try { loanShareViewerUnsub(); } catch (e) {}
+      loanShareViewerUnsub = null;
+    }
+    loanShareViewerUnsub = fb.fsMod.onSnapshot(ref, (snap) => {
       const d = snap.exists() ? snap.data() : null;
       if (!d || d.active !== true) {
         renderLoanShareViewer([], null,
@@ -15742,6 +15858,13 @@ function loanShareViewerBoot() {
       console.error("loan share view", err);
       renderLoanShareViewer([], null,
         "Could not load this summary — check connection.");
+      // v285: a dropped listener retries by itself.
+      setTimeout(() => {
+        if (document.visibilityState === "visible") {
+          loanShareViewerKey = "";
+          loanShareViewerBoot();
+        }
+      }, 5000);
     });
   }).catch((err) => {
     console.error("loan share view", err);
@@ -18681,9 +18804,13 @@ async function boot() {
   const reloadOnceForUpdate = () => {
     if (swReloading) return;
     try {
-      if (sessionStorage.getItem("fgSwReloaded") ===
-          APP_VERSION) return;
-      sessionStorage.setItem("fgSwReloaded", APP_VERSION);
+      // v285: time guard, not version guard — keying to the
+      // running version blocked the NEXT update's reload.
+      const last = Number(sessionStorage
+        .getItem("fgSwReloadedAt") || 0);
+      if (Date.now() - last < 15000) return;
+      sessionStorage.setItem("fgSwReloadedAt",
+        String(Date.now()));
     } catch (e) {}
     swReloading = true;
     toast(isOwner()
