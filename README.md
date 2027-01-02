@@ -1,5 +1,7 @@
-# Our Family Basket — v278 (Aafir's Pending Loan Summary)
+# Our Family Basket — v279 (gold separate, one line)
 
+> **v279:** **Gold separate for all persons.** Cash Pending / Taken / Given / To settle exclude the gold part everywhere (Loan tab, End Balance window, Dashboard, Aafir's Pending Loan Summary + shared link, whole history) — Selma book 6,227.72 − gold 5,096.00 = cash Pending/To settle **1,131.72** (Taken 1,158.15 − Given 26.43), gold only in its bar. Shared rows saved before separation are separated in the viewer too. **Gold = one line item:** `🪙 Gold · Name · Taken g = value · Given g = value · Planned g · month/Date not planned = value · Malabar Qatar 22K rate + making % · variance`, Planned calculated at the actual current rate.
+>
 > **v278:** **Loan shared summary → 👁️ Aafir's Pending Loan Summary.** The Loan tab section, shared view-only title and label now read **Aafir's Pending Loan Summary**. Same rows, gold bar, ✍️ Note and live view-only link; nothing else changed.
 >
 

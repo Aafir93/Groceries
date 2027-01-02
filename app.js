@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v278";
+const APP_VERSION = "v279";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -13039,9 +13039,12 @@ function loanRemaining(p) {
 // (once settled, previous is not talked about); the add
 // form datalist still keeps every name for re-adding.
 function loanIsPending(p) {
+  // v279: gold owed alone is active too (gold separate item,
+  // even when cash pending is 0 / gold part only mentioned).
   return Math.abs(round2(p.cumulative || 0)) > 0.004 ||
     round2(p.forecastBorrow || 0) > 0.004 ||
-    round2(p.forecastRepay || 0) > 0.004;
+    round2(p.forecastRepay || 0) > 0.004 ||
+    !!(p.person && loanGoldSummary(p.person));
 }
 const loanIsActive = loanIsPending;
 function loanRemainingHtml(p) {
@@ -13060,8 +13063,12 @@ function loanRemainingTotalHtml(people) {
       toAdjust: a.toAdjust + r.toAdjust,
       goldSettle: a.goldSettle + (gold ? gold.settleValue : 0) };
   }, { toPay: 0, toAdjust: 0, goldSettle: 0 });
-  const bb = round2(people.reduce((a,p)=>a+(p.budgetBalance||0),0));
-  const ab = round2(people.reduce((a,p)=>a+(p.actualBalance??p.cumulative??0),0));
+  // v279: balances here are CASH only; gold separate above.
+  const bb = round2(people.reduce((a,p)=>a+
+    loanGoldCashPending(p.person, p.budgetBalance||0),0));
+  const ab = round2(people.reduce((a,p)=>a+
+    loanGoldCashPending(p.person,
+      p.actualBalance??p.cumulative??0),0));
   return `<div class="loan-remaining-total"><span>Budget balance ${mny(bb)}</span><span>Actual balance ${mny(ab)}</span><span>Remaining cash to be paid ${
     mny(round2(t.toPay))}</span>${t.goldSettle > 0.004
     ? `<span>🪙 Gold to settle ${mny(round2(t.goldSettle))} · current rate</span>` : ""}<span>Remaining to adjust in expense ${
@@ -13148,14 +13155,27 @@ function loanGoldPlannedTotals(person, fromYm = null) {
   }
   return { take: cleanDecimal(take), repay: cleanDecimal(repay) };
 }
-// Cash pending = book pending minus the gold part still
-// owed at its fixed transaction value (borrowValue). The
-// gold part itself settles separately at the current rate.
+// v279: GOLD SEPARATE FOR ALL PERSONS. Cash pending =
+// book pending minus the gold part still owed at its fixed
+// transaction value (Taken gold value - Given gold value,
+// actual records). The gold part itself settles separately
+// in the gold bar at the current rate. Selma: book pending
+// 6,227.72 - gold part 5,096.00 = cash Pending 1,131.72
+// (= cash Taken 1,158.15 - cash Given 26.43); To settle
+// cash is 1,131.72, gold To settle is in the gold bar only.
+// A gold-part-only mention larger than the whole book
+// pending never makes cash negative by itself (cash = 0,
+// gold separate); a real given-more cash balance stays.
+function loanGoldNetValue(person) {
+  const v = loanGoldTakenGivenValues(person);
+  return cleanDecimal(v.takenValue - v.givenValue);
+}
 function loanGoldCashPending(person, cumulative) {
-  const gold = loanGoldSummary(person);
-  if (!gold) return round2(cumulative || 0);
-  return cleanDecimal((Number(cumulative) || 0) -
-    (Number(gold.borrowValue) || 0));
+  const book = Number(cumulative) || 0;
+  const goldNet = loanGoldNetValue(person);
+  if (!(goldNet > 0.004)) return round2(book);
+  const cash = cleanDecimal(book - goldNet);
+  return book > 0.004 && cash < 0 ? 0 : cash;
 }
 function loanCashRemaining(p) {
   const cash = loanGoldCashPending(p.person, p.cumulative || 0);
@@ -13271,11 +13291,11 @@ function loanPersonDates(person, all, ym) {
           date: exactDate("repayment", m) || planLabel(m) };
       if (summary.cumulative > 0.004 && v.actual > 0.004 && taken && taken.month !== m &&
           !(summary.borrowed > 0.004))
-        taken = { amount: v.actual, month: m,
+        taken = { amount: cashTakenM, month: m,
           date: exactDate("borrowed", m) || planLabel(m) };
       if (summary.cumulative < -0.004 && v.actual < -0.004 && given && given.month !== m &&
           !(summary.repaid > 0.004))
-        given = { amount: -v.actual, month: m,
+        given = { amount: -cashTakenM, month: m,
           date: exactDate("repayment", m) || planLabel(m) };
     }
   }
@@ -13550,6 +13570,7 @@ function loanGoldSummary(person, fromYm = null) {
     takenValue = 0, givenValue = 0,
     rateNow = 0, rateNowQar = 0, latest = null;
   const settleMonths = [];
+  let plannedGrams = 0; // v279 planned gold give-back grams
   for (const e of recs) {
     const g = Number(e.goldGrams) ||
       (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
@@ -13566,8 +13587,10 @@ function loanGoldSummary(person, fromYm = null) {
       const fm = e.month || monthKeyOf(e.date || 0);
       if (e.kind === "repayment" &&
           /^\d{4}-\d{2}$/.test(fm) &&
-          fm >= currentMonthKey() &&
-          !settleMonths.includes(fm)) settleMonths.push(fm);
+          fm >= currentMonthKey()) {
+        plannedGrams += g;
+        if (!settleMonths.includes(fm)) settleMonths.push(fm);
+      }
       continue; // planned, not owed yet
     }
     const sign = e.kind === "repayment" ? -1 : 1;
@@ -13622,6 +13645,7 @@ function loanGoldSummary(person, fromYm = null) {
     makingAmount: cleanDecimal(settleValue - valueNowBase),
     diff: cleanDecimal(settleValue - borrowValue),
     settleMonths: settleMonths.sort(),
+    plannedGrams: cleanDecimal(Math.min(plannedGrams, grams)),
     rateAuto, rateAt,
     recordId: latest?.id || recs[recs.length - 1].id };
 }
@@ -13652,12 +13676,22 @@ function loanDetailsHtml(p, all, ym, window = false) {
               round2(p.forecastRepay || 0) > 0.004)
             ? `<span>No pending · Planned ahead</span>`
             : `<span>Settled ✓ · Balance ${mny(pending)}</span>`;
+  // v279: balances under the name are CASH only too — the
+  // gold part is only in the separate gold bar below.
+  const cashActualBal = loanGoldCashPending(p.person,
+    p.actualBalance ?? p.cumulative ?? 0);
+  const cashBudgetBal = loanGoldCashPending(p.person,
+    p.budgetBalance || 0);
+  const goldPlannedNet = (() => { const t =
+    loanGoldPlannedTotals(p.person); return t.take - t.repay; })();
+  const cashPlannedEnd = cleanDecimal(plannedEnd -
+    loanGoldNetValue(p.person) - goldPlannedNet);
   const balances = window
-    ? `<span>Budget balance ${mny(p.budgetBalance || 0)} · Actual balance ${
-        mny(p.actualBalance ?? p.cumulative ?? 0)}</span>`
+    ? `<span>Budget balance ${mny(cashBudgetBal)} · Actual balance ${
+        mny(cashActualBal)}</span>`
     : `<span>Planned balance ${
-        Math.abs(plannedEnd) <= 0.004 ? "0.00 ✓" : mny(plannedEnd)
-        } · Actual balance ${mny(p.actualBalance ?? p.cumulative ?? 0)}</span>`;
+        Math.abs(cashPlannedEnd) <= 0.004 ? "0.00 ✓" : mny(cashPlannedEnd)
+        } · Actual balance ${mny(cashActualBal)}</span>`;
   return `<small class="loan-details">${status}${balances}${
     loanRemainingHtml(p)}${
     loanDateLinesHtml(p.person, all, ym, p.cumulative || 0)}</small>`;
@@ -14915,7 +14949,7 @@ function loanShareRows(all) {
     const gold = loanGoldSummary(person, summary.cycleStartMonth);
     // v276: Pending/Taken/Given/To settle = CASH only;
     // gold separate in its bar, settle at current rate.
-    rows.push({ name: person,
+    rows.push({ name: person, goldSeparate: 1,
       pending: loanGoldCashPending(person, summary.cumulative),
       taken: cell(dates.taken), given: cell(dates.given),
       planned, plannedList,
@@ -14927,6 +14961,7 @@ function loanShareRows(all) {
         rateNowQar: gold.rateNowQar,
         valueNow: gold.settleValue, settleValue: gold.settleValue,
         settleMonths: gold.settleMonths || [],
+        plannedGrams: gold.plannedGrams || 0,
         rateAt: gold.rateAt || 0, rateAuto: !!gold.rateAuto,
         diff: gold.diff } : null });
   }
@@ -14942,13 +14977,19 @@ function loanGoldBarHtml(name, gold, opts = {}) {
     ? Number(gold.borrowValue) || 0 : Number(gold.takenValue) || 0;
   const givenGrams = Number(gold.givenGrams) || 0;
   const givenValue = Number(gold.givenValue) || 0;
-  // v276: settle amount calculated at the ACTUAL CURRENT
-  // rate every time it shows — grams owed x current
-  // Malabar Qatar 22K rate (SAR) x (1 + making %). Never
-  // the taken rate, never a stored settle amount.
+  // v279: GOLD = ONE LINE ITEM — Taken / Given / Planned,
+  // Planned calculated at the ACTUAL CURRENT Malabar Qatar
+  // 22K rate (grams planned to settle x current SAR rate x
+  // (1 + making %)); no planned date = all grams owed,
+  // Date not planned. Never inside cash Taken/Given/Pending.
   const rateNow = Number(gold.rateNow) || 0;
   const settleValue = goldSettleValue(gold.grams, rateNow,
     gold.makingPct);
+  const plannedGrams = Math.min(Number(gold.plannedGrams) || 0,
+    Number(gold.grams) || 0);
+  const plannedValue = goldSettleValue(
+    plannedGrams > 0.0005 ? plannedGrams : gold.grams,
+    rateNow, gold.makingPct);
   const diff = gold.borrowValue != null
     ? cleanDecimal(settleValue - Number(gold.borrowValue))
     : Number(gold.diff) || 0;
@@ -14975,18 +15016,11 @@ function loanGoldBarHtml(name, gold, opts = {}) {
         title="Update Malabar Qatar 22K rate now"
         aria-label="Update Malabar Qatar 22K rate now">↻</button>`
     : `<b>${rateLabel}</b>${when}`;
-  return `<div class="loan-gold-bar" role="row">
-    <span>🪙 Gold · ${esc(name)}</span>
-    <span>${seg("Taken", takenGrams, takenValue)} · ${
-      seg("Given", givenGrams, givenValue)} · To settle ${
-      fmtInputDecimal(gold.grams)}g · ${esc(settleWhen)} · ${
-      gold.rateAuto ? "auto " : ""}${rateHtml}${
-      goldMakingLabel(gold.makingPct)} = <strong>${
-      mny(settleValue)}</strong>${
-      Math.abs(diff) > 0.004
-        ? ` · variance <span class="${diff < 0 ? "neg" : "pos"}">${
-            mnySigned(diff)}</span>` : ""}</span>
-  </div>`;
+  const plannedSeg = plannedGrams > 0.0005 &&
+      plannedGrams < Number(gold.grams) - 0.0005
+    ? `Planned ${fmtInputDecimal(plannedGrams)}g · ${esc(settleWhen)} = ${mny(plannedValue)} · To settle ${fmtInputDecimal(gold.grams)}g = <strong>${mny(settleValue)}</strong>`
+    : `Planned ${fmtInputDecimal(gold.grams)}g · ${esc(settleWhen)} = <strong>${mny(settleValue)}</strong>`;
+  return `<div class="loan-gold-bar" role="row"><span>🪙 Gold · ${esc(name)} · ${seg("Taken", takenGrams, takenValue)} · ${seg("Given", givenGrams, givenValue)} · ${plannedSeg} · ${gold.rateAuto ? "auto " : ""}${rateHtml}${goldMakingLabel(gold.makingPct)}${Math.abs(diff) > 0.004 ? ` · variance <span class="${diff < 0 ? "neg" : "pos"}">${mnySigned(diff)}</span>` : ""}</span></div>`;
 }
 function loanShareTableHtml(rows) {
   if (!rows.length)
@@ -15081,7 +15115,8 @@ function scheduleLoanShareSync(rows, note = state.loanShareNote) {
 }
 function loanShareSnapshotLink(rows, note = state.loanShareNote) {
   const compact = rows.map((r) => [r.name, r.pending,
-    r.taken, r.given, r.planned, r.gold, r.plannedList || []]);
+    r.taken, r.given, r.planned, r.gold, r.plannedList || [],
+    r.goldSeparate ? 1 : 0]);
   const bytes = new TextEncoder().encode(JSON.stringify(
     { r: compact, n: String(note || "").slice(0, 2000) }));
   let bin = "";
@@ -15245,8 +15280,10 @@ function loanDashboardHtml(all, ym) {
   // are not counted or listed anywhere in the summary.
   const people = t.people.filter(loanIsPending);
   const active = people; // v260: give or take, Rayees/Father in
+  // v279: cash only; gold settle separate (Actual to pay).
   const pendingActual = round2(active.reduce((a, p) =>
-    a + (p.cumulative || 0), 0));
+    a + loanGoldCashPending(p.person, p.cumulative || 0), 0));
+  scheduleLoanShareSync(loanShareRows(all));
   // v276: cash planned/to-pay excludes gold; gold settle
   // is separate at the actual current rate.
   const goldOf = (person) => loanGoldSummary(person,
@@ -15287,7 +15324,9 @@ function loanDashboardHtml(all, ym) {
           ? `cash ${mny(rem.toPay)} · 🪙 gold ${mny(goldSettleTotal)} current rate`
           : `${active.length} active`)}
       ${card("Actual balance", mny(pendingActual),
-        "pending only · shows every month until settled")}
+        goldSettleTotal > 0.004
+          ? "cash only · 🪙 gold separate"
+          : "pending only · shows every month until settled")}
       ${card("Planned give", mny(pendingForecastRepay),
         `Planned take ${mny(pendingForecastBorrow)}`)}
       ${card("Planned balance",
@@ -15332,6 +15371,20 @@ function loanDashboardHtml(all, ym) {
   </div>`;
 }
 function loanShareViewerRows(raw) {
+  // v279: rows saved before gold separation (no goldSeparate
+  // marker) still carry book Pending including the gold part
+  // (Selma 6,227.72 incl. gold 5,096.00). Separate it here so
+  // the shared link shows cash Pending / To settle 1,131.72
+  // and gold only in the gold bar, even before the owner
+  // app re-syncs the row. New marked rows are already cash.
+  const separateGold = (pending, gold, marked) => {
+    const book = Number(pending) || 0;
+    const goldNet = !marked && gold
+      ? Number(gold.borrowValue) || 0 : 0;
+    if (!(goldNet > 0.004)) return book;
+    const cash = cleanDecimal(book - goldNet);
+    return book > 0.004 && cash < 0 ? 0 : cash;
+  };
   if (!Array.isArray(raw)) return [];
   const cell = (x) => x && typeof x === "object" ? {
     month: String(x.month || ""),
@@ -15346,7 +15399,7 @@ function loanShareViewerRows(raw) {
         (r[2] === null || typeof r[2] === "object")) {
       // v258 snapshot: [name, pending, taken, given, planned, gold]
       out.push({ name: String(r[0] || ""),
-        pending: Number(r[1]) || 0, taken: cell(r[2]),
+        pending: separateGold(r[1], r[5], r[7]), taken: cell(r[2]),
         given: cell(r[3]), planned: cell(r[4]),
         gold: r[5] && typeof r[5] === "object" ? r[5] : null,
         plannedList: Array.isArray(r[6])
@@ -15363,7 +15416,8 @@ function loanShareViewerRows(raw) {
     } else if (r && typeof r === "object" && r.name) {
       if (r.taken !== undefined || r.pending !== undefined)
         out.push({ name: String(r.name),
-          pending: Number(r.pending) || 0, taken: cell(r.taken),
+          pending: separateGold(r.pending, r.gold,
+            r.goldSeparate), taken: cell(r.taken),
           given: cell(r.given), planned: cell(r.planned),
           plannedList: Array.isArray(r.plannedList)
             ? r.plannedList.map(cell).filter(Boolean) : [],
@@ -15804,6 +15858,7 @@ function loanWholeHistoryHtml(person, all) {
   const goldAll = loanGoldTakenGivenValues(person);
   taken = Math.max(cleanDecimal(taken - goldAll.takenValue), 0);
   given = Math.max(cleanDecimal(given - goldAll.givenValue), 0);
+  balance = loanGoldCashPending(person, balance); // v279 cash
   return `<div class="loan-history" aria-label="Whole loan history ${esc(person)}">
     <div class="loan-history-head"><strong>🕘 ${esc(person)} — whole history</strong>
       <span>Taken ${mny(taken)} · Given ${mny(given)} · Balance ${
