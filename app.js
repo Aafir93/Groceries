@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v255";
+const APP_VERSION = "v256";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -14383,13 +14383,12 @@ function loanShareViewerBoot() {
 }
 
 
-// v253: Dashboard — ONE modern summary tab for every tab
-// (owner only, exclusive summary). Every figure comes from
-// the same source as its own tab (moneySummary / foodPoolStatus
-// / petrolStatus / loanDashboardHtml / accountBalance), never a
-// copied total, so Dashboard can never disagree with a tab.
-// The 📊 My Loan summary lives HERE now, not under Loan; the
-// 👁️ view-only Loan share stays under Loan (it is for others).
+// v256: Dashboard — advanced, clear all-tab summary (owner
+// only). One screen answers: where am I, what needs attention,
+// where did money go, what is coming. Every figure comes from
+// the same source as its own tab (moneySummary / computeAllMonths
+// / foodPoolStatus / petrolStatus / loanDashboardHtml /
+// accountBalance), never a copied total.
 function dashboardView() {
   const ym = currentMonthKey();
   const all = computeAllMonths();
@@ -14401,43 +14400,170 @@ function dashboardView() {
   const tally = tallyVariance();
   const adj = ms.adjustment || {};
   const prevAdj = ms.adjustmentFromPrev;
+  const now = new Date();
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const dayNo = Math.min(now.getDate(), daysInMonth);
+  const daysLeft = Math.max(1, daysInMonth - dayNo + 1);
+  const monthPct = Math.round(dayNo / daysInMonth * 100);
+  const startA = ms.starting?.actual || 0;
+  const incA = ms.totalIncome?.actual || 0;
+  const expA = ms.totalExpenses?.actual || 0;
+  const endA = ms.endBalance?.actual || 0;
+  const endB = ms.endBalance?.budget || 0;
+  const net = incA - expA;
   const pct = (a, b) => b > 0
     ? Math.max(0, Math.min(100, Math.round(a / b * 100))) : 0;
-  const bar = (a, b) => b > 0
-    ? `<div class="dash-bar"><span class="${a > b ? "over" : ""}"
+  const bar = (a, b, cls = "") => b > 0
+    ? `<div class="dash-bar"><span class="${cls} ${a > b ? "over" : ""}"
         style="width:${pct(a, b)}%"></span></div>` : "";
   const stat = (label, value, sub = "", cls = "") =>
     `<div class="dash-stat"><span>${label}</span>
       <strong class="${cls}">${value}</strong>${
       sub ? `<small>${sub}</small>` : ""}</div>`;
-  const card = (section, title, body) =>
-    `<section class="dash-card">
+  const card = (section, title, body, cls = "") =>
+    `<section class="dash-card ${cls}">
       <button type="button" class="dash-card-head"
         data-dash-goto="${section}"><span>${title}</span>
         <span class="dash-open">Open ›</span></button>
       ${body}</section>`;
-  const accts = accountList();
-  const acctRows = accts.map((a) => {
+
+  // --- What needs attention (only real issues, else all clear) ---
+  const loanT = loanTotals(all, ym);
+  const loanPending = loanT.people.filter(loanIsPending);
+  const loanToAdjust = loanPending.reduce((a, p) =>
+    a + loanRemaining(p).toAdjust, 0);
+  const forecastMonths = currentForecastMonths().slice(0, 6);
+  const forecastRows = forecastMonths.map((k) => ({
+    k, v: all[k]?.comp[5]?.budget || 0 }));
+  const lowest = forecastRows.slice(1).reduce((lo, r) =>
+    !lo || r.v < lo.v ? r : lo, null);
+  const alerts = [];
+  if (tally != null && Math.abs(tally) > 0.004)
+    alerts.push({ cls: "bad", goto: "bank",
+      text: `⚖️ Tally ${mnySigned(tally)} — unrecorded ${tally < 0 ? "expense" : "income"}` });
+  if (prevAdj && prevAdj.pending && Math.abs(prevAdj.carry || 0) > 0.004)
+    alerts.push({ cls: "warn", goto: "money",
+      text: `⏳ ${esc(planLabel(prevAdj.prevMonth))} adjustment ${mnySigned(prevAdj.carry)} — freeze in Money` });
+  if ((food.remaining || 0) < 0)
+    alerts.push({ cls: "bad", goto: "food",
+      text: `🛒 Food pool over by ${money(-food.remaining)}` });
+  else if (food.budget > 0 && pct(food.spent ?? food.actual ?? 0, food.budget) > monthPct + 15)
+    alerts.push({ cls: "warn", goto: "food",
+      text: `🛒 Food ${pct(food.spent ?? food.actual ?? 0, food.budget)}% used · month ${monthPct}%` });
+  if (petrol.balance < 0)
+    alerts.push({ cls: "bad", goto: "petrol",
+      text: `⛽ Petrol over by ${money(-petrol.balance)}` });
+  if (loanToAdjust > 0.004)
+    alerts.push({ cls: "warn", goto: "loan",
+      text: `🤝 Loan to adjust in expense ${mny(loanToAdjust)}` });
+  if (lowest && lowest.v < 0)
+    alerts.push({ cls: "bad", goto: "money",
+      text: `📉 Forecast low ${esc(planLabel(lowest.k))} ${mny(lowest.v)}` });
+  else if (lowest && lowest.v < endB * 0.35 && endB > 0)
+    alerts.push({ cls: "warn", goto: "money",
+      text: `📉 Forecast dip ${esc(planLabel(lowest.k))} ${mny(lowest.v)}` });
+  const alertsHtml = alerts.length
+    ? `<div class="dash-alerts">${alerts.map((a) =>
+        `<button type="button" class="dash-alert ${a.cls}"
+          data-dash-goto="${a.goto}">${a.text}</button>`).join("")}</div>`
+    : `<div class="dash-alerts"><span class="dash-alert ok">✓ All clear — tally 0, budgets on track</span></div>`;
+
+  // --- Cash-flow equation ---
+  const flow = `<div class="dash-flow">
+    <div><span>Starting</span><strong>${mny(startA)}</strong></div><b>+</b>
+    <div><span>Income</span><strong class="pos">${mny(incA)}</strong></div><b>−</b>
+    <div><span>Expenses</span><strong class="neg">${mny(expA)}</strong></div><b>=</b>
+    <div class="dash-flow-end"><span>End Balance</span><strong>${mny(endA)}</strong></div>
+  </div>`;
+
+  // --- Where money went: top categories Actual vs Budget ---
+  const catDefs = [[55,"🏠 Home"],[64,"🧺 Daily Living"],[75,"🚗 Transportation"],
+    [81,"🎬 Entertainment"],[93,"🧾 Misc"],[106,"✈️ Travel to SL"],
+    [115,"🇱🇰 SL Expenses"],[119,"🎓 Education"],[122,"🕌 Sathka / Other"],
+    [131,"📈 Investment"],[141,"🏦 Bank Transfer"],[97,"💍 Wedding"]];
+  const cats = catDefs.map(([row, label]) => ({
+    label, actual: ms.comp[row]?.actual || 0,
+    budget: ms.comp[row]?.budget || 0 }))
+    .filter((c) => Math.abs(c.actual) > 0.004 || Math.abs(c.budget) > 0.004)
+    .sort((a, b) => Math.abs(b.actual) - Math.abs(a.actual)).slice(0, 6);
+  const catMax = Math.max(1, ...cats.map((c) =>
+    Math.max(Math.abs(c.actual), Math.abs(c.budget))));
+  const catsHtml = cats.map((c) => {
+    const left = c.budget - c.actual;
+    return `<div class="dash-cat">
+      <div class="dash-cat-top"><span>${c.label}</span>
+        <strong>${mny(c.actual)} <small>/ ${mny(c.budget)}</small></strong></div>
+      <div class="dash-cat-bar"><span class="budget" style="width:${Math.round(Math.abs(c.budget)/catMax*100)}%"></span><span class="actual ${c.actual > c.budget && c.budget >= 0 ? "over" : ""}" style="width:${Math.round(Math.abs(c.actual)/catMax*100)}%"></span></div>
+      <small class="${left < 0 ? "neg" : "pos"}">${left < 0
+        ? "over " + mny(-left) : "left " + mny(left)}${c.budget > 0
+        ? " · " + pct(c.actual, c.budget) + "% used" : ""}</small>
+    </div>`;
+  }).join("");
+
+  // --- 6-month trend: Income vs Expenses bars + End line ---
+  const trend = [];
+  for (let i = 5; i >= 0; i--) {
+    const k = shiftMonth(ym, -i), c = all[k]?.comp || {};
+    trend.push({ k, inc: c[3]?.actual || 0, exp: c[4]?.actual || 0,
+      end: c[5]?.actual || 0 });
+  }
+  const tMax = Math.max(1, ...trend.map((r) =>
+    Math.max(Math.abs(r.inc), Math.abs(r.exp))));
+  const eMin = Math.min(...trend.map((r) => r.end));
+  const eMax = Math.max(...trend.map((r) => r.end));
+  const pts = trend.map((r, i) => {
+    const x = 8 + i * (84 / 5);
+    const y = eMax > eMin ? 88 - (r.end - eMin) / (eMax - eMin) * 72 : 50;
+    return `${x},${Math.round(y)}`;
+  }).join(" ");
+  const trendHtml = `<div class="dash-trend">
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <polyline points="${pts}" fill="none" stroke="var(--dash-violet)" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>
+    ${trend.map((r) => `<div class="dash-trend-col" title="${esc(planLabel(r.k))} · Income ${mny(r.inc)} · Expenses ${mny(r.exp)} · End ${mny(r.end)}">
+      <div class="dash-trend-bars">
+        <span class="inc" style="height:${Math.max(2, Math.round(Math.abs(r.inc)/tMax*100))}%"></span>
+        <span class="exp" style="height:${Math.max(2, Math.round(Math.abs(r.exp)/tMax*100))}%"></span>
+      </div>
+      <small>${esc(planLabel(r.k).slice(0, 3))}</small>
+      <strong class="${r.end < 0 ? "neg" : ""}">${mny(r.end)}</strong>
+    </div>`).join("")}
+  </div>
+  <div class="dash-legend"><span><i class="inc"></i>Income</span>
+    <span><i class="exp"></i>Expenses</span>
+    <span><i class="line"></i>End Balance</span></div>`;
+
+  const forecast = forecastRows.map((r) =>
+    `<button type="button" class="dash-chip ${lowest && r.k === lowest.k && r.k !== ym ? "low" : ""}"
+      data-dash-month="${esc(r.k)}"><span>${r.k === ym ? "📍 " : ""}${esc(planLabel(r.k))}</span>
+      <strong class="${r.v < 0 ? "neg" : ""}">${mny(r.v)}</strong>
+      <small>${r.k === ym ? "budget end" : mnySigned(r.v - endB) + " vs now"}</small></button>`).join("");
+
+  // --- Bank allocation ---
+  const accts = accountList().map((a) => {
     const bal = accountBalance(a);
     const sar = a.currency === "LKR" ? slSarEquivalent(bal) : bal;
-    return `<div class="dash-row"><span>${esc(a.emoji || "🏦")} ${
-      esc(a.name)}</span><strong class="${bal < 0 ? "neg" : ""}">${
-      money(bal)} ${esc(a.currency)}${
-      a.currency === "LKR" ? ` <small>≈ ${money(sar)} SAR</small>` : ""
-      }</strong></div>`;
-  }).join("");
-  const forecast = currentForecastMonths().slice(0, 6).map((k) => {
-    const v = all[k]?.comp[5]?.budget || 0;
-    return `<button type="button" class="dash-chip"
-      data-dash-month="${esc(k)}"><span>${
-      k === ym ? "📍 " : ""}${esc(planLabel(k))}</span>
-      <strong class="${v < 0 ? "neg" : ""}">${mny(v)}</strong></button>`;
-  }).join("");
+    return { a, bal, sar };
+  });
+  const bankPos = accts.reduce((t, r) => t + Math.max(0, r.sar), 0);
+  const acctRows = accts.map(({ a, bal, sar }) =>
+    `<div class="dash-acct">
+      <div class="dash-row"><span>${esc(a.emoji || "🏦")} ${esc(a.name)}</span>
+        <strong class="${bal < 0 ? "neg" : ""}">${money(bal)} ${esc(a.currency)}${
+        a.currency === "LKR" ? ` <small>≈ ${money(sar)} SAR</small>` : ""}</strong></div>
+      ${bankPos > 0 && sar > 0 ? `<div class="dash-bar thin"><span class="bank" style="width:${Math.round(sar/bankPos*100)}%"></span></div>` : ""}
+    </div>`).join("");
+
+  const foodSpent = food.spent ?? food.actual ?? 0;
   return `<div class="dashboard">
     <div class="dash-hero">
-      <div><span>📊 Dashboard · ${esc(planLabel(ym))}</span>
-        <strong>${mny(ms.endBalance?.actual || 0)} <small>SAR</small></strong>
-        <small>End Balance · Budget ${mny(ms.endBalance?.budget || 0)}</small></div>
+      <div class="dash-hero-main">
+        <span>📊 Dashboard · ${esc(planLabel(ym))} · day ${dayNo}/${daysInMonth}</span>
+        <strong>${mny(endA)} <small>SAR</small></strong>
+        <small>End Balance · Budget ${mny(endB)} · <b class="${endA >= endB ? "pos" : "neg"}">${mnySigned(endA - endB)} vs budget</b></small>
+        <div class="dash-monthbar"><span style="width:${monthPct}%"></span></div>
+        <small>Month ${monthPct}% · ${daysLeft} day${daysLeft === 1 ? "" : "s"} left</small>
+      </div>
       <div class="dash-hero-side">
         <span>💵 In hand</span>
         <strong>${inHand == null ? "—" : mny(inHand)}</strong>
@@ -14446,60 +14572,67 @@ function dashboardView() {
           ? (tally < 0 ? "neg" : "pos") : ""}">${
           tally == null ? "—"
             : Math.abs(tally) <= 0.004 ? "0.00 ✓" : mnySigned(tally)}</strong>
+        <span>Net this month</span>
+        <strong class="${net < 0 ? "neg" : "pos"}">${mnySigned(net)}</strong>
       </div>
     </div>
-    ${card("money", "💰 Money", `
-      <div class="dash-grid">
-        ${stat("Starting", mny(ms.starting?.actual || 0),
-          `Budget ${mny(ms.starting?.budget || 0)}`)}
-        ${stat("Income", mny(ms.totalIncome?.actual || 0),
-          `Budget ${mny(ms.totalIncome?.budget || 0)}`)}
-        ${stat("Expenses", mny(ms.totalExpenses?.actual || 0),
-          `Budget ${mny(ms.totalExpenses?.budget || 0)}`)}
-        ${stat("End Balance", mny(ms.endBalance?.actual || 0),
-          `Budget ${mny(ms.endBalance?.budget || 0)}`)}
-      </div>
-      ${bar(ms.totalExpenses?.actual || 0,
-        ms.totalExpenses?.budget || 0)}
+    ${alertsHtml}
+    <div class="dash-kpis">
+      ${stat("Starting Balance", mny(startA), `Budget ${mny(ms.starting?.budget || 0)}`)}
+      ${stat("Income", mny(incA), `Budget ${mny(ms.totalIncome?.budget || 0)}`, "pos")}
+      ${stat("Expenses", mny(expA), `Budget ${mny(ms.totalExpenses?.budget || 0)} · ${pct(expA, ms.totalExpenses?.budget || 0)}%`, "neg")}
+      ${stat("Budget left", mny((ms.totalExpenses?.budget || 0) - expA),
+        `${daysLeft} days left`, (ms.totalExpenses?.budget || 0) - expA < 0 ? "neg" : "pos")}
+    </div>
+    ${card("money", "💰 Money — cash flow", `
+      ${flow}
+      ${bar(expA, ms.totalExpenses?.budget || 0, "expenses")}
+      <div class="dash-row"><span>Expenses budget used</span>
+        <strong>${pct(expA, ms.totalExpenses?.budget || 0)}% · month ${monthPct}%</strong></div>
       <div class="dash-row"><span>Budget Adjustment (variance)</span>
-        <strong>${mnySigned(adj.carry || 0)} ${
-          adj.pending ? "⏳ pending" : "✓"}</strong></div>
-      ${prevAdj && prevAdj.pending
-        ? `<div class="dash-row"><span>${
-            esc(planLabel(prevAdj.prevMonth))} adjustment</span>
-            <strong>${mnySigned(prevAdj.carry || 0)} ⏳ freeze in Money</strong></div>`
-        : ""}
-      <div class="dash-label">End Balance — forecast</div>
-      <div class="dash-chips">${forecast}</div>`)}
+        <strong>${mnySigned(adj.carry || 0)} ${adj.pending ? "⏳ pending" : "✓ frozen"}</strong></div>
+      <div class="dash-label">Where money went — Actual / Budget</div>
+      ${catsHtml || `<p class="hint">No expenses recorded yet.</p>`}`)}
+    <section class="dash-card">
+      <div class="dash-card-head static"><span>📈 Last 6 months</span>
+        <span class="dash-open">${esc(planLabel(trend[0].k))} → ${esc(planLabel(ym))}</span></div>
+      ${trendHtml}
+      <div class="dash-label">Forecast End Balance — tap a month</div>
+      <div class="dash-chips">${forecast}</div>
+      ${lowest ? `<div class="dash-row"><span>Lowest forecast</span>
+        <strong class="${lowest.v < 0 ? "neg" : ""}">${esc(planLabel(lowest.k))} · ${mny(lowest.v)}</strong></div>` : ""}
+    </section>
+    <div class="dash-two">
     ${card("food", "🛒 Groceries &amp; 🍽️ Dine Out", `
-      <div class="dash-grid">
+      <div class="dash-grid two">
         ${stat("Budget (one pool)", money(food.budget || 0))}
-        ${stat("Spent", money(food.spent ?? food.actual ?? 0))}
-        ${stat("Remaining", money(food.remaining || 0), "",
+        ${stat("Spent", money(foodSpent), pct(foodSpent, food.budget || 0) + "% used")}
+        ${stat("Remaining", money(food.remaining || 0),
+          (food.remaining || 0) > 0 ? money(food.remaining / daysLeft) + " / day left" : "over budget",
           (food.remaining || 0) < 0 ? "neg" : "pos")}
-        ${stat("🛒 Groceries / 🍽️ Dine Out",
-          `${money(split.groceries)} / ${money(split.dineout)}`,
-          split.splitUnavailable ? "split not recorded" : "")}
+        ${stat("🛒 / 🍽️ split", `${money(split.groceries)} / ${money(split.dineout)}`,
+          split.splitUnavailable ? "split not recorded" : "groceries / dine out")}
       </div>
-      ${bar(food.spent ?? food.actual ?? 0, food.budget || 0)}`)}
+      ${bar(foodSpent, food.budget || 0, "food")}`, "dash-food")}
     ${card("petrol", "⛽ Petrol", `
-      <div class="dash-grid">
+      <div class="dash-grid two">
         ${stat("Budget", money(petrol.budget))}
-        ${stat("Actual", money(petrol.actual))}
-        ${stat("Remaining", money(petrol.balance), "",
+        ${stat("Actual", money(petrol.actual), pct(petrol.actual, petrol.budget) + "% used")}
+        ${stat("Remaining", money(petrol.balance),
+          petrol.balance > 0 ? money(petrol.balance / daysLeft) + " / day left" : "over budget",
           petrol.balance < 0 ? "neg" : "pos")}
-        ${stat("Fills · Litres",
-          `${petrol.fills} · ${petrol.litres ? fmtResult2(petrol.litres) + " L" : "—"}`,
+        ${stat("Fills · Litres", `${petrol.fills} · ${petrol.litres ? fmtResult2(petrol.litres) + " L" : "—"}`,
           petrol.avgPrice ? money(petrol.avgPrice) + " /L avg" : "")}
       </div>
-      ${bar(petrol.actual, petrol.budget)}`)}
-    <section class="dash-card">
+      ${bar(petrol.actual, petrol.budget, "petrol")}`, "dash-petrol")}
+    </div>
+    <section class="dash-card dash-loan">
       <button type="button" class="dash-card-head"
-        data-dash-goto="loan"><span>🤝 Loan</span>
+        data-dash-goto="loan"><span>🤝 Loan — pending</span>
         <span class="dash-open">Open ›</span></button>
       ${loanDashboardHtml(all, ym)}
     </section>
-    ${card("bank", "🏦 Bank", `
+    ${card("bank", "🏦 Bank — where money sits", `
       ${acctRows || `<p class="hint">No accounts.</p>`}
       <div class="dash-row dash-total"><span>Total in hand</span>
         <strong>${inHand == null ? "—" : mny(inHand) + " SAR"}</strong></div>
@@ -14507,7 +14640,7 @@ function dashboardView() {
         <strong>${tally == null ? "—"
           : Math.abs(tally) <= 0.004 ? "0.00 ✓" : mnySigned(tally)}</strong></div>
       <div class="dash-row"><span>Rate</span>
-        <strong>1 SAR = ${fmtResult2(slRate())} LKR</strong></div>`)}
+        <strong>1 SAR = ${fmtResult2(slRate())} LKR</strong></div>`, "dash-bank")}
   </div>`;
 }
 function bindDashboard() {
