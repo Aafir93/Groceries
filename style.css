@@ -4726,3 +4726,7 @@ html[data-theme="dark"] .will-released{background:#123a36;color:#99f6e4}
 .will-box-foot{display:flex;gap:8px;align-items:center;justify-content:space-between}
 .will-box-cat{color:var(--muted);font-size:.82rem;font-weight:800}
 .will-box-btns{display:inline-flex;gap:6px;flex:none;align-items:center}
+/* v335: Confirmed passed away button top + always visible */
+.will-confirm{border-color:#be123c}
+.will-passed-btn:disabled{opacity:.55;box-shadow:none;cursor:not-allowed}
+html[data-theme="dark"] .will-confirm{border-color:#fb7185}

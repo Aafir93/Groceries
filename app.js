@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v334";
+const APP_VERSION = "v335";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -5427,32 +5427,45 @@ function willRecipientHtml(snapRaw, release, opts = {}) {
           .map((k) => [k, String(vault[k] || "")])),
           fieldVisibility: {} }
       : snap, !!opts.editable && !released);
+  if (!released) body += willLockedHtml(snap);
+  // v335: "Confirmed passed away" button at the TOP of
+  // the shared user's Will, always visible — it was at
+  // the very bottom, only when hidden items existed, and
+  // never in the owner preview, so nobody could find it.
+  // Preview shows the same button disabled (owner cannot
+  // tap it); no hidden items yet = visible but disabled.
+  let topAction = "";
   if (released) {
-    body += `<div class="will-released">🔓 Hidden shown</div>`;
+    topAction = `<div class="will-released">🔓 Hidden shown</div>`;
+  } else if (!opts.preview && hiddenCount &&
+      status === "pending") {
+    const left = Math.max(0,
+      willEffectiveReleaseAt(release) - Date.now());
+    topAction = `<section class="will-cat will-pending">
+      <h3>⏳ Waiting — <span data-will-countdown>${willCountdownText(left)}</span></h3>
+      <p class="hint">${esc(name)} is notified. No deny in 24 hours → hidden shows. Selma confirm → immediate.</p>
+      <div class="will-actions">
+        ${snap.ownerEmail ? `<a class="btn btn-small" href="mailto:${esc(snap.ownerEmail)}?subject=${encodeURIComponent("My Will — confirmed passed away")}&body=${encodeURIComponent("I confirmed passed away in the app. Hidden Will items will show in 24 hours unless you deny in the app.")}">✉️ Email ${esc(name)}</a>` : ""}
+        <button type="button" class="btn btn-small btn-ghost" data-will-release-cancel>Cancel</button>
+      </div></section>`;
   } else {
-    body += willLockedHtml(snap);
-    if (!opts.preview && hiddenCount && status === "pending") {
-      const left = Math.max(0,
-        willEffectiveReleaseAt(release) - Date.now());
-      body += `<section class="will-cat will-pending">
-        <h3>⏳ Waiting — <span data-will-countdown>${willCountdownText(left)}</span></h3>
-        <p class="hint">${esc(name)} is notified. No deny in 24 hours → hidden shows. Selma confirm → immediate.</p>
-        <div class="will-actions">
-          ${snap.ownerEmail ? `<a class="btn btn-small" href="mailto:${esc(snap.ownerEmail)}?subject=${encodeURIComponent("My Will — confirmed passed away")}&body=${encodeURIComponent("I confirmed passed away in the app. Hidden Will items will show in 24 hours unless you deny in the app.")}">✉️ Email ${esc(name)}</a>` : ""}
-          <button type="button" class="btn btn-small btn-ghost" data-will-release-cancel>Cancel</button>
-        </div></section>`;
-    } else if (!opts.preview && hiddenCount) {
-      body += `<section class="will-cat will-confirm">
-        ${status === "denied" ? `<p class="hint">❌ Denied by ${esc(name)}.</p>` : ""}
-        <button type="button" class="btn will-passed-btn" data-will-passed>
-          Confirmed passed away</button>
-        <p class="hint">Only if ${esc(name)} has passed away. No deny in 24 hours → hidden shows. Selma confirm → immediate.</p>
-      </section>`;
-    }
+    const canTap = !opts.preview && hiddenCount > 0;
+    topAction = `<section class="will-cat will-confirm">
+      ${status === "denied" ? `<p class="hint">❌ Denied by ${esc(name)}.</p>` : ""}
+      <button type="button" class="btn will-passed-btn"${canTap
+        ? " data-will-passed" : " disabled"}>
+        🕊️ Confirmed passed away</button>
+      <p class="hint">${opts.preview
+        ? "Shared user button — top of their 📜 My Will."
+        : hiddenCount
+          ? `Only if ${esc(name)} has passed away. No deny in 24 hours → hidden shows. Selma confirm → immediate.`
+          : "No hidden items yet."}</p>
+    </section>`;
   }
   return `<div class="will-wrap">
     ${willHeroHtml(name, "📜 My Will",
       `<span>👁 ${items.length} items</span><span>🔒 Hidden ${hiddenCount}</span>`)}
+    ${topAction}
     ${body || `<p class="hint">—</p>`}</div>`;
 }
 function willOwnerHtml() {
@@ -5515,6 +5528,11 @@ function willOwnerHtml() {
     ${willHeroHtml(willOwnerName(w), "👁 Show · 🙈 Hidden",
       `<span>👁 ${items.length} items</span><span>🔒 Hidden ${hidden}</span>`)}
     ${alertHtml}
+    <section class="will-cat will-confirm">
+      <button type="button" class="btn will-passed-btn" disabled>
+        🕊️ Confirmed passed away</button>
+      <p class="hint">Shared user button — top of their 📜 My Will.</p>
+    </section>
     <section class="will-cat"><div class="will-item will-box${state.willEdit === "ownerName" ? " will-box-editing" : ""}">
       <div class="will-cat-head"><span class="will-box-title-static">👤 Name</span>
       ${state.willEdit === "ownerName" ? "" : `<button type="button" class="btn btn-small btn-ghost" data-will-edit="ownerName">✏️ Edit</button>`}</div>
