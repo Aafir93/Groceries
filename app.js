@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v292";
+const APP_VERSION = "v293";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2579,8 +2579,17 @@ function ensureMoneySubscription() {
       hasAccountAnchors(d.accounts));
     if (!snapChanged("money:" + fid, docs) &&
         state.moneyLoaded && state.accountsLoaded &&
-        (hasAccountAnchors(state.accounts) || !snapHasAnchors))
+        (hasAccountAnchors(state.accounts) || !snapHasAnchors)) {
+      // v293: owner edit not appearing on the shared link
+      // (Dashboard shared stale). The edit snapshot can be
+      // latency-compensated (fromCache + hasPendingWrites)
+      // and the server-ack snapshot is metadata-only, so it
+      // may never be delivered / is deduped here — sync the
+      // shared doc from current state before returning.
+      // Hash dedupe in scheduleLoanShareSync stops rewrites.
+      maybeLoanShareSyncFromMoneySnapshot(snap);
       return;
+    }
     const marker = docs.find((d) => d.id === BUDGETS_MARKER_ID) ||
       docs.find((d) => d.id === LEGACY_BUDGETS_MARKER_ID);
     if (marker && marker.budgets && typeof marker.budgets === "object")
@@ -2663,14 +2672,12 @@ function ensureMoneySubscription() {
         !d.id.startsWith(PLAN_DOC_PREFIX))
       .sort((a, b) => (b.date || 0) - (a.date || 0));
     state.moneyLoaded = true;
-    // v287: keep the shared Loan link live from ANY edit
-    // (Loan tab, End Balance window, Money, gold, Note) —
-    // before, sync only ran when Loan/Dashboard rendered,
-    // so the same shared link stayed stale. Server
-    // snapshots only, in-memory hash dedupes writes.
-    if (!snap.metadata?.fromCache && isOwner() &&
-        state.loanShareToken && !DEMO_MODE)
-      scheduleLoanShareSync(loanShareRows(computeAllMonths()));
+    // v287/v293: keep the shared link (Loan + Dashboard
+    // budget + Bank) live from ANY owner edit. Server
+    // snapshots AND own pending-write snapshots sync;
+    // a plain stale boot-cache snapshot does not (it could
+    // regress the shared doc before the server snapshot).
+    maybeLoanShareSyncFromMoneySnapshot(snap);
     maybeFoodBaselineAndMirror();
     maybeSplitwiseRollover();
     scheduleRender();
@@ -3524,6 +3531,7 @@ async function resolveFamily(user, options = {}) {
 }
 async function enterApp(user) {
   state.user = user;
+  loanShareForgetView(); // v293 owner app wins on this device
   showApp();
   if (!DEMO_MODE) {
     // v91 token before probes; v211 force-refresh so a session
@@ -8664,6 +8672,11 @@ async function saveMonthPlan(ym) {
       { plan: state.monthPlans[ym] });
     render();
   });
+  // v293: a Budget edit changes the shared Dashboard
+  // totals — push them to the same shared link directly
+  // after the save, not only when Loan/Dashboard renders
+  // or a later snapshot happens to arrive.
+  queueLoanShareSyncSoon();
 }
 async function deleteMonthPlan(ym) {
   if (!isPlanMonthKey(ym)) throw new Error("Bad plan month: " + ym);
@@ -8677,6 +8690,7 @@ async function deleteMonthPlan(ym) {
     await fb.fsMod.deleteDoc(docRef("money", PLAN_DOC_PREFIX + ym));
     render();
   });
+  queueLoanShareSyncSoon(); // v293 shared Dashboard monthly
 }
 function planLine(ym, group, sub) {
   const plan = state.monthPlans[ym];
@@ -15454,10 +15468,42 @@ function loanShareTokenFromUrl(search, hash) {
 // "Family Basket sign in" link in the viewer (?signin=1)
 // clears it, so the owner is never trapped in the summary.
 const LOAN_SHARE_VIEW_KEY = "fgLoanShareView";
+// v293: only the shared link was coming, the owner app was
+// not. Opening the share link on the OWNER's own device
+// remembered the share view, so every bare app open went
+// back to the summary and he could not reach his app to
+// edit. A device that has signed in to the app (nav state
+// / owner workspace / accounts backup on device) is an
+// owner/editor device: a bare open goes to the app, never
+// the remembered summary. An explicit ?loan= link still
+// opens view-only on any device, and a viewer-only device
+// (never signed in) still reopens the summary from its
+// home-screen icon, asking nothing.
+function deviceHasAppUser() {
+  try {
+    const nav = JSON.parse(
+      localStorage.getItem("fgNavState") || "null");
+    if (nav && nav.uid) return true;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || "";
+      if (k.startsWith("fgOwnerWorkspace:") ||
+          k.startsWith("fgAccountsBackup:"))
+        return true;
+    }
+  } catch (e) {}
+  return false;
+}
 function loanShareSavedView() {
   try {
     if (new URLSearchParams(location.search).get("signin"))
       return null;
+    if (!loanShareTokenFromUrl(location.search,
+          location.hash) &&
+        !location.hash.startsWith("#loanview=") &&
+        deviceHasAppUser()) {
+      loanShareForgetView();
+      return null;
+    }
     const saved = JSON.parse(
       localStorage.getItem(LOAN_SHARE_VIEW_KEY) || "null");
     if (!saved || typeof saved !== "object") return null;
@@ -15707,6 +15753,36 @@ const loanShareDoneHashes = new Set();
 let loanSharePendingJob = null;
 let loanShareRetryHash = "";
 let loanShareRetryCount = 0;
+// v293: which money snapshots may push the shared doc.
+// Server snapshot: yes. Own edit still pending
+// (latency-compensated, fromCache + hasPendingWrites):
+// yes — that IS the owner edit, and the server-ack
+// snapshot is metadata-only so it may never arrive.
+// Plain boot cache (fromCache, nothing pending): no —
+// stale rows must not regress the shared link.
+function loanShareMoneySnapshotShouldSync(snap) {
+  return !DEMO_MODE && isOwner() &&
+    !!state.loanShareToken && !!state.moneyLoaded &&
+    (!snap?.metadata?.fromCache ||
+      !!snap?.metadata?.hasPendingWrites);
+}
+function maybeLoanShareSyncFromMoneySnapshot(snap) {
+  if (loanShareMoneySnapshotShouldSync(snap))
+    scheduleLoanShareSync(loanShareRows(computeAllMonths()));
+}
+// v293: debounced direct push after a Budget plan save —
+// rows + Dashboard budget totals + Bank computed once,
+// after the last save in a burst (template/undo loops).
+let loanShareSoonTimer = null;
+function queueLoanShareSyncSoon() {
+  if (DEMO_MODE || !isOwner() || !state.loanShareToken ||
+      !state.moneyLoaded) return;
+  clearTimeout(loanShareSoonTimer);
+  loanShareSoonTimer = setTimeout(() => {
+    loanShareSoonTimer = null;
+    scheduleLoanShareSync(loanShareRows(computeAllMonths()));
+  }, 600);
+}
 function scheduleLoanShareSync(rows,
     note = state.loanShareNote, opts = {}) {
   if (DEMO_MODE || !isOwner() || !state.loanShareToken ||
@@ -16214,7 +16290,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       ${tabBtn("dashboard", "📊 Dashboard")}
     </div>
     ${body}
-    <p class="loan-share-signin"><a href="?signin=1">Family Basket sign in</a></p>
+    <a class="share-owner-btn" href="?signin=1">👑 Owner — open my app ›</a>
   </div>`;
   box.querySelectorAll("[data-share-tab]").forEach((b) =>
     b.onclick = () => {

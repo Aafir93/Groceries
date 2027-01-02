@@ -1,4 +1,6 @@
-# Our Family Basket — v292 (shared link Loan · Dashboard)
+# Our Family Basket — v293 (owner edit → shared Dashboard live)
+
+> **v293:** **Owner edit now appears on the shared link, and the owner app comes back.** A Budget edit (Money / End Balance window) pushes Loan + Dashboard budget totals + Bank to the same shared link directly after saving; own pending-write snapshots sync too (the server-ack snapshot is metadata-only and could be deduped away, leaving Dashboard shared stale). Opening the share link on the owner's own device no longer traps him in the summary: a bare app open on a signed-in device goes to the owner app, the shared view has a clear **👑 Owner — open my app** button, and a viewer-only device still reopens the summary asking nothing. Shared Dashboard stays Budget-only totals, no expense details. Amounts/equations/rules unchanged.
 
 > **v292:** **Shared link tabs reordered: 🤝 Loan first, 📊 Dashboard second — Bank inside Dashboard, no separate Bank tab.** The same view-only link opens on Loan (Aafir's Pending Loan Summary + ✍️ Note); Dashboard shows the Budget-only Shared Summary (Starting balance + Income − Expense = End Balance, End Balance Budget monthly) with 🏦 Bank account balances + Total in hand + rate below it in the same tab. No expense details shared. Amounts/equations/sync/rules unchanged.
 
