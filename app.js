@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v267";
+const APP_VERSION = "v268";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -97,6 +97,7 @@ const state = {
   ledgerShowAll: false, // v65 Bank ledger: this month | ALL entries
   tab: "add", // v50: Add | Shop | History (List/Products tabs removed, data kept)
   loanMonth: null, loanPerson: "all",
+  loanHistoryPerson: null, // v268 whole-history person (all months)
   loanShareToken: null, // v250 view-only Loan summary link token
   loanShareLink: "", loanShareStatus: "",
   expandedLoanDetailId: null, // v65 loan record tapped open for instant edit
@@ -14167,8 +14168,8 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
       <div class="loan-input-head">
         <span class="loan-input-title">＋ Loan</span>
         <div class="loan-sign-toggle" role="group" aria-label="Take or give">
-          <button type="button" data-loan-sign="1" class="active">＋ Take</button>
-          <button type="button" data-loan-sign="-1">− Give</button>
+          <button type="button" data-loan-sign="1" class="active">＋ Taken</button>
+          <button type="button" data-loan-sign="-1">− Given</button>
         </div>
       </div>
       ${chips.length ? `<div class="loan-person-chips">${chips.map((p) =>
@@ -14181,10 +14182,10 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
           `<option value="${esc(p)}"></option>`).join("")}</datalist>
         <label class="field loan-f-budget">Budget
           <input name="budgetAmount" type="text" data-amount-input
-            inputmode="decimal" placeholder="0.00"></label>
+            inputmode="decimal" placeholder="+ Taken / − Given"></label>
         <label class="field loan-f-actual">Actual
           <span class="loan-actual-wrap"><input name="actualAmount" type="text" data-amount-input
-            inputmode="decimal" placeholder="optional">
+            inputmode="decimal" placeholder="+ Taken / − Given">
           <button type="button" class="loan-actual-eq" data-loan-actual-eq
             title="Actual = Budget">= Budget</button></span></label>
         <label class="field loan-f-date">Date
@@ -14288,25 +14289,41 @@ function bindLoanInstantAdd(root, ymOf) {
       if (grams > 0 && rate > 0) parts.push(
         `🪙 ${fmtInputDecimal(grams)}g × ${money(rate)} = ${
           money(cleanDecimal(grams * rate))}`);
+      // v268: typed sign records Taken (+) / Given (−).
+      const word = (v) => v < 0 ? "Given" : "Taken";
       if (Number.isFinite(budget) && budget) parts.push(
-        `Budget ${signed(budget)}${/^\d{4}-\d{2}/.test(dateStr)
+        `Budget ${word(budget)} ${signed(budget)}${/^\d{4}-\d{2}/.test(dateStr)
           ? " · " + planLabel(dateStr.slice(0, 7)) : ""}`);
       if (equalYm) parts.push(`Equal ${planLabel(equalYm)}`);
       if (Number.isFinite(actual) && actual)
-        parts.push(`Actual ${signed(actual)}`);
+        parts.push(`Actual ${word(actual)} ${signed(actual)}`);
       box.textContent = parts.join(" · ");
     };
     form.addEventListener("input", (e) => {
-      if (e.target === field("budgetAmount")) {
-        const v = String(e.target.value || "").trim();
-        if (/^[−-]/.test(v)) setSign(-1, false);
+      // v268: type + = Taken, type − = Given — the typed
+      // sign records, in Budget AND Actual. An explicit +
+      // wins even while Given is selected (before, it was
+      // stripped and forced negative). No sign typed: the
+      // Taken/Given toggle sign is applied.
+      if (e.target === field("budgetAmount") ||
+          e.target === field("actualAmount")) {
+        let v = String(e.target.value || "").trim();
+        if (/^−/.test(v)) { // unicode minus -> ASCII
+          const pos = e.target.selectionStart;
+          e.target.value = "-" + v.slice(1);
+          v = e.target.value;
+          try { e.target.setSelectionRange(pos, pos); }
+          catch { /* caret only */ }
+        }
+        if (/^\+/.test(v)) setSign(1, false);
+        else if (/^-/.test(v)) setSign(-1, false);
         else if (v && curSign() < 0 &&
             Number.isFinite(parseAmountInput(v))) {
           const pos = e.target.selectionStart;
-          e.target.value = "-" + v.replace(/^\+/, "");
+          e.target.value = "-" + v;
           try { e.target.setSelectionRange(pos + 1, pos + 1); }
           catch { /* caret only */ }
-        } else if (v) setSign(1, false);
+        }
       }
       preview();
     });
@@ -14352,22 +14369,31 @@ function bindLoanInstantAdd(root, ymOf) {
         }
         return;
       }
-      let budgetAmt = parseAmountInput(
-        form.querySelector('[name="budgetAmount"]')?.value);
+      const budgetRaw = String(
+        form.querySelector('[name="budgetAmount"]')?.value || "").trim();
+      let budgetAmt = parseAmountInput(budgetRaw);
+      // v268: typed +/− records Taken/Given as typed; no
+      // sign typed (paste/autofill) -> toggle sign applies.
+      if (Number.isFinite(budgetAmt) && budgetAmt > 0 &&
+          !/^[+\-−]/.test(budgetRaw) && curSign() < 0)
+        budgetAmt = -budgetAmt;
       // Gold: SAR amount = grams x Malabar rate (borrow value);
       // return will be gold at the rate then, not this riyal.
       if (isGold && !Number.isFinite(budgetAmt))
-        budgetAmt = cleanDecimal(goldGrams * goldRate);
+        budgetAmt = cleanDecimal(curSign() * goldGrams * goldRate);
       const actualRaw = String(
         form.querySelector('[name="actualAmount"]')?.value || "").trim();
       let actualAmt = actualRaw ? parseAmountInput(actualRaw) : 0;
+      if (Number.isFinite(actualAmt) && actualAmt > 0 &&
+          !/^[+\-−]/.test(actualRaw) && curSign() < 0)
+        actualAmt = -actualAmt;
       if (isGold && !actualRaw) actualAmt = budgetAmt;
       if (!rawPerson) { toast("Enter the person name"); return; }
       if (/splitwise/i.test(rawPerson)) {
         toast("Splitwise follows its bank-account balance in 🏦 Bank");
         return; }
       if (!Number.isFinite(budgetAmt) || Math.abs(budgetAmt) < 0.004) {
-        toast("Record Budget first — +take / −give"); return; }
+        toast("Record Budget first — + Taken / − Given"); return; }
       if (actualRaw && (!Number.isFinite(actualAmt) ||
           Math.abs(actualAmt) < 0.004)) {
         toast("Actual amount not valid"); return; }
@@ -15264,14 +15290,59 @@ function bindDashboard() {
 // End Balances strip. No sections/cards/descriptions.
 // All loan data/postings/deletes are the existing ones.
 
+// v268: WHOLE history for one person — every previous
+// month (and current/forecast planned), not only the
+// selected month / current pending cycle. Month rows come
+// from the same computed plan lines as Money (sheet history
+// included, even with no detail records); detail records
+// for all months follow with their exact dates. Owner
+// only (Loan tab); shared summary stays current pending.
+function loanWholeHistoryHtml(person, all) {
+  const me = String(person).toLowerCase();
+  const months = availableMoneyMonths();
+  const records = loanDetailRecords().filter((e) =>
+    String(e.person || e.sub).toLowerCase() === me);
+  const recMonths = new Set(records.map((e) =>
+    e.month || monthKeyOf(e.date || Date.now())));
+  let balance = 0, taken = 0, given = 0;
+  const rows = [];
+  for (const ym of months) {
+    const v = loanPersonMonth(person, ym, all);
+    balance = round2(balance + v.actual);
+    if (v.actual > 0) taken = round2(taken + v.actual);
+    else if (v.actual < 0) given = round2(given - v.actual);
+    if (Math.abs(v.budget) > 0.004 ||
+        Math.abs(v.actual) > 0.004 || recMonths.has(ym))
+      rows.push({ ym, ...v, balance });
+  }
+  const signedCell = (v) => Math.abs(v) > 0.004
+    ? `<span class="${v < 0 ? "neg" : "pos"}">${mnySigned(v)}</span>`
+    : "<span>—</span>";
+  return `<div class="loan-history" aria-label="Whole loan history ${esc(person)}">
+    <div class="loan-history-head"><strong>🕘 ${esc(person)} — whole history</strong>
+      <span>Taken ${mny(taken)} · Given ${mny(given)} · Balance ${
+        mnySigned(balance)}</span></div>
+    <div class="loan-history-row loan-history-cols">
+      <span>Month</span><span>Planned</span><span>Actual</span><span>Balance</span></div>
+    ${rows.length ? rows.slice().reverse().map((r) =>
+      `<div class="loan-history-row">
+        <span>${esc(planLabel(r.ym))}</span>
+        ${signedCell(r.budget)}${signedCell(r.actual)}
+        <span class="${r.balance < 0 ? "neg" : ""}">${mnySigned(r.balance)}</span>
+      </div>`).join("")
+      : `<p class="hint">No loan history</p>`}
+    ${records.length ? `<div class="loan-history-records">${
+      records.slice().reverse().map(loanRecordRowHtml).join("")}</div>` : ""}
+  </div>`;
+}
 function loanView() {
   const cur = currentMonthKey();
-  // v78: Loan is designed for current + forecast months only.
-  // A saved past month is dropped back to today; past is
-  // frozen and is never shown or updated here.
+  // v268: previous ALL months can be viewed (same view as
+  // current month); older months stay frozen/read-only
+  // except previous-month Loan editing. 📍 Now returns.
   const prevYm = shiftMonth(cur, -1);
-  if (!/^\d{4}-\d{2}$/.test(state.loanMonth || "") ||
-      state.loanMonth < prevYm) state.loanMonth = null;
+  if (!/^\d{4}-\d{2}$/.test(state.loanMonth || ""))
+    state.loanMonth = null;
   const ym = state.loanMonth || cur;
   const all = computeAllMonths();
   const t = loanTotals(all, ym);
@@ -15301,7 +15372,11 @@ function loanView() {
   // persons. (Add form above still accepts any name.)
   const rowsData = t.people.map((p) => ({
       p, v: loanPersonMonth(p.person, ym, all) }))
-    .filter(({ p }) => loanIsPending(p));
+    .filter(({ p, v }) => ym < cur
+      // Previous month: who had activity / a balance THEN.
+      ? Math.abs(v.budget) > 0.004 || Math.abs(v.actual) > 0.004 ||
+        Math.abs(p.cumulative || 0) > 0.004
+      : loanIsPending(p));
   // v250: FIXED position — sheet/person order only. Changing
   // an amount never moves a person up or down the list.
   const details = loanDetailRecords().filter((e) =>
@@ -15320,7 +15395,7 @@ function loanView() {
     return `<div class="loan-simple-row">
         <span class="loan-simple-person-wrap"><button type="button" class="loan-simple-person"
           data-loan-person-toggle="${esc(p.person)}"
-          aria-expanded="${open}">${mine.length ? (open ? "▾ " : "▸ ") : ""}${esc(p.person)}</button></span>
+          aria-expanded="${open}" title="Whole history — all months">${open ? "▾ " : "▸ "}${esc(p.person)}</button></span>
         <span class="expense-cell">${cell("budget", v.budget)}</span>
         <span class="expense-cell">${cell("actual", v.actual)}</span>
         <span class="expense-cell loan-details-cell">${
@@ -15329,16 +15404,14 @@ function loanView() {
           data-del-loan-person="${esc(p.person)}"
           aria-label="Delete ${esc(p.person)}"
           title="Delete ${esc(p.person)} (all open months)">🗑️</button>
-      </div>${open && mine.length ? `<div class="loan-simple-records">${
-        mine.slice().reverse().map(loanRecordRowHtml).join("")}</div>` : ""}`;
+      </div>${open ? loanWholeHistoryHtml(p.person, all) : ""}`;
   }).join("");
   return `<div class="money-sheet loan-sheet loan-simple">
     <div class="loan-simple-head">
       
       <div class="loan-simple-month">
         <button type="button" class="month-arrow" data-loan-month="-1"
-          ${ym <= prevYm ? "disabled" : ""}
-          aria-label="Previous month" title="Previous month">‹</button>
+          aria-label="Previous month" title="Previous month — all months">‹</button>
         <strong>${ym === prevYm ? "◀ " : ym === cur ? "📍 " : ""}${esc(planLabel(ym))}</strong>
         <button type="button" class="month-arrow" data-loan-month="1" aria-label="Next month">›</button>
         ${ym !== cur ? `<button type="button" class="btn btn-small" data-loan-today class="month-today" title="Back to current month">📍 Now</button>` : ""}
@@ -15359,6 +15432,16 @@ function loanView() {
         <span></span>
       </div>
       ${loanRemainingTotalHtml(rowsData.map(({ p }) => p))}
+    </div>
+    <div class="loan-history-pick">
+      <label>🕘 History
+        <select data-loan-history-person aria-label="Whole history person">
+          <option value="">Select person…</option>
+          ${loanPersons().map((p) => `<option value="${esc(p)}" ${
+            state.loanHistoryPerson === p ? "selected" : ""}>${esc(p)}</option>`).join("")}
+        </select></label>
+      ${state.loanHistoryPerson
+        ? loanWholeHistoryHtml(state.loanHistoryPerson, all) : ""}
     </div>
     ${loanShareSectionHtml(all)}
   </div>`;
@@ -15667,9 +15750,11 @@ function bindLoan() {
   $$("[data-loan-month]").forEach((b) => b.onclick = () => {
     const cur = state.loanMonth || currentMonthKey();
     const next = shiftMonth(cur, Number(b.dataset.loanMonth));
-    // v243: previous month allowed (checkable/editable Loan);
-    // older past months stay locked.
-    if (next < shiftMonth(currentMonthKey(), -1)) return;
+    // v268: previous ALL months viewable (frozen/read-only
+    // except previous-month Loan); stop at earliest month.
+    const earliest = availableMoneyMonths()
+      .filter((k) => /^\d{4}-\d{2}$/.test(k))[0];
+    if (earliest && next < earliest) return;
     state.loanMonth = next === currentMonthKey() ? null : next;
     state.loanExpandedPerson = null;
     render();
@@ -15680,8 +15765,7 @@ function bindLoan() {
   });
   $$("[data-loan-end-month]").forEach((b) => b.onclick = () => {
     const k = b.dataset.loanEndMonth;
-    if (!/^\d{4}-\d{2}$/.test(k) ||
-        k < shiftMonth(currentMonthKey(), -1)) return;
+    if (!/^\d{4}-\d{2}$/.test(k)) return;
     // v266: End Balance select — every tab changes to k.
     if (setAllTabsMonth(k)) render();
   });
@@ -15691,6 +15775,11 @@ function bindLoan() {
       state.loanExpandedPerson === p ? null : p;
     render();
   });
+  $$("[data-loan-history-person]").forEach((s) =>
+    s.onchange = () => {
+      state.loanHistoryPerson = s.value || null;
+      render();
+    });
   bindLoanInstantAdd(document,
     () => state.loanMonth || currentMonthKey());
   bindLoanEditControls(document);
