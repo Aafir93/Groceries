@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v274";
+const APP_VERSION = "v275";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -101,6 +101,8 @@ const state = {
   loanShareToken: null, // v250 view-only Loan summary link token
   loanShareLink: "", loanShareStatus: "",
   loanShareNote: "", // v273 owner's own description, bottom of shared Loan
+  loanShareNoteEditing: false, // v275 click description to edit
+  loanShareNoteSaveState: "", // v275 "Saving…" | "✓ Saved live"
   expandedLoanDetailId: null, // v65 loan record tapped open for instant edit
   loanCardOrder: null, // v65 draggable Loan card order (persisted)
   user: null,              // { uid, username }
@@ -2570,7 +2572,8 @@ function ensureMoneySubscription() {
       state.loanShareToken = loanShareDoc.token || null;
       // v273: owner's own shared-Loan description. Never
       // overwrite it while he is typing it on this device.
-      if (!document.activeElement?.dataset?.loanShareNote)
+      if (!state.loanShareNoteEditing &&
+          !document.activeElement?.dataset?.loanShareNote)
         state.loanShareNote =
           String(loanShareDoc.note || "").slice(0, 2000);
     }
@@ -15025,23 +15028,38 @@ async function revokeLoanShareLink() {
   render();
 }
 let loanShareNoteTimer = null;
+function setLoanShareNoteSaveState(text) {
+  state.loanShareNoteSaveState = text;
+  const el = document.querySelector(
+    "[data-loan-share-note-status]");
+  if (el) el.textContent = text;
+}
 async function saveLoanShareNote() {
   if (!isOwner()) return;
   const note = String(state.loanShareNote || "").slice(0, 2000);
+  setLoanShareNoteSaveState("Saving…");
   // Live shared view follows at once (hash-checked sync).
   scheduleLoanShareSync(loanShareRows(computeAllMonths()), note);
-  if (DEMO_MODE) return;
+  if (DEMO_MODE) {
+    setLoanShareNoteSaveState("✓ Saved live");
+    return;
+  }
   try {
     await fb.fsMod.setDoc(docRef("money", LOAN_SHARE_DOC_ID),
       { note, updatedAt: Date.now() }, { merge: true });
+    // Only claim saved if no newer typing is already queued.
+    if (String(state.loanShareNote || "").slice(0, 2000) === note)
+      setLoanShareNoteSaveState("✓ Saved live");
   } catch (e) {
     console.warn("loan share note", e);
+    setLoanShareNoteSaveState("");
     state.loanShareStatus =
       "Description could not save — check connection.";
     render();
   }
 }
 function queueLoanShareNoteSave() {
+  setLoanShareNoteSaveState("Saving…");
   clearTimeout(loanShareNoteTimer);
   loanShareNoteTimer = setTimeout(() => {
     loanShareNoteTimer = null;
@@ -15057,11 +15075,23 @@ function loanShareSectionHtml(all) {
   return `<div class="loan-share-box">
     <div class="section-label">👁️ Loan shared summary</div>
     ${loanShareTableHtml(rows)}
-    <label class="loan-share-note-label" for="loan-share-note">
-      ✍️ Your description</label>
-    <textarea id="loan-share-note" class="loan-share-note-input"
-      data-loan-share-note rows="3" maxlength="2000"
-      aria-label="Your description">${esc(state.loanShareNote || "")}</textarea>
+    <div class="loan-share-note-label">✍️ Your description</div>
+    ${state.loanShareNoteEditing
+      ? `<textarea id="loan-share-note" class="loan-share-note-input"
+          data-loan-share-note rows="3" maxlength="2000"
+          aria-label="Your description">${esc(state.loanShareNote || "")}</textarea>
+        <div class="loan-share-note-edit-row">
+          <small class="loan-share-note-status"
+            data-loan-share-note-status>${esc(state.loanShareNoteSaveState || "")}</small>
+          <button type="button" class="btn btn-small btn-primary"
+            data-loan-share-note-done>✓ Done</button>
+        </div>`
+      : `<button type="button"
+          class="loan-share-note-view${String(state.loanShareNote || "").trim()
+            ? "" : " is-empty"}"
+          data-loan-share-note-edit
+          aria-label="Edit your description">${String(state.loanShareNote || "").trim()
+            ? esc(state.loanShareNote) : "Tap to write"}</button>`}
     <div class="loan-share-actions">
       <button type="button" class="btn btn-small btn-primary"
         data-loan-share-create>${state.loanShareToken
@@ -16119,10 +16149,29 @@ function bindLoan() {
   bindLoanInstantAdd(document,
     () => state.loanMonth || currentMonthKey());
   bindLoanEditControls(document);
+  $$("[data-loan-share-note-edit]").forEach((b) => b.onclick = () => {
+    state.loanShareNoteEditing = true;
+    render();
+    const t = document.querySelector("[data-loan-share-note]");
+    if (t) {
+      t.focus();
+      const end = t.value.length;
+      try { t.setSelectionRange(end, end); } catch (e) {}
+    }
+  });
+  const finishLoanShareNoteEdit = () => {
+    const t = document.querySelector("[data-loan-share-note]");
+    if (t) state.loanShareNote = t.value.slice(0, 2000);
+    clearTimeout(loanShareNoteTimer);
+    loanShareNoteTimer = null;
+    void saveLoanShareNote(); // live save, shared view follows
+    state.loanShareNoteEditing = false;
+    render();
+  };
   $$("[data-loan-share-note]").forEach((t) => {
     t.oninput = () => {
       state.loanShareNote = t.value.slice(0, 2000);
-      queueLoanShareNoteSave(); // auto-save, no button needed
+      queueLoanShareNoteSave(); // saves live while typing
     };
     t.onchange = () => { // leaving the box: save now
       state.loanShareNote = t.value.slice(0, 2000);
@@ -16130,7 +16179,16 @@ function bindLoan() {
       loanShareNoteTimer = null;
       void saveLoanShareNote();
     };
+    t.onkeydown = (e) => {
+      if (e.key === "Escape" ||
+          (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
+        e.preventDefault();
+        finishLoanShareNoteEdit();
+      }
+    };
   });
+  $$("[data-loan-share-note-done]").forEach((b) => b.onclick = () =>
+    finishLoanShareNoteEdit());
   $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
     createLoanShareLink());
   $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>

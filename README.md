@@ -1,5 +1,7 @@
-# Our Family Basket — v274 (gold separate item + Loan shared summary)
+# Our Family Basket — v275 (description click edit, live save)
 
+> **v275:** **Description — click to edit, saves live.** In the Loan shared summary, **✍️ Your description** now shows as plain text (or **Tap to write** when empty). Click/tap it to edit; typing **saves live** (small **Saving… / ✓ Saved live** status) and the shared view-only link follows at once. **✓ Done** (or Esc) closes back to plain text. No always-open box.
+>
 > **v274:** **Gold is a separate item + Loan shared summary.** The gold part is **removed from the cash Taken / Given amounts** (Loan Details, Dashboard My Loan summary, shared summary, whole history) — gold shows only in its own **gold bar** with its own Taken / Given / To settle, so it is not counted inside Taken/Given and again in the bar. Only gold taken/given inside the same current cycle is removed from the cycle Taken/Given; cash-only remainder of zero shows **—**. Money amounts, pending total and equations are unchanged. **Current pending** is renamed **👁️ Loan shared summary** (Loan tab section, shared view title and label).
 >
 > **v273:** **Your own description at the bottom of the shared Loan.** In the Loan tab, under 👁️ Current pending, a **✍️ Your description** box — type your own text (auto-saves, up to 2000 characters). It shows at the **bottom** of the shared view-only link exactly as typed, line breaks kept, and updates live when changed; snapshot links carry it too. Empty = nothing shown. Stored owner-only with the share token and in the shared summary; clearing the box removes it from the shared view. Entries/equations/sync otherwise unchanged.
