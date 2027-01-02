@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v254";
+const APP_VERSION = "v255";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -12607,19 +12607,26 @@ function endBalanceHeroHtml(ym, s) {
   const main = future ? s.endBalance.budget : s.endBalance.actual;
   const mainLabel = "End Balance";
   const adj = s.adjustment || {};
-  const cell = (label, valueHtml, cls = "") =>
-    `<div class="endbar-cell"><span>${label}</span>
+  const cell = (label, valueHtml, cls = "", cellCls = "") =>
+    `<div class="endbar-cell ${cellCls}"><span>${label}</span>
        <strong class="${cls}">${valueHtml}</strong></div>`;
-  return `<div class="endbar" aria-label="End balance">
+  // v255: Starting Balance sits in the green Money header itself
+  // (not only down in the Income section) for every month —
+  // Actual starting for current/past months, Budget starting for
+  // forecast months, same comp[2] chain as the Starting row.
+  const starting = future
+    ? (s.starting?.budget || 0) : (s.starting?.actual || 0);
+  return `<div class="endbar" aria-label="Starting and end balance">
     <button type="button" class="endbar-main endbar-click"
       data-end-balance-month="${esc(ym)}"
       title="Tap: Total Expenses breakdown — identify & edit instantly">
       <span>${mainLabel} ›</span>
       <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
     </button>
-    ${future
-      ? cell("Starting", mny(s.starting?.budget || 0))
-      : cell("Budget end", mny(s.endBalance.budget))}
+    ${cell("Starting Balance", mny(starting),
+      starting < 0 ? "neg" : "", "endbar-starting")}
+    ${cell("Budget end", mny(s.endBalance.budget),
+      s.endBalance.budget < 0 ? "neg" : "")}
     ${future
       ? cell("Adjustment", s.adjustmentFromPrev?.confirmed
           ? "✓" : "⏳")

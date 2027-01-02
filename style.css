@@ -1211,6 +1211,13 @@ input,select,textarea{min-height:46px;padding:10px 13px}
 .endbar .neg{color:#ffb4ab!important}
 .endbar .money-in{color:#8ff0b3}
 .endbar .money-over{color:#ffb4ab}
+/* v255: Starting Balance in the green Money header */
+.endbar{grid-template-columns:1.35fr 1.15fr 1fr 1fr}
+.endbar-starting span{white-space:normal;line-height:1.05}
+@media (max-width:420px){
+  .endbar{grid-template-columns:1.25fr 1.1fr .95fr .95fr}
+  .endbar-starting span{font-size:.52rem}
+}
 .money-freeze{margin-top:6px}
 .money-freeze .money-searchbar input{min-height:34px}
 .money-freeze .cat-tabs.money-cat-tabs{margin-top:5px}
@@ -3064,3 +3071,9 @@ button.net-badge{background:none;border:0;padding:6px 2px;cursor:pointer;font:in
 .dash-card .loan-dashboard{margin-top:0;border-top:0;padding-top:0}
 .dash-card .loan-dashboard .section-label{display:none}
 @media(max-width:640px){.dash-grid{grid-template-columns:repeat(2,1fr)}.dash-hero>div>strong{font-size:1.55rem}}
+
+/* v255 (final override): Starting Balance column in green header */
+.endbar{grid-template-columns:1.35fr 1.15fr 1fr 1fr}
+@media (max-width:420px){
+  .endbar{grid-template-columns:1.25fr 1.1fr .95fr .95fr}
+}
