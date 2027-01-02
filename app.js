@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v312";
+const APP_VERSION = "v313";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -147,7 +147,7 @@ const state = {
   memberProfiles: {},      // {uid: {username, email, joinedAt}}
   accessGrants: [], accessRequests: [], accessLoadedFor: null,
   accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, // v299-v301 email access + My Will
-  showShare: false,
+  showShare: false, previewPerson: "", previewTab: "",
   inviteCode: "",
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
@@ -204,15 +204,16 @@ const state = {
 // resolves (a loading render must not overwrite the saved tab).
 const NAV_STATE_KEY = "fgNavState";
 const NAV_SECTIONS = ["dashboard", "groceries", "dineout",
-  "petrol", "money", "bank", "loan", "will", "sharing"];
+  "petrol", "money", "bank", "loan", "will", "preview"];
 const NAV_OWNER_SECTIONS = ["dashboard", "petrol", "money",
-  "bank", "loan", "will", "sharing"];
+  "bank", "loan", "will", "preview"];
 const navMonth = (v) =>
   v === null || /^\d{4}-(0[1-9]|1[0-2])$/.test(v || "") ? v : undefined;
 function loadNavState() {
   try {
     const raw = JSON.parse(localStorage.getItem(NAV_STATE_KEY) || "null");
     if (!raw || typeof raw !== "object" || !raw.uid) return null;
+    if (raw.section === "sharing") raw.section = "preview"; // v313
     if (!NAV_SECTIONS.includes(raw.section)) return null;
     const nav = { uid: String(raw.uid), section: raw.section,
       foodInner: raw.foodInner === "dineout" ? "dineout" : "groceries",
@@ -304,7 +305,7 @@ let renderPending = false;
 let lastTypingAt = 0;
 let deferredRenderTimer = null;
 function isMoneyTypingField(el) {
-  return !!(el && (state.section === "money" || state.section === "petrol" || state.section === "bank" || state.section === "loan" || state.section === "will" || state.section === "sharing") &&
+  return !!(el && (state.section === "money" || state.section === "petrol" || state.section === "bank" || state.section === "loan" || state.section === "will" || state.section === "preview") &&
     (el.tagName === "INPUT" || el.tagName === "TEXTAREA" ||
      el.isContentEditable) &&
     document.querySelector("#view")?.contains(el));
@@ -344,7 +345,7 @@ function scrollViewKey() {
   if (sec === "loan")
     return "loan|" + (state.loanMonth || currentMonthKey()) + "|" + state.loanPerson;
   if (sec === "will") return "will";
-  if (sec === "sharing") return "sharing";
+  if (sec === "preview") return "preview";
   if (sec === "dineout")
     return "dineout|" + (state.foodMonth || currentMonthKey());
   return "groceries|" + state.tab + "|" +
@@ -2972,11 +2973,9 @@ async function deleteDocById(collection, id) {
 //  fingerprint, or a salted PBKDF2 PIN hash). No password is
 //  stored on the device; signing out still needs the password.
 // ============================================================
-// v308: shared copies are SEPARATE from the owner's actual
-// tabs, so they are identified in their own 👥 Sharing tab.
-// Groceries is the one EDIT share (actual workspace, e.g.
-// Selma); Loan / Dashboard / My Will are VIEW-ONLY copies —
-// ticking one never gives editing of the actual tab.
+// v313: shared copies are SEPARATE from the owner's actual
+// tabs. 👁 Preview tab shows how a person's shared copies
+// will be; 👥 Sharing is a window (no Sharing tab).
 const ACCESS_TAB_DEFS = [
   ["groceries", "🛒 Groceries"], ["loan", "🤝 Loan"],
   ["dashboard", "📊 Dashboard"], ["will", "📜 My Will"]];
@@ -5065,64 +5064,184 @@ async function switchToOwnWorkspace() {
   await switchWorkspace(state.user.uid);
 }
 
-// v308: 👥 Sharing is its OWN top tab (owner only), separate
-// from the owner's actual tabs, so shared copies are easy to
-// identify: this tab shows WHAT is shared, WHO can open it,
-// and whether it is ✏️ Edit (Groceries only) or 👁 View only
-// (Loan / Dashboard / My Will copies). Included tabs — Will
-// included — are transferred here as shared-copy cards; the
-// actual Dashboard/Groceries/Petrol/Money/Loan/Bank/Will
-// tabs stay the owner's own. Selecting is done in People &
-// tabs below: tick the tab for that email, then Save.
+// v313: two things, separate. (1) Owner ACTUAL tabs —
+// Dashboard / Groceries & Dine Out / Petrol / Money /
+// Loan / Bank / My Will — owner only (swatchat4).
+// (2) Sharing-purpose copies: once the owner gives a
+// person 👁 View or ✏️ Edit for a tab, that person opens
+// that shared copy (Edit = they can edit that copy).
+// Sharing itself is NOT a tab: 👥 opens the Sharing
+// WINDOW (people, email, View/Edit select, link).
+// 👁 Preview is the new owner tab: pick a person and
+// see exactly how their shared tabs will be.
 function sharingPeopleFor(tabKey) {
   return accessPeople().filter((person) => person.tabs?.[tabKey])
     .map((person) => (person.username || person.email || "Editor") +
       " " + ACCESS_MODE_LABEL[accessModeFor(person.tabs, tabKey)]);
 }
-function sharingView() {
-  void loadAccessControl();
-  const card = (key, title, mode, note, extra = "") => {
-    const who = sharingPeopleFor(key);
-    return `<section class="sharing-card">
-      <div class="sharing-card-head"><strong>${title}</strong>
-        <span class="sharing-mode view">👁 View / ✏️ Edit</span></div>
-      <div class="sharing-who">${who.length
-        ? "👥 " + who.map(esc).join(" · ")
-        : "Nobody"}</div>${extra}</section>`;
-  };
+function previewWillHtml(editable) {
   const w = state.will || {};
-  const willRows = WILL_FIELDS
+  if (editable)
+    return `<div class="share-sum-head">📜 Aafir's My Will</div>
+      <div class="form-grid">${WILL_FIELDS.map(([k, label]) =>
+        k === "notes"
+          ? `<label class="field">${label}
+              <textarea rows="5" disabled>${esc(w[k] || "")}</textarea></label>`
+          : `<label class="field">${label}
+              <input ${k === "date" ? `type="date"` : ""}
+                value="${esc(w[k] || "")}" disabled></label>`).join("")}
+      </div>
+      <div class="loan-share-note-edit-row"><span></span>
+        <button type="button" class="btn btn-small btn-primary"
+          disabled>Save</button></div>`;
+  const rows = WILL_FIELDS
     .filter(([k]) => String(w[k] || "").trim())
     .map(([k, label]) => `<div class="sharing-will-row">
       <span>${label}</span><strong>${esc(w[k])}</strong></div>`)
     .join("");
-  const willPreview = `<div class="sharing-will-preview">
-    <div class="sharing-copy-tag">📜 My Will</div>
+  return `<div class="share-sum-head">📜 Aafir's My Will</div>
     ${state.moneyLoaded || DEMO_MODE
-      ? willRows || `<small class="hint">—</small>`
-      : `<small class="hint">Loading…</small>`}</div>`;
-  const link = state.loanShareLink ||
-    (state.loanShareToken ? loanShareLinkFor(state.loanShareToken) : "");
-  return `<div class="sharing-tab">
+      ? rows || `<p class="hint">—</p>`
+      : `<p class="hint">Loading…</p>`}`;
+}
+function previewGroceriesHtml() {
+  const items = (state.items || []).filter((i) => i && i.name);
+  const rows = items.map((i) => `<div class="sharing-will-row">
+      <span>${i.checked ? "✓ " : ""}${esc(i.name)}</span>
+      <strong>${esc(i.qty ?? i.quantity ?? "")}</strong></div>`).join("");
+  return `<div class="share-sum-head">🛒 Groceries &amp; Dine Out</div>
+    ${rows || `<p class="hint">—</p>`}`;
+}
+function previewView() {
+  void loadAccessControl();
+  const people = accessPeople();
+  const allTabs = accessTabsWithModes({ groceries: true,
+    loan: true, dashboard: true, will: true });
+  let person = people.find((x) =>
+    (x.email || x.username) === state.previewPerson) || null;
+  if (!person && state.previewPerson !== "__all__")
+    person = people[0] || null;
+  const tabs = person ? accessTabsWithModes(person.tabs)
+    : allTabs;
+  const keys = ACCESS_TAB_DEFS.map(([k]) => k)
+    .filter((k) => tabs[k]);
+  const tab = keys.includes(state.previewTab)
+    ? state.previewTab : keys[0] || "";
+  const personChip = (value, label, on) =>
+    `<button type="button" class="preview-chip${on ? " selected" : ""}"
+      data-preview-person="${esc(value)}"
+      aria-pressed="${on}">${esc(label)}</button>`;
+  const tabBtn = (key, label) =>
+    `<button type="button" role="tab"
+      aria-selected="${tab === key}"
+      class="share-tab${tab === key ? " selected" : ""}"
+      data-preview-tab="${key}">${label}
+      <small>${ACCESS_MODE_LABEL[tabs.modes[key]]}</small></button>`;
+  let body = `<p class="hint">No tabs</p>`;
+  if (tab === "groceries") body = previewGroceriesHtml();
+  else if (tab === "will")
+    body = previewWillHtml(tabs.modes.will === "edit");
+  else if (tab === "loan" || tab === "dashboard") {
+    const all = computeAllMonths();
+    const rows = loanShareRows(all);
+    const note = tabs.modes[tab] === "edit"
+      ? loanShareNoteEditHtml(state.loanShareNote)
+        .replace("<textarea", "<textarea disabled")
+        .replace("data-share-note-save>",
+          "data-share-note-save disabled>")
+      : loanShareNoteHtml(state.loanShareNote);
+    body = tab === "loan"
+      ? `<div class="share-sum-head">🤝 Aafir's Pending
+          Loan Summary</div>` + loanShareTableHtml(rows) + note
+      : loanShareDashboardHtml(
+          loanShareSharedClean(loanShareSharedData(all)),
+          rows) + note;
+  }
+  const who = person
+    ? (person.username || person.email || "Editor") +
+      (person.email ? " · " + person.email : "")
+    : "👥 All";
+  return `<div class="sharing-tab preview-tab">
     <div class="sharing-hero">
-      <div class="sharing-hero-icon" aria-hidden="true">👥</div>
-      <div><strong>Sharing</strong></div>
-      <span class="sharing-mode view">👁 View / ✏️ Edit</span>
+      <div class="sharing-hero-icon" aria-hidden="true">👁</div>
+      <div><strong>Preview</strong></div>
+      <button type="button" class="btn btn-small"
+        data-preview-sharing>👥 Sharing</button>
     </div>
-    <div class="sharing-cards">
-      ${card("groceries", "🛒 Groceries &amp; Dine Out", "", "")}
-      ${card("loan", "🤝 Loan", "", "")}
-      ${card("dashboard", "📊 Dashboard", "", "")}
-      ${card("will", "📜 My Will", "",
-        "Shared copy of your Will reference. Nobody sees it until you tick 📜 My Will for their email below.",
-        willPreview)}
+    <div class="preview-people" role="group" aria-label="Person">
+      ${personChip("__all__", "👥 All", !person)}
+      ${people.map((x) => personChip(x.email || x.username,
+        x.username || x.email || "Editor", x === person)).join("")}
     </div>
     <section class="sharing-card sharing-actual">
       <div class="sharing-card-head"><strong>🔒 My actual tabs</strong></div>
-      <div class="sharing-who">⛽ Petrol · 💰 Money · 🏦 Bank · 📜 My Will</div>
+      <div class="sharing-who">📊 Dashboard · 🛒 Groceries &amp; Dine Out ·
+        ⛽ Petrol · 💰 Money · 🤝 Loan · 🏦 Bank · 📜 My Will</div>
     </section>
-    ${accessControlHtml()}
-    <section class="sharing-card">
+    <div class="loan-share-view-card preview-card">
+      <h1>${tab === "groceries"
+        ? "🛒 Groceries &amp; Dine Out"
+        : "🤝 Aafir's Shared Summary"}</h1>
+      <p class="hint">✓ ${esc(who)}${keys.length
+        ? " · " + esc(accessTabsSummary(tabs)) : ""}</p>
+      ${keys.length ? `<div class="share-tabs" role="tablist">
+        ${ACCESS_TAB_DEFS.filter(([k]) => tabs[k])
+          .map(([k, label]) => tabBtn(k, label)).join("")}
+      </div>` : ""}
+      ${body}
+    </div>
+  </div>`;
+}
+function bindPreview() {
+  $$("[data-preview-person]").forEach((b) => b.onclick = () => {
+    state.previewPerson = b.dataset.previewPerson;
+    state.previewTab = ""; render();
+  });
+  $$("[data-preview-tab]").forEach((b) => b.onclick = () => {
+    state.previewTab = b.dataset.previewTab; render();
+  });
+  $$("[data-preview-sharing]").forEach((b) => b.onclick = () => {
+    state.showShare = true; render();
+    state.accessRetryAt = 0;
+    void loadAccessControl(true);
+  });
+  // Shared Dashboard month selector, same as their link.
+  $$("[data-share-month]").forEach((b) => b.onclick = () => {
+    loanShareViewerMonth = b.dataset.shareMonth;
+    loanShareMonthPickerOpen = false;
+    loanShareMonthPickerYear = null; render();
+  });
+  $$("[data-share-month-picker]").forEach((b) =>
+    b.onclick = () => {
+      loanShareMonthPickerOpen = !loanShareMonthPickerOpen;
+      if (loanShareMonthPickerOpen)
+        loanShareMonthPickerYear = null;
+      render();
+    });
+  $$("[data-share-month-year]").forEach((b) => b.onclick = () => {
+    loanShareMonthPickerYear =
+      Number(b.dataset.shareMonthYear) || null; render();
+  });
+  $$("[data-share-month-delta]").forEach((b) => b.onclick = () => {
+    const shared = loanShareSharedClean(
+      loanShareSharedData(computeAllMonths()));
+    const keys = (shared?.dashboard?.months || [])
+      .map((m) => m.month);
+    const cur = keys.includes(loanShareViewerMonth)
+      ? loanShareViewerMonth : shared?.dashboard?.month;
+    const target = keys[keys.indexOf(cur) +
+      Number(b.dataset.shareMonthDelta)];
+    if (!target) return;
+    loanShareViewerMonth = target;
+    loanShareMonthPickerOpen = false;
+    loanShareMonthPickerYear = null; render();
+  });
+}
+// v313: shared link lives in the Sharing window now.
+function sharingLinkHtml() {
+  const link = state.loanShareLink ||
+    (state.loanShareToken ? loanShareLinkFor(state.loanShareToken) : "");
+  return `<section class="sharing-card">
       <div class="sharing-card-head"><strong>🔗 Shared link</strong>
         <span class="sharing-mode view">👁 View / ✏️ Edit</span></div>
       <div class="loan-share-actions">
@@ -5134,19 +5253,11 @@ function sharingView() {
           Stop link</button>` : ""}
       </div>
       ${link ? `<input class="loan-share-link" readonly
-        value="${esc(link)}" aria-label="Shared view-only link"
+        value="${esc(link)}" aria-label="Shared link"
         onclick="this.select()">` : ""}
       ${state.loanShareStatus
         ? `<small class="hint">${esc(state.loanShareStatus)}</small>` : ""}
-    </section>
-  </div>`;
-}
-function bindSharing() {
-  bindAccessControl();
-  $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
-    createLoanShareLink());
-  $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>
-    revokeLoanShareLink());
+    </section>`;
 }
 function sharePanelHtml() {
   if (!state.showShare) return "";
@@ -5205,7 +5316,7 @@ function sharePanelHtml() {
         <span>📊 Dashboard</span><span>🛒 Groceries</span>
         <span>⛽ Petrol</span><span>💰 Money</span>
         <span>🤝 Loan</span><span>🏦 Bank</span><span>📜 My Will</span>
-        <span>👥 Sharing</span>
+        <span>👁 Preview</span>
       </div>
     </div>` : "";
   return `<div class="share-window-backdrop" data-share-backdrop>
@@ -5222,7 +5333,7 @@ function sharePanelHtml() {
     </div>
     ${state.sharedOnly ? "" : switcher}
     ${ownerRow}
-    ${owner ? accessControlHtml()
+    ${owner ? accessControlHtml() + sharingLinkHtml()
       : `<div>${memberRows || `<p class="hint">Loading members…</p>`}</div>`}
     ${owner ? `<div class="share-more">
         <button type="button" class="btn btn-small" data-create-invite>
@@ -5253,6 +5364,10 @@ function bindSharePanel() {
     if (e.target === b) closeShare();
   });
   bindAccessControl();
+  $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
+    createLoanShareLink());
+  $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>
+    revokeLoanShareLink());
   const ci = $("[data-create-invite]");
   if (ci) ci.onclick = async () => {
     try { await createInvite(); }
@@ -8074,7 +8189,7 @@ function render(opts) {
   if (!isOwner() && (state.section === "dashboard" ||
       state.section === "money" || state.section === "petrol" ||
       state.section === "bank" || state.section === "loan" ||
-      state.section === "will" || state.section === "sharing"))
+      state.section === "will" || state.section === "preview"))
     state.section = "groceries";
   // v50: List/Products tabs removed — old state lands on Add.
   if (state.tab === "list" || state.tab === "products")
@@ -8096,7 +8211,7 @@ function render(opts) {
       b.dataset.section === "bank" ||
       b.dataset.section === "loan" ||
       b.dataset.section === "will" ||
-      b.dataset.section === "sharing") && !isOwner();
+      b.dataset.section === "preview") && !isOwner();
     b.classList.toggle("active", b.dataset.section === topSection);
   });
   const switcher = $(".section-switcher");
@@ -8109,7 +8224,7 @@ function render(opts) {
     state.section === "dineout" || state.section === "dashboard" ||
     state.section === "money" || state.section === "petrol" ||
     state.section === "bank" || state.section === "loan" ||
-    state.section === "will" || state.section === "sharing");
+    state.section === "will" || state.section === "preview");
 
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
@@ -8131,7 +8246,7 @@ function render(opts) {
       state.section === "money" || state.section === "petrol" ||
       state.section === "bank" || state.section === "loan" ||
       state.section === "will" ||
-      state.section === "sharing") ? "" :
+      state.section === "preview") ? "" :
     foodMonthSelectorHtml() +
     foodPoolCardHtml() +
     (state.section === "groceries" ? groceryTabsHtml() : "") +
@@ -8172,8 +8287,8 @@ function render(opts) {
     contentHtml = loanView(); binder = bindLoan;
   } else if (state.section === "will") {
     contentHtml = willView(); binder = bindWill;
-  } else if (state.section === "sharing") {
-    contentHtml = sharingView(); binder = bindSharing;
+  } else if (state.section === "preview") {
+    contentHtml = previewView(); binder = bindPreview;
   } else if (state.tab === "shop") {
     contentHtml = shopView(); binder = bindShop;
   } else if (state.tab === "history") {
@@ -21806,15 +21921,8 @@ async function boot() {
   });
   const shareBtn = $("#share-button");
   if (shareBtn) shareBtn.addEventListener("click", () => {
-    // v308: owner 👥 opens the separate Sharing TAB;
-    // editors keep the members/join window.
-    if (isOwner()) {
-      state.showShare = false;
-      state.section = "sharing"; render();
-      state.accessRetryAt = 0;
-      void loadAccessControl(true);
-      return;
-    }
+    // v313: Sharing is a WINDOW when 👥 is clicked —
+    // no Sharing tab. Preview is the separate tab.
     state.showShare = !state.showShare; render();
     // v301: opening Sharing always checks for new
     // ⏳ Waiting approval requests (they arrive here).

@@ -4449,3 +4449,14 @@ html[data-theme="dark"] .access-mode-seg{background:#0f172a}
 html[data-theme="dark"] .access-tab-row{background:var(--card);color:var(--ink)}
 .view-only-off{opacity:.55}
 @media(max-width:380px){.access-tab-row{grid-template-columns:1fr;gap:6px}.access-mode-seg{grid-template-columns:40px 1fr 1fr}}
+
+/* v313: Preview tab person selector + shared-copy card */
+.preview-people{display:flex;flex-wrap:wrap;gap:6px}
+.preview-chip{padding:8px 14px;border:1.5px solid var(--border);border-radius:999px;background:var(--card);color:var(--ink);font:inherit;font-size:.85rem;font-weight:800;cursor:pointer;max-width:100%;overflow-wrap:anywhere}
+.preview-chip.selected{background:#1d4ed8;border-color:#1d4ed8;color:#ffffff}
+.preview-card{width:100%;max-width:458px;margin:0 auto}
+.preview-card .share-tab small{display:block;font-size:.68rem;font-weight:900;opacity:.92}
+html[data-theme="dark"] .preview-chip{background:#2a3242;color:#ffffff;border-color:#4b5568}
+html[data-theme="dark"] .preview-chip.selected{background:#1d4ed8;border-color:#93c5fd;color:#ffffff}
+html[data-theme="light"] .preview-chip{background:#ffffff;color:#12233d;border-color:#c3cede}
+html[data-theme="light"] .preview-chip.selected{background:#1d4ed8;border-color:#1d4ed8;color:#ffffff}
