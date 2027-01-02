@@ -3241,3 +3241,16 @@ html[data-theme="dark"] .dash-chip.low{background:#451a03;color:#fde68a}
 .money-ie-eq b{color:var(--ink)}
 .money-ie-net{font-weight:900;white-space:nowrap}
 @media(max-width:420px){.money-ie-main{font-size:1.05rem}.money-ie-card{padding:6px 8px 7px}.money-ie-eq{font-size:.68rem}}
+
+/* v258 small balance header + share columns */
+.endbar-small{grid-template-columns:repeat(4,minmax(0,1fr));padding:6px 8px;gap:4px}
+.endbar-small .endbar-cell{display:grid;gap:0;text-align:left;min-width:0}
+.endbar-small .endbar-cell>span:first-child{font-size:.58rem;font-weight:900;letter-spacing:.02em;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.endbar-ba{display:flex;gap:4px;align-items:baseline;font-variant-numeric:tabular-nums;white-space:nowrap}
+.endbar-ba i{font-style:normal;font-size:.58rem;font-weight:900;opacity:.75;width:.7em}
+.endbar-ba b{font-size:.8rem;overflow-wrap:anywhere}
+.endbar-end .endbar-ba b{font-size:.92rem}
+.endbar-adj{grid-column:1/-1;font-size:.62rem;font-weight:700;opacity:.85}
+.money-ie-small{padding:4px 8px;font-size:.68rem}
+.loan-share-cols .loan-share-row{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:420px){.endbar-ba b{font-size:.72rem}.endbar-end .endbar-ba b{font-size:.8rem}.loan-share-cols .loan-share-row{font-size:.74rem;gap:4px}}

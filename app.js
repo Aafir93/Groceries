@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v257";
+const APP_VERSION = "v259";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -12327,8 +12327,11 @@ function expenseWindowHtml(ym) {
     <div class="expense-summary expense-summary-end-only">
       <div><span>${future ? "🔮 Projected End Balance" : "⚖️ End Balance"}</span>
         <strong class="${end < 0 ? "neg" : ""}">${mny(end)}</strong>
-        <small>Budget end ${mny(s.endBalance.budget)} · Actual end ${
-          mny(s.endBalance.actual)}</small></div>
+        <small>Budget end <b>${mny(s.endBalance.budget)}</b> · Actual end ${
+          mny(s.endBalance.actual)}<br>Budget: Starting ${
+          mny(s.starting.budget)} + Income ${mny(s.totalIncome.budget)}
+          − Expenses ${mny(s.totalExpenses.budget)} = Budget End ${
+          mny(s.endBalance.budget)}</small></div>
     </div>
     ${fcStrip}
     </div>
@@ -12602,105 +12605,51 @@ function moneyTallyTopHtml() {
         ${tally != null && Math.abs(tally) <= 0.000000001
           ? "<small>✓</small>" : ""} ›</span></button>`;
 }
+// v258: SMALL balance header — Starting · Income · Expenses ·
+// End Balance together in the green part, Budget AND Actual
+// for each, so a Budget input visibly moves Budget Expenses/
+// Income and Budget End at once (before, the big End was
+// Actual only and a Budget change looked like it did not
+// calculate). Same comp[2]/[3]/[4]/[5] as the sheet rows:
+// Budget End = Starting(B) + Income(B) - Expenses(B);
+// Actual End = Starting(A) + Income(A) - Expenses(A).
 function endBalanceHeroHtml(ym, s) {
   const future = isFutureMonth(ym);
-  const main = future ? s.endBalance.budget : s.endBalance.actual;
-  const mainLabel = "End Balance";
   const adj = s.adjustment || {};
-  const cell = (label, valueHtml, cls = "", cellCls = "") =>
-    `<div class="endbar-cell ${cellCls}"><span>${label}</span>
-       <strong class="${cls}">${valueHtml}</strong></div>`;
-  // v255: Starting Balance sits in the green Money header itself
-  // (not only down in the Income section) for every month —
-  // Actual starting for current/past months, Budget starting for
-  // forecast months, same comp[2] chain as the Starting row.
-  const starting = future
-    ? (s.starting?.budget || 0) : (s.starting?.actual || 0);
-  return `<div class="endbar" aria-label="Starting and end balance">
-    <button type="button" class="endbar-main endbar-click"
-      data-end-balance-month="${esc(ym)}"
-      title="Tap: Total Expenses breakdown — identify & edit instantly">
-      <span>${mainLabel} ›</span>
-      <strong class="${main < 0 ? "neg" : ""}">${mny(main)}</strong>
-    </button>
-    ${cell("Starting Balance", mny(starting),
-      starting < 0 ? "neg" : "", "endbar-starting")}
-    ${cell("Budget end", mny(s.endBalance.budget),
-      s.endBalance.budget < 0 ? "neg" : "")}
-    ${future
-      ? cell("Adjustment", s.adjustmentFromPrev?.confirmed
-          ? "✓" : "⏳")
-      : cell(adj.confirmed ? "Adjustment ✓" : "Adjustment ⏳", mnySigned(adj.carry || 0),
-          (adj.carry || 0) < 0 ? "money-over" : "money-in")}
+  const ba = (v) => `<span class="endbar-ba"><i>B</i><b class="${
+      (v?.budget || 0) < 0 ? "neg" : ""}">${mny(v?.budget || 0)}</b></span>
+    <span class="endbar-ba"><i>A</i><b class="${
+      (v?.actual || 0) < 0 ? "neg" : ""}">${mny(v?.actual || 0)}</b></span>`;
+  const cell = (label, v, attrs = "", cls = "") =>
+    `<button type="button" class="endbar-cell endbar-click ${cls}"
+      ${attrs} title="${label} — Budget / Actual"><span>${label}</span>${ba(v)}</button>`;
+  return `<div class="endbar endbar-small" aria-label="Starting income expenses end balance, budget and actual">
+    ${cell("Starting", s.starting, `data-money-cat="income"`)}
+    ${cell("💵 Income", s.totalIncome, `data-money-cat="income"`)}
+    ${cell("🧾 Expenses", s.totalExpenses,
+      `data-end-balance-month="${esc(ym)}"`)}
+    ${cell("End Balance ›", s.endBalance,
+      `data-end-balance-month="${esc(ym)}"`, "endbar-end")}
+    <div class="endbar-adj">Adjustment ${
+      future ? (s.adjustmentFromPrev?.confirmed ? "✓ frozen" : "⏳ pending")
+        : `${mnySigned(adj.carry || 0)} ${adj.confirmed ? "✓ frozen" : "⏳ pending"}`}
+      · B = Budget · A = Actual</div>
   </div>`;
 }
-// v257: Total Income / Total Expenses clear summary in the
-// Money header (sticky, under End Balance, above In hand/Tally
-// and search). Same comp[3]/comp[4] as the TOTAL rows under
-// Loan / Bank Transfer — no copied totals. Actual first for
-// current/past, Budget first for forecast; Budget + Bal +
-// % + bar so it is understood at a glance, plus the equation
-// Starting + Income - Expenses = End Balance. Tap Income ->
-// Income category; tap Expenses -> Total Expenses breakdown.
 function moneyIncomeExpenseSummaryHtml(ym, s) {
-  const future = isFutureMonth(ym);
   const inc = s.totalIncome || { budget: 0, actual: 0 };
   const exp = s.totalExpenses || { budget: 0, actual: 0 };
-  const start = future ? (s.starting?.budget || 0)
-    : (s.starting?.actual || 0);
-  const incMain = future ? inc.budget : inc.actual;
-  const expMain = future ? exp.budget : exp.actual;
-  const end = future ? s.endBalance.budget : s.endBalance.actual;
-  const net = incMain - expMain;
-  const pct = (v, b) => b > 0 ? Math.round(v / b * 100) : null;
-  const barW = (v, b) => b > 0
-    ? Math.max(0, Math.min(100, v / b * 100)) : 0;
-  const incPct = pct(inc.actual, inc.budget);
-  const expPct = pct(exp.actual, exp.budget);
-  const incBal = inc.actual - inc.budget;   // + received more
-  const expLeft = exp.budget - exp.actual;  // + budget left
-  const card = (cls, attrs, label, main, budget, actual,
-      balHtml, pctText, barPct, over) => `
-    <button type="button" class="money-ie-card ${cls}" ${attrs}>
-      <span class="money-ie-label">${label} ›</span>
-      <strong class="money-ie-main ${main < 0 ? "neg" : ""}">${
-        mny(main)}</strong>
-      <span class="money-ie-sub">${future
-        ? `Budget · Actual ${mny(actual)}`
-        : `Actual · Budget ${mny(budget)}`}</span>
-      <span class="money-ie-bar"><span class="${over ? "over" : ""}"
-        style="width:${barPct}%"></span></span>
-      <span class="money-ie-bal">${balHtml}${
-        pctText ? ` · ${pctText}` : ""}</span>
-    </button>`;
-  return `<div class="money-ie" aria-label="Total income and total expenses summary">
-    <div class="money-ie-cards">
-      ${card("money-ie-income", `data-money-cat="income"
-          title="Tap: Income items"`,
-        "💵 Total Income", incMain, inc.budget, inc.actual,
-        future ? `Actual vs Budget <b class="${
-            incBal < 0 ? "neg" : "pos"}">${mnySigned(incBal)}</b>`
-          : incBal >= 0
-            ? `Received <b class="pos">+${mny(incBal)}</b> vs Budget`
-            : `Still to receive <b class="neg">${mny(-incBal)}</b>`,
-        incPct == null ? "" : `${incPct}% received`,
-        barW(inc.actual, inc.budget), false)}
-      ${card("money-ie-expense", `data-end-balance-month="${esc(ym)}"
-          title="Tap: Total Expenses breakdown"`,
-        "🧾 Total Expenses", expMain, exp.budget, exp.actual,
-        expLeft >= 0
-          ? `Budget left <b class="pos">${mny(expLeft)}</b>`
-          : `Over budget <b class="neg">${mny(-expLeft)}</b>`,
-        expPct == null ? "" : `${expPct}% used`,
-        barW(exp.actual, exp.budget), expLeft < 0)}
-    </div>
-    <div class="money-ie-eq">
-      <span>Starting <b>${mny(start)}</b> + Income <b>${
-        mny(incMain)}</b> − Expenses <b>${mny(expMain)}</b>
-        = End <b>${mny(end)}</b></span>
-      <span class="money-ie-net ${net < 0 ? "neg" : "pos"}">Net ${
-        mnySigned(net)}${net >= 0 ? " saved" : " short"}</span>
-    </div>
+  const st = s.starting || { budget: 0, actual: 0 };
+  const end = s.endBalance || { budget: 0, actual: 0 };
+  const line = (label, a, b, c, d, cls) =>
+    `<div class="money-ie-eq money-ie-small"><span><b class="${cls}">${label}</b>
+      Starting <b>${mny(a)}</b> + Income <b>${mny(b)}</b>
+      − Expenses <b>${mny(c)}</b> = End <b>${mny(d)}</b></span>
+      <span class="money-ie-net ${(b - c) < 0 ? "neg" : "pos"}">Net ${
+        mnySigned(b - c)}</span></div>`;
+  return `<div class="money-ie" aria-label="Budget and actual equation">
+    ${line("Budget", st.budget, inc.budget, exp.budget, end.budget, "pos")}
+    ${line("Actual", st.actual, inc.actual, exp.actual, end.actual, "")}
   </div>`;
 }
 // Spacious summary card (previous layout): roomy rows below the
@@ -12908,27 +12857,60 @@ function loanPersonMonth(person, ym, all) {
         Math.abs(Number(e.amountSar ?? e.amount) || 0);
   return { budget: round2(budget), actual: round2(actual) };
 }
+// v259: planned amount still OUTSTANDING in a month — the
+// part of that month's Budget take/give not already done in
+// Actual. This month's budget take that is already taken is
+// not "Projected" again (Rayees: Taken 1,500 in Jan, so
+// Projected is only the planned give-back ahead, not +1,500
+// in Jan as well); a planned give partly given shows only
+// the remainder still to give.
+function loanPlannedOutstanding(budget, actual) {
+  const b = Number(budget) || 0, a = Number(actual) || 0;
+  if (b > 0.004) return a > 0 ? Math.max(round2(b - a), 0) : b;
+  if (b < -0.004) return a < 0 ? Math.min(round2(b - a), 0) : b;
+  return 0;
+}
 function loanPersonSummary(person, all, uptoYm) {
   const months = availableMoneyMonths();
-  let borrowed = 0, repaid = 0, cumulative = 0;
-  let budgetBalance = 0; // v238: Budget-section balance to selected month
-  let plannedEndBalance = 0; // v250: planned balance after every
-  // forecast month — 0 when take/give-back are equalled.
+  const rows = months.map((ym) => ({
+    ym, ...loanPersonMonth(person, ym, all) }));
+  const counted = (ym) => /^previous/.test(ym) || ym <= uptoYm;
+  // v259: CURRENT PENDING cycle only. A cycle is settled at a
+  // month end when BOTH the actual balance and the budget
+  // balance are back to zero (or below). Everything in the
+  // description / summary / share — Taken, Given, Budget
+  // balance, Planned balance — counts only from AFTER the
+  // last settled point, so a previous settled loan never
+  // mixes into the current pending one (e.g. Rayees: previous
+  // loan settled, now only the new 1,500 is pending — Taken
+  // shows 1,500, Given shows —, not the old amounts/dates).
+  // Cumulative / actual balance is the net pending itself and
+  // is unchanged; Money equations are untouched.
+  let cumulative = 0, cumBudget = 0, lastSettled = -1;
+  rows.forEach((r, i) => {
+    if (!counted(r.ym)) return;
+    cumulative += r.actual;
+    cumBudget += r.budget;
+    if (cumulative <= 0.004 && cumBudget <= 0.004)
+      lastSettled = i;
+  });
+  const cycle = rows.slice(lastSettled + 1);
+  let borrowed = 0, repaid = 0;
+  let budgetBalance = 0; // current-cycle Budget balance to month
+  let plannedEndBalance = 0; // current-cycle planned balance
+  // after every forecast month — 0 when take/give equalled.
+  let takenMonth = null, givenMonth = null;
+  for (const r of cycle) {
+    plannedEndBalance += r.budget;
+    if (!counted(r.ym)) continue;
+    budgetBalance += r.budget;
+    if (r.actual > 0.004) { borrowed += r.actual; takenMonth = r.ym; }
+    else if (r.actual < -0.004) { repaid += -r.actual; givenMonth = r.ym; }
+  }
   let forecastBorrow = 0, forecastRepay = 0;
   const schedule = [];
-  for (const ym of months) {
-    const v = loanPersonMonth(person, ym, all);
-    plannedEndBalance += v.budget;
-    if (/^previous/.test(ym) || ym <= uptoYm)
-      budgetBalance += v.budget;
-    if (!/^previous/.test(ym) && ym <= uptoYm) {
-      if (v.actual > 0) borrowed += v.actual;
-      else repaid += -v.actual;
-      cumulative += v.actual;
-    } else if (/^previous/.test(ym)) {
-      cumulative += v.actual;
-      if (v.actual > 0) borrowed += v.actual; else repaid += -v.actual;
-    }
+  for (const r of rows) {
+    const ym = r.ym, v = r;
     // v70: Splitwise schedule/forecast = current + next only.
     // v79: Borrow/Settle plan is from the selected month onward
     // (never before the current month), so checking a forecast
@@ -12940,20 +12922,23 @@ function loanPersonSummary(person, all, uptoYm) {
       ym !== shiftMonth(currentMonthKey(), 1);
     if (!swOnly && /^\d{4}-\d{2}$/.test(ym) &&
         ym >= planFrom) {
-      if (v.budget > 0) forecastBorrow += v.budget;
-      else forecastRepay += -v.budget;
+      const out = loanPlannedOutstanding(v.budget, v.actual);
+      if (out > 0) forecastBorrow += out;
+      else forecastRepay += -out;
       if (Math.abs(v.budget) > 0.004 || Math.abs(v.actual) > 0.004)
         schedule.push({ ym, ...v });
     }
   }
   return { person, borrowed: round2(borrowed), repaid: round2(repaid),
-    // v79 plain names for the under-name line: actual money
-    // Received (+) / Paid (−), Balance = Received − Paid.
+    // Current-cycle plain names: Received (+) / Paid (−) for
+    // the pending cycle only, Balance = net pending.
     received: round2(borrowed), paid: round2(repaid),
     cumulative: round2(cumulative), balance: round2(cumulative),
     budgetBalance: round2(budgetBalance),
     plannedEndBalance: round2(plannedEndBalance),
     actualBalance: round2(cumulative),
+    cycleStartMonth: cycle[0]?.ym || null,
+    takenMonth, givenMonth,
     forecastBorrow: round2(forecastBorrow),
     forecastRepay: round2(forecastRepay), schedule };
 }
@@ -13013,6 +12998,14 @@ function loanRemainingTotalHtml(people) {
 // (sheet history has months, not days). Projected = next
 // planned movement from the current month onward.
 function loanPersonDates(person, all, ym) {
+  // v259: Taken / Given = CURRENT PENDING cycle only (see
+  // loanPersonSummary). Amount is the cycle total taken /
+  // given so far; date is the latest taken/given month in
+  // the cycle (exact record date when a record exists in
+  // that month, else the plan month). A previous settled
+  // cycle contributes nothing: Rayees pending 1,500 shows
+  // Taken 1,500 and Given — until he gives toward THIS loan.
+  const summary = loanPersonSummary(person, all, ym);
   const me = String(person).toLowerCase();
   const details = loanDetailRecords().filter((e) =>
     String(e.person || e.sub).toLowerCase() === me);
@@ -13027,28 +13020,32 @@ function loanPersonDates(person, all, ym) {
     return isNaN(d) ? "" : d.toLocaleDateString(undefined,
       { day: "numeric", month: "short", year: "2-digit" });
   };
-  const amtOf = (e) => Math.abs(Number(e.amountSar ?? e.amount) || 0);
   const planFrom = /^\d{4}-\d{2}$/.test(ym || "") &&
       ym > currentMonthKey() ? ym : currentMonthKey();
-  const ev = (list) => list.length
-    ? { amount: list[list.length - 1].amt,
-        date: fmtD(list[list.length - 1].date),
-        month: monthKeyOf(list[list.length - 1].date || Date.now()) }
+  const exactDate = (kind, month) => {
+    if (!month) return "";
+    const recs = [
+      ...details.filter((e) => e.kind === kind &&
+        e.status !== "forecast" &&
+        (e.month || monthKeyOf(e.date || 0)) === month),
+      ...plain.filter((e) =>
+        (kind === "borrowed"
+          ? e.direction === "borrowed"
+          : e.direction !== "borrowed") &&
+        monthKeyOf(e.date || 0) === month)]
+      .sort((a, b) => (a.date || 0) - (b.date || 0));
+    return recs.length ? fmtD(recs[recs.length - 1].date) : "";
+  };
+  const taken = summary.borrowed > 0.004 && summary.takenMonth
+    ? { amount: summary.borrowed, month: summary.takenMonth,
+        date: exactDate("borrowed", summary.takenMonth) ||
+          planLabel(summary.takenMonth) }
     : null;
-  let taken = ev([
-    ...details.filter((e) => e.kind === "borrowed" &&
-      e.status !== "forecast")
-      .map((e) => ({ date: e.date, amt: amtOf(e) })),
-    ...plain.filter((e) => e.direction === "borrowed")
-      .map((e) => ({ date: e.date, amt: amtOf(e) }))]
-    .sort((a, b) => (a.date || 0) - (b.date || 0)));
-  let given = ev([
-    ...details.filter((e) => e.kind === "repayment" &&
-      e.status !== "forecast")
-      .map((e) => ({ date: e.date, amt: amtOf(e) })),
-    ...plain.filter((e) => e.direction !== "borrowed")
-      .map((e) => ({ date: e.date, amt: amtOf(e) }))]
-    .sort((a, b) => (a.date || 0) - (b.date || 0)));
+  const given = summary.repaid > 0.004 && summary.givenMonth
+    ? { amount: summary.repaid, month: summary.givenMonth,
+        date: exactDate("repayment", summary.givenMonth) ||
+          planLabel(summary.givenMonth) }
+    : null;
   let projected = null;
   const planned = details.filter((e) =>
     e.status === "forecast" && e.kind !== "rate-change" &&
@@ -13060,53 +13057,30 @@ function loanPersonDates(person, all, ym) {
       date: fmtD(g.date),
       month: g.month || monthKeyOf(g.date || Date.now()) };
   }
-  for (const m of availableMoneyMonths()) {
-    if (!/^\d{4}-\d{2}$/.test(m)) continue;
-    const v = loanPersonMonth(person, m, all);
-    if (!taken && m <= ym && v.actual > 0.004)
-      taken = { amount: v.actual, date: planLabel(m), month: m };
-    if (!given && m <= ym && v.actual < -0.004)
-      given = { amount: -v.actual, date: planLabel(m), month: m };
-    if (!projected && m >= planFrom &&
-        Math.abs(v.budget) > 0.004 &&
-        !(/splitwise/i.test(person) &&
-          m !== shiftMonth(currentMonthKey(), 1)))
-      projected = { amount: v.budget, date: planLabel(m), month: m };
-  }
-  // Latest taken/given from plan months too (a later sheet
-  // month can be newer than the last record).
-  for (const m of availableMoneyMonths()) {
-    if (!/^\d{4}-\d{2}$/.test(m) || m > ym) continue;
-    const v = loanPersonMonth(person, m, all);
-    if (v.actual > 0.004 && (!taken || m > taken.month) &&
-        !details.some((e) => e.kind === "borrowed" &&
-          e.status !== "forecast" &&
-          (e.month || monthKeyOf(e.date || 0)) === m))
-      taken = { amount: v.actual, date: planLabel(m), month: m };
-    if (v.actual < -0.004 && (!given || m > given.month) &&
-        !details.some((e) => e.kind === "repayment" &&
-          e.status !== "forecast" &&
-          (e.month || monthKeyOf(e.date || 0)) === m))
-      given = { amount: -v.actual, date: planLabel(m), month: m };
-  }
   // v254: EVERY projected movement, not only the next one —
   // each planned month from planFrom onward with its amount
   // and date (exact record date in that month when a planned
   // record exists, else the plan month). Amount is that
   // month's planned total, so split give-backs all show.
   const projectedList = [];
+  let sawPlannedBudget = false;
   for (const m of availableMoneyMonths()) {
     if (!/^\d{4}-\d{2}$/.test(m) || m < planFrom) continue;
-    if (/splitwise/i.test(person) &&
+    if (/splitwise/i.test(person) && m !== currentMonthKey() &&
         m !== shiftMonth(currentMonthKey(), 1)) continue;
     const v = loanPersonMonth(person, m, all);
-    if (Math.abs(v.budget) <= 0.004) continue;
+    if (Math.abs(v.budget) > 0.004) sawPlannedBudget = true;
+    const out = loanPlannedOutstanding(v.budget, v.actual);
+    if (Math.abs(out) <= 0.004) continue;
     const rec = planned.find((e) =>
       (e.month || monthKeyOf(e.date || 0)) === m);
-    projectedList.push({ amount: v.budget, month: m,
+    projectedList.push({ amount: out, month: m,
       date: rec?.date ? fmtD(rec.date) : planLabel(m) });
   }
-  if (!projectedList.length && projected)
+  // Detail-only planned record with no plan Budget movement:
+  // still projected. If a Budget movement exists but is
+  // already done in Actual, it is not projected again.
+  if (!projectedList.length && projected && !sawPlannedBudget)
     projectedList.push(projected);
   return { taken, given, projected, projectedList };
 }
@@ -13132,13 +13106,68 @@ function loanDateLinesHtml(person, all, ym) {
 // window=true keeps the End Balance window's Budget balance
 // (to selected month); the Loan tab keeps Planned balance
 // end (0.00 ✓ once take = give-back equalled).
+// v258: GOLD loan (e.g. Selma — part borrowed as gold, not
+// riyal; return is gold at the actual Malabar price then).
+// Record keeps grams + borrow rate SAR/g + Malabar rate now.
+// Money SAR at borrow = grams x borrow rate (posted once);
+// value now = grams still owed x Malabar rate now; the
+// difference is shown, never posted until gold is returned
+// (return record: grams + rate at return -> SAR actual, and
+// a rate-change record can carry the gain/loss to Income).
+function loanGoldSummary(person) {
+  const me = String(person).toLowerCase();
+  const recs = loanDetailRecords().filter((e) =>
+    String(e.person || e.sub).toLowerCase() === me &&
+    (e.currency === "GOLD" || Number(e.goldGrams) > 0) &&
+    e.kind !== "rate-change");
+  if (!recs.length) return null;
+  let grams = 0, borrowValue = 0, rateNow = 0, latest = null;
+  for (const e of recs) {
+    const g = Number(e.goldGrams) ||
+      (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
+    const rate = Number(e.goldRateBorrow) || Number(e.rateUsed) || 0;
+    if (Number(e.goldRateNow) > 0 &&
+        (!latest || (e.date || 0) >= (latest.date || 0))) {
+      latest = e; rateNow = Number(e.goldRateNow);
+    }
+    if (e.status === "forecast") continue; // planned, not owed yet
+    if (e.kind === "repayment") {
+      grams -= g; borrowValue -= g * rate;
+    } else { grams += g; borrowValue += g * rate; }
+  }
+  grams = cleanDecimal(grams);
+  if (!(grams > 0.0005)) return null;
+  const borrowRate = borrowValue > 0 ? borrowValue / grams : 0;
+  if (!(rateNow > 0)) rateNow = borrowRate;
+  const valueNow = cleanDecimal(grams * rateNow);
+  return { grams, borrowRate: cleanDecimal(borrowRate),
+    borrowValue: cleanDecimal(borrowValue), rateNow,
+    valueNow, diff: cleanDecimal(valueNow - borrowValue),
+    recordId: latest?.id || recs[recs.length - 1].id };
+}
+function loanGoldHtml(person) {
+  const g = loanGoldSummary(person);
+  if (!g) return "";
+  return `<span>🪙 Gold ${fmtInputDecimal(g.grams)}g @ ${
+    mny(g.borrowRate)} = ${mny(g.borrowValue)} · Malabar now <b class="plain-text-edit"
+    data-gold-rate-edit="${esc(g.recordId)}" role="button" tabindex="0"
+    title="Tap: update Malabar rate SAR/g">${mny(g.rateNow)}/g</b> = ${
+    mny(g.valueNow)} · diff <b class="${g.diff < 0 ? "neg" : "pos"}">${
+    mnySigned(g.diff)}</b> (return gold)</span>`;
+}
 function loanDetailsHtml(p, all, ym, window = false) {
   const pending = round2(p.cumulative || 0);
   const plannedEnd = round2(p.plannedEndBalance || 0);
+  // v259: description is current pending only — a person
+  // with only a planned movement ahead is not "Settled"
+  // history, and a settled person shows no old Taken/Given.
   const status = window ? ""
-    : pending <= 0.004
-      ? `<span>Settled ✓ · Balance ${mny(pending)}</span>`
-      : `<span>Pending ${mny(pending)}</span>`;
+    : pending > 0.004
+      ? `<span>Pending ${mny(pending)}</span>`
+      : (round2(p.forecastBorrow || 0) > 0.004 ||
+          round2(p.forecastRepay || 0) > 0.004)
+        ? `<span>No pending · Planned ahead</span>`
+        : `<span>Settled ✓ · Balance ${mny(pending)}</span>`;
   const balances = window
     ? `<span>Budget balance ${mny(p.budgetBalance || 0)} · Actual balance ${
         mny(p.actualBalance ?? p.cumulative ?? 0)}</span>`
@@ -13146,7 +13175,8 @@ function loanDetailsHtml(p, all, ym, window = false) {
         Math.abs(plannedEnd) <= 0.004 ? "0.00 ✓" : mny(plannedEnd)
         } · Actual balance ${mny(p.actualBalance ?? pending)}</span>`;
   return `<small class="loan-details">${status}${balances}${
-    loanRemainingHtml(p)}${loanDateLinesHtml(p.person, all, ym)}</small>`;
+    loanRemainingHtml(p)}${loanGoldHtml(p.person)}${
+    loanDateLinesHtml(p.person, all, ym)}</small>`;
 }
 // v79: Budget/Actual cell — the amount input edits the TOTAL
 // (type the full total); the ＋ beside it ADDS an amount to the
@@ -13419,9 +13449,17 @@ function loanDetailEditHtml(e) {
         <input data-loan-field="amount" type="text" data-amount-input
           inputmode="decimal" value="${esc(e.amountOriginal ?? Math.abs(e.amountSar || 0))}" ${frozen ? "disabled" : ""}></label>
       <label class="field">Currency ${sel("currency",
-        [["SAR", "SAR"], ["LKR", "LKR"]],
+        [["SAR", "SAR"], ["LKR", "LKR"], ["GOLD", "🪙 Gold g"]],
         e.kind === "rate-change" ? "LKR" : (e.currency || "SAR"))}</label>
-      <label class="field">Rate 1 SAR = LKR
+      <label class="field">🪙 Gold grams
+        <input data-loan-field="goldGrams" type="text" data-amount-input
+          inputmode="decimal" value="${esc(e.goldGrams ?? "")}"
+          placeholder="gold only" ${frozen ? "disabled" : ""}></label>
+      <label class="field">Malabar SAR/g now
+        <input data-loan-field="goldRateNow" type="text" data-amount-input
+          inputmode="decimal" value="${esc(e.goldRateNow ?? e.goldRateBorrow ?? "")}"
+          placeholder="gold only" ${frozen ? "disabled" : ""}></label>
+      <label class="field">Rate (LKR / 🪙 SAR/g)
         <input data-loan-field="rate" type="text" data-amount-input
           inputmode="decimal" value="${esc(e.rateUsed ?? slRate())}" ${frozen ? "disabled" : ""}></label>
     </div>
@@ -13461,7 +13499,13 @@ function loanRecordRowHtml(e) {
         <span class="transfer-ledger-chevron">${open ? "▾" : "▸"}</span></div>
       <div class="meta">${esc(d.toLocaleDateString(undefined,
         { day: "numeric", month: "short", year: "numeric" }))}
-        ${e.currency === "LKR" || e.kind === "rate-change"
+        ${e.currency === "GOLD" || Number(e.goldGrams) > 0
+          ? ` · 🪙 ${fmtInputDecimal(e.goldGrams ?? e.amountOriginal)}g @ ${
+              mny(e.goldRateBorrow || e.rateUsed || 0)}/g · Malabar now ${
+              mny(e.goldRateNow || e.goldRateBorrow || 0)}/g = ${
+              mny((Number(e.goldGrams) || 0) *
+                (Number(e.goldRateNow) || Number(e.goldRateBorrow) || 0))}`
+          : e.currency === "LKR" || e.kind === "rate-change"
           ? ` · ${mny(e.amountOriginal, " LKR")}` : ""}
         ${e.note ? " · " + esc(e.note) : ""}<br>Budget ${
         e.status === "forecast" ? mnySigned(e.amountSar) : "—"} · Actual ${
@@ -13530,14 +13574,23 @@ async function updateLoanDetail(id, vals) {
   const date = new Date(String(vals.date) + "T12:00:00").getTime();
   const ym = monthKeyOf(date);
   const amount = parseAmountInput(vals.amount);
+  const goldGramsIn = parseAmountInput(vals.goldGrams);
+  const isGold = kind !== "rate-change" &&
+    (vals.currency === "GOLD" || goldGramsIn > 0);
   const currency = kind === "rate-change" ? "LKR"
+    : isGold ? "GOLD"
     : (vals.currency === "LKR" ? "LKR" : "SAR");
   const rate = parseRateInput(vals.rate) || slRate();
   const borrowRate = parseAmountInput(vals.borrowRate);
   const returnRate = parseAmountInput(vals.returnRate);
   const post = !!vals.post;
-  if (!person || !Number.isFinite(date) || !(amount > 0)) {
-    toast("Enter person, date and a valid amount"); render(); return;
+  const grams = isGold ? (goldGramsIn > 0 ? goldGramsIn : amount) : 0;
+  const goldRate = isGold
+    ? (parseAmountInput(vals.goldRate) || rate) : 0;
+  if (!person || !Number.isFinite(date) || !(amount > 0) ||
+      (isGold && !(grams > 0 && goldRate > 0))) {
+    toast(isGold ? "🪙 Enter gold grams + rate SAR/g (Rate field)"
+      : "Enter person, date and a valid amount"); render(); return;
   }
   const oldYm = detail.month || monthKeyOf(detail.date || Date.now());
   if (!guardLoanMonthOpen(oldYm) || !guardLoanMonthOpen(ym)) { render(); return; }
@@ -13549,6 +13602,9 @@ async function updateLoanDetail(id, vals) {
       render(); return;
     }
     signedSar = amountSar;
+  } else if (isGold) {
+    amountSar = cleanDecimal(grams * goldRate);
+    signedSar = kind === "repayment" ? -amountSar : amountSar;
   } else {
     amountSar = currency === "LKR" ? lkrToSar(amount, rate)
       : round2(amount);
@@ -13576,8 +13632,15 @@ async function updateLoanDetail(id, vals) {
     Object.assign(detail, {
       person, sub: person, kind, status, date, month: ym,
       amount: amountSar, amountSar: signedSar,
-      amountOriginal: round2(amount), currency,
-      rateUsed: currency === "LKR" && kind !== "rate-change" ? rate : null,
+      amountOriginal: isGold ? cleanDecimal(grams) : round2(amount),
+      currency,
+      goldGrams: isGold ? cleanDecimal(grams) : null,
+      goldRateBorrow: isGold ? cleanDecimal(goldRate) : null,
+      goldRateNow: isGold
+        ? cleanDecimal(parseAmountInput(vals.goldRateNow) ||
+            detail.goldRateNow || goldRate) : null,
+      rateUsed: isGold ? cleanDecimal(goldRate)
+        : currency === "LKR" && kind !== "rate-change" ? rate : null,
       borrowRate: kind === "rate-change" ? borrowRate : null,
       returnRate: kind === "rate-change" ? returnRate : null,
       note: String(vals.note || "").trim(),
@@ -13601,8 +13664,12 @@ async function updateLoanDetail(id, vals) {
         : { type: "loan", group: "loan", sub: person,
             direction: kind === "repayment" ? "paid" : "borrowed",
             amount: amountSar, amountSar, currency,
-            amountOriginal: round2(amount),
-            rateUsed: currency === "LKR" ? rate : null,
+            amountOriginal: isGold ? cleanDecimal(grams)
+              : round2(amount),
+            goldGrams: isGold ? cleanDecimal(grams) : null,
+            goldRateBorrow: isGold ? cleanDecimal(goldRate) : null,
+            rateUsed: isGold ? cleanDecimal(goldRate)
+              : currency === "LKR" ? rate : null,
             date, note: detail.note, loanDetailId: id,
             createdAt: Date.now(), addedBy: detail.addedBy || "" };
       const { doc: savedEntry } = createDocOptimistic("money", entry);
@@ -13727,6 +13794,8 @@ function bindLoanEditControls(root) {
         kind: get("kind")?.value, status: get("status")?.value,
         date: get("date")?.value, amount: get("amount")?.value,
         currency: get("currency")?.value, rate: get("rate")?.value,
+        goldGrams: get("goldGrams")?.value,
+        goldRateNow: get("goldRateNow")?.value,
         borrowRate: get("borrowRate")?.value,
         returnRate: get("returnRate")?.value,
         note: get("note")?.value, post: get("post")?.checked });
@@ -13748,7 +13817,10 @@ function bindLoanEditControls(root) {
             kind: d.kind || "borrowed", status: d.status || "actual",
             date: dateInputValue(d.date || Date.now()),
             amount: raw, currency: d.currency || "SAR",
-            rate: d.rateUsed ?? slRate(), borrowRate: d.borrowRate ?? "",
+            goldGrams: d.goldGrams ?? "",
+            goldRateNow: d.goldRateNow ?? "",
+            rate: d.goldRateBorrow ?? d.rateUsed ?? slRate(),
+            borrowRate: d.borrowRate ?? "",
             returnRate: d.returnRate ?? "", note: d.note || "",
             post: !!d.posted });
         });
@@ -13787,6 +13859,29 @@ function bindLoanEditControls(root) {
       await addToLoanPersonAmount(ym, person, field,
         parseAmountInput(current));
     });
+  $$("[data-gold-rate-edit]", root).forEach((el) => {
+    const open = (e) => {
+      e.stopPropagation();
+      const d = state.money.find((x) =>
+        x.id === el.dataset.goldRateEdit && x.type === "loanDetail");
+      if (!d) return;
+      openInlineEditor(el, d.goldRateNow || d.goldRateBorrow ||
+        d.rateUsed || 0, "signed", async (raw) => {
+        const rate = parseAmountInput(raw);
+        if (!(rate > 0)) { toast("Enter Malabar rate SAR/g"); return; }
+        d.goldRateNow = cleanDecimal(rate);
+        try { await updateDocById("money", d.id,
+          { goldRateNow: d.goldRateNow }); } catch (err) {}
+        expenseWindowSig = null;
+        toast(`🪙 Malabar rate ${money(rate)}/g saved — gold value updated`);
+        render();
+      });
+    };
+    el.onclick = open;
+    el.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(e); }
+    };
+  });
   $$("[data-del-loan-detail]", root).forEach((b) => b.onclick =
     (ev) => { ev.stopPropagation();
       deleteLoanDetail(b.dataset.delLoanDetail); });
@@ -13836,7 +13931,7 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
           `<option value="${esc(p)}"></option>`).join("")}</datalist>
         <label class="field">Budget +take / −give
           <input name="budgetAmount" type="text" data-amount-input
-            inputmode="decimal" placeholder="+500 / −500" required></label>
+            inputmode="decimal" placeholder="+500 / −500 (gold: auto)"></label>
         <label class="field">Date
           <input name="loanDate" type="date"
             value="${esc(loanDefaultDateStr(ym))}" required></label>
@@ -13848,6 +13943,12 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
         <label class="field">Actual +take / −give
           <input name="actualAmount" type="text" data-amount-input
             inputmode="decimal" placeholder="optional"></label>
+        <label class="field">🪙 Gold grams
+          <input name="goldGrams" type="text" data-amount-input
+            inputmode="decimal" placeholder="gold only"></label>
+        <label class="field">Malabar SAR/g
+          <input name="goldRate" type="text" data-amount-input
+            inputmode="decimal" placeholder="rate now"></label>
         <button class="btn btn-primary" type="submit">＋ Add</button>
       </div>
     </form>`;
@@ -13897,11 +13998,23 @@ function bindLoanInstantAdd(root, ymOf) {
       // Selected date is the truth: Budget saves in its month.
       const budgetYm = dateStr.slice(0, 7);
       const equalYm = form.querySelector('[name="equalMonth"]')?.value || "";
-      const budgetAmt = parseAmountInput(
+      const goldGrams = parseAmountInput(
+        form.querySelector('[name="goldGrams"]')?.value);
+      const goldRate = parseAmountInput(
+        form.querySelector('[name="goldRate"]')?.value);
+      const isGold = goldGrams > 0;
+      if (isGold && !(goldRate > 0)) {
+        toast("🪙 Enter Malabar rate SAR/g"); return; }
+      let budgetAmt = parseAmountInput(
         form.querySelector('[name="budgetAmount"]')?.value);
+      // Gold: SAR amount = grams x Malabar rate (borrow value);
+      // return will be gold at the rate then, not this riyal.
+      if (isGold && !Number.isFinite(budgetAmt))
+        budgetAmt = cleanDecimal(goldGrams * goldRate);
       const actualRaw = String(
         form.querySelector('[name="actualAmount"]')?.value || "").trim();
-      const actualAmt = actualRaw ? parseAmountInput(actualRaw) : 0;
+      let actualAmt = actualRaw ? parseAmountInput(actualRaw) : 0;
+      if (isGold && !actualRaw) actualAmt = budgetAmt;
       if (!rawPerson) { toast("Enter the person name"); return; }
       if (/splitwise/i.test(rawPerson)) {
         toast("Splitwise follows its bank-account balance in 🏦 Bank");
@@ -13932,7 +14045,10 @@ function bindLoanInstantAdd(root, ymOf) {
         addLoanDetail(form, {
           person, kind: signed < 0 ? "repayment" : "borrowed",
           status, date: date || sameDayIn(ym),
-          amount: Math.abs(signed), currency: "SAR",
+          amount: Math.abs(signed),
+          currency: isGold ? "GOLD" : "SAR",
+          goldGrams: isGold ? goldGrams : null,
+          goldRate: isGold ? goldRate : null,
           post: "on", note });
       // 1) Budget first (selected date), 2) equal opposite
       // Budget (same day, equal month), 3) Actual (selected
@@ -14088,81 +14204,55 @@ function bindLoanDrag(root) {
 // money/sys-loan-share. If rules are not published yet, a
 // snapshot link (#loanview=…) still works view-only.
 function loanShareRows(all) {
+  // v258/v259: CURRENT pending summary only — ACTIVE loans
+  // only, Taken/Given from the current pending cycle only
+  // (previous settled cycle excluded, e.g. Rayees 1,500)
+  // (actual money still owed now). One row per person with
+  // Taken / Given / Planned in their own columns (month +
+  // amount each), e.g. Father: Given month column, Planned
+  // give month column. No End Balance, no balances, no edit.
   const cur = currentMonthKey();
-  const prevYm = shiftMonth(cur, -1);
-  const recentFrom = shiftMonth(cur, -11);
-  const persons = loanPersons(); // fixed sheet order
-  const order = new Map(persons.map((p, i) => [p.toLowerCase(), i]));
-  const details = loanDetailRecords();
-  const dateFor = (person, ym, kind) => {
-    const me = person.toLowerCase();
-    const rec = details.filter((e) =>
-      String(e.person || e.sub).toLowerCase() === me &&
-      (e.month || monthKeyOf(e.date || 0)) === ym &&
-      (kind === "Planned" ? e.status === "forecast"
-        : e.status !== "forecast" &&
-          e.kind === (kind === "Taken" ? "borrowed" : "repayment")))
-      .sort((a, b) => (a.date || 0) - (b.date || 0))[0];
-    if (!rec?.date) return planLabel(ym);
-    const d = new Date(rec.date);
-    return isNaN(d) ? planLabel(ym) : d.toLocaleDateString(
-      undefined, { day: "numeric", month: "short", year: "2-digit" });
-  };
   const rows = [];
-  for (const person of persons) {
+  for (const person of loanPersons()) { // fixed position
     const summary = loanPersonSummary(person, all, cur);
-    // v251: share summary = pending amounts only.
-    if (!loanIsPending(summary)) continue;
-    const pending = summary.cumulative > 0.004;
-    let latestTaken = null;
-    for (const ym of availableMoneyMonths()) {
-      if (!/^\d{4}-\d{2}$/.test(ym)) continue;
-      const v = loanPersonMonth(person, ym, all);
-      if (v.actual > 0.004) {
-        const row = { name: person, month: ym,
-          monthLabel: planLabel(ym), amount: round2(v.actual),
-          type: "Taken", date: dateFor(person, ym, "Taken") };
-        latestTaken = row;
-        if (ym >= recentFrom) rows.push(row);
-      }
-      if (v.actual < -0.004 && ym >= recentFrom)
-        rows.push({ name: person, month: ym,
-          monthLabel: planLabel(ym), amount: round2(-v.actual),
-          type: "Given", date: dateFor(person, ym, "Given") });
-      if (ym >= cur && Math.abs(v.budget) > 0.004 &&
-          !(/splitwise/i.test(person) &&
-            ym !== shiftMonth(cur, 1)))
-        rows.push({ name: person, month: ym,
-          monthLabel: planLabel(ym), amount: round2(v.budget),
-          type: "Planned", date: dateFor(person, ym, "Planned") });
-    }
-    // A still-pending loan taken long ago still shows its
-    // taken month in the summary.
-    if (pending && latestTaken && latestTaken.month < recentFrom)
-      rows.push(latestTaken);
-    void prevYm;
+    if (!(summary.cumulative > 0.004)) continue; // active only
+    const dates = loanPersonDates(person, all, cur);
+    const cell = (x) => x ? { month: x.month,
+      monthLabel: planLabel(x.month), amount: round2(x.amount),
+      date: x.date } : null;
+    const planned = (dates.projectedList || [])[0] || null;
+    const gold = loanGoldSummary(person);
+    rows.push({ name: person, pending: round2(summary.cumulative),
+      taken: cell(dates.taken), given: cell(dates.given),
+      planned: cell(planned),
+      gold: gold ? { grams: gold.grams,
+        rateBorrow: gold.borrowRate, rateNow: gold.rateNow,
+        valueNow: gold.valueNow, diff: gold.diff } : null });
   }
-  const typeOrder = { Taken: 0, Given: 1, Planned: 2 };
-  return rows.sort((a, b) =>
-    a.month.localeCompare(b.month) ||
-    (order.get(a.name.toLowerCase()) ?? 999) -
-      (order.get(b.name.toLowerCase()) ?? 999) ||
-    typeOrder[a.type] - typeOrder[b.type]);
+  return rows;
 }
 function loanShareTableHtml(rows) {
   if (!rows.length)
-    return `<p class="hint">No loan summary rows.</p>`;
-  return `<div class="loan-share-table" role="table"
-      aria-label="Loan summary">
+    return `<p class="hint">No active pending loans ✓</p>`;
+  const cell = (x, signed) => x
+    ? `<span class="${x.amount < 0 ? "neg" : ""}">${
+        signed ? mnySigned(x.amount) : mny(x.amount)}</span>
+       <small>${esc(x.monthLabel || x.month)}${
+        x.date && x.date !== x.monthLabel
+          ? " · " + esc(x.date) : ""}</small>`
+    : `<span>—</span>`;
+  return `<div class="loan-share-table loan-share-cols" role="table"
+      aria-label="Current pending loan summary, active only">
     <div class="loan-share-row loan-share-head" role="row">
-      <span>Name</span><span>Month</span><span>Amount</span></div>
+      <span>Name · Pending</span><span>Taken</span>
+      <span>Given</span><span>Planned</span></div>
     ${rows.map((r) => `<div class="loan-share-row" role="row">
-      <span>${esc(r.name)}<small>${esc(r.type)}${
-        r.type === "Planned"
-          ? (r.amount < 0 ? " give" : " take") : ""}</small></span>
-      <span>${esc(r.monthLabel || r.month)}<small>${esc(r.date || "")}</small></span>
-      <span class="${r.amount < 0 ? "neg" : ""}">${
-        r.type === "Planned" ? mnySigned(r.amount) : mny(r.amount)}</span>
+      <span>${esc(r.name)}<small>Pending ${mny(r.pending)}${
+        r.gold ? ` · 🪙 ${fmtInputDecimal(r.gold.grams)}g · Malabar ${
+          mny(r.gold.rateNow)}/g = ${mny(r.gold.valueNow)}` : ""}</small></span>
+      <span>${cell(r.taken, false)}</span>
+      <span>${cell(r.given, false)}</span>
+      <span>${cell(r.planned, true)}</span>
     </div>`).join("")}
   </div>`;
 }
@@ -14202,8 +14292,8 @@ function scheduleLoanShareSync(rows) {
   }, 900);
 }
 function loanShareSnapshotLink(rows) {
-  const compact = rows.map((r) =>
-    [r.name, r.month, r.amount, r.type, r.date]);
+  const compact = rows.map((r) => [r.name, r.pending,
+    r.taken, r.given, r.planned, r.gold]);
   const bytes = new TextEncoder().encode(JSON.stringify(compact));
   let bin = "";
   bytes.forEach((b) => { bin += String.fromCharCode(b); });
@@ -14284,7 +14374,7 @@ function loanShareSectionHtml(all) {
     (state.loanShareToken
       ? loanShareLinkFor(state.loanShareToken) : "");
   return `<div class="loan-share-box">
-    <div class="section-label">👁️ Loan summary — share view only</div>
+    <div class="section-label">👁️ Current pending — active only · share view only</div>
     ${loanShareTableHtml(rows)}
     <div class="loan-share-actions">
       <button type="button" class="btn btn-small btn-primary"
@@ -14324,7 +14414,10 @@ function loanDashboardHtml(all, ym) {
   const notEqualled = people.filter((p) =>
     Math.abs(p.plannedEndBalance || 0) > 0.004);
   const upcoming = loanShareRows(all)
-    .filter((r) => r.type === "Planned")
+    .filter((r) => r.planned)
+    .map((r) => ({ name: r.name, amount: r.planned.amount,
+      monthLabel: r.planned.monthLabel }))
+    .sort((a, b) => a.monthLabel.localeCompare(b.monthLabel))
     .slice(0, 5);
   const card = (label, value, sub = "") =>
     `<div class="loan-dash-card"><span>${label}</span>
@@ -14361,21 +14454,48 @@ function loanDashboardHtml(all, ym) {
 }
 function loanShareViewerRows(raw) {
   if (!Array.isArray(raw)) return [];
-  return raw.slice(0, 300).map((r) => Array.isArray(r)
-    ? { name: String(r[0] || ""), month: String(r[1] || ""),
-        monthLabel: /^\d{4}-\d{2}$/.test(r[1] || "")
-          ? planLabel(r[1]) : String(r[1] || ""),
-        amount: Number(r[2]) || 0,
-        type: ["Taken", "Given", "Planned"].includes(r[3])
-          ? r[3] : "Planned",
-        date: String(r[4] || "") }
-    : { name: String(r?.name || ""), month: String(r?.month || ""),
-        monthLabel: String(r?.monthLabel || r?.month || ""),
-        amount: Number(r?.amount) || 0,
-        type: ["Taken", "Given", "Planned"].includes(r?.type)
-          ? r.type : "Planned",
-        date: String(r?.date || "") })
-    .filter((r) => r.name && r.month);
+  const cell = (x) => x && typeof x === "object" ? {
+    month: String(x.month || ""),
+    monthLabel: String(x.monthLabel ||
+      (/^\d{4}-\d{2}$/.test(x.month || "")
+        ? planLabel(x.month) : x.month || "")),
+    amount: Number(x.amount) || 0, date: String(x.date || "") }
+    : null;
+  const out = [];
+  for (const r of raw.slice(0, 300)) {
+    if (Array.isArray(r) && r.length >= 5 &&
+        (r[2] === null || typeof r[2] === "object")) {
+      // v258 snapshot: [name, pending, taken, given, planned, gold]
+      out.push({ name: String(r[0] || ""),
+        pending: Number(r[1]) || 0, taken: cell(r[2]),
+        given: cell(r[3]), planned: cell(r[4]),
+        gold: r[5] && typeof r[5] === "object" ? r[5] : null });
+    } else if (Array.isArray(r)) {
+      // Old snapshot row [name, month, amount, type, date]
+      const type = ["Taken", "Given", "Planned"].includes(r[3])
+        ? r[3] : "Planned";
+      const row = { name: String(r[0] || ""), pending: 0,
+        taken: null, given: null, planned: null, gold: null };
+      row[type.toLowerCase()] = cell({ month: r[1],
+        amount: r[2], date: r[4] });
+      out.push(row);
+    } else if (r && typeof r === "object" && r.name) {
+      if (r.taken !== undefined || r.pending !== undefined)
+        out.push({ name: String(r.name),
+          pending: Number(r.pending) || 0, taken: cell(r.taken),
+          given: cell(r.given), planned: cell(r.planned),
+          gold: r.gold || null });
+      else { // old live row {name, month, amount, type}
+        const type = ["Taken", "Given", "Planned"].includes(r.type)
+          ? r.type : "Planned";
+        const row = { name: String(r.name), pending: 0,
+          taken: null, given: null, planned: null, gold: null };
+        row[type.toLowerCase()] = cell(r);
+        out.push(row);
+      }
+    }
+  }
+  return out.filter((r) => r.name);
 }
 function renderLoanShareViewer(rows, updatedAt, message) {
   document.title = "Loan summary";
@@ -14390,7 +14510,7 @@ function renderLoanShareViewer(rows, updatedAt, message) {
     document.body.appendChild(box);
   }
   box.innerHTML = `<div class="loan-share-view-card">
-    <h1>🤝 Loan summary</h1>
+    <h1>🤝 Current pending loans</h1>
     <p class="hint">View only${updatedAt
       ? " · updated " + esc(new Date(updatedAt)
           .toLocaleDateString(undefined,
@@ -14875,15 +14995,23 @@ async function addLoanDetail(form, overrides = null) {
   const date = new Date(String(get("date")) + "T12:00:00").getTime();
   const ym = monthKeyOf(date);
   const amount = parseAmountInput(get("amount"));
+  const goldGrams = parseAmountInput(get("goldGrams"));
+  const goldRate = parseAmountInput(get("goldRate"));
+  const isGold = kind !== "rate-change" &&
+    (String(get("currency") || "") === "GOLD" || goldGrams > 0);
   const currency = kind === "rate-change" ? "LKR"
-    : String(get("currency") || "SAR");
+    : isGold ? "GOLD" : String(get("currency") || "SAR");
   const rate = parseAmountInput(get("rate")) || slRate();
   const borrowRate = parseAmountInput(get("borrowRate"));
   const returnRate = parseAmountInput(get("returnRate"));
   const post = !!get("post");
   if (!person) { toast("Enter the person name"); return false; }
-  if (!Number.isFinite(date) || !(amount > 0)) {
-    toast("Enter date and a valid amount"); return false; }
+  const grams = isGold
+    ? (goldGrams > 0 ? goldGrams : amount) : 0;
+  if (!Number.isFinite(date) || !(amount > 0) ||
+      (isGold && !(grams > 0 && goldRate > 0))) {
+    toast(isGold ? "🪙 Enter gold grams + Malabar rate SAR/g"
+      : "Enter date and a valid amount"); return false; }
   if (!guardLoanMonthOpen(ym)) return false;
   let amountSar, signedSar;
   if (kind === "rate-change") {
@@ -14892,6 +15020,9 @@ async function addLoanDetail(form, overrides = null) {
       toast("Enter LKR principal + borrowed and return rates (adjustment is not zero)");
       return false; }
     signedSar = amountSar;
+  } else if (isGold) {
+    amountSar = cleanDecimal(grams * goldRate);
+    signedSar = kind === "repayment" ? -amountSar : amountSar;
   } else {
     amountSar = currency === "LKR" ? lkrToSar(amount, rate)
       : round2(amount);
@@ -14903,8 +15034,13 @@ async function addLoanDetail(form, overrides = null) {
     type: "loanDetail", ledgerOnly: true, group: "loan",
     person, sub: person, kind, status, date, month: ym,
     amount: amountSar, amountSar: signedSar,
-    amountOriginal: round2(amount), currency,
-    rateUsed: currency === "LKR" && kind !== "rate-change" ? rate : null,
+    amountOriginal: isGold ? cleanDecimal(grams) : round2(amount),
+    currency,
+    goldGrams: isGold ? cleanDecimal(grams) : null,
+    goldRateBorrow: isGold ? cleanDecimal(goldRate) : null,
+    goldRateNow: isGold ? cleanDecimal(goldRate) : null,
+    rateUsed: isGold ? cleanDecimal(goldRate)
+      : currency === "LKR" && kind !== "rate-change" ? rate : null,
     borrowRate: kind === "rate-change" ? borrowRate : null,
     returnRate: kind === "rate-change" ? returnRate : null,
     note: String(get("note") || "").trim(),
@@ -14934,8 +15070,12 @@ async function addLoanDetail(form, overrides = null) {
         : { type: "loan", group: "loan", sub: person,
             direction: kind === "repayment" ? "paid" : "borrowed",
             amount: amountSar, amountSar, currency,
-            amountOriginal: round2(amount),
-            rateUsed: currency === "LKR" ? rate : null,
+            amountOriginal: isGold ? cleanDecimal(grams)
+              : round2(amount),
+            goldGrams: isGold ? cleanDecimal(grams) : null,
+            goldRateBorrow: isGold ? cleanDecimal(goldRate) : null,
+            rateUsed: isGold ? cleanDecimal(goldRate)
+              : currency === "LKR" ? rate : null,
             date, note: detail.note, loanDetailId: savedDetail.id,
             createdAt: Date.now(), addedBy: detail.addedBy };
       const { doc: savedEntry } = createDocOptimistic("money", entry);
