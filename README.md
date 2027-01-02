@@ -1,5 +1,7 @@
-# Our Family Basket — v266 (End Balance month, all tabs)
+# Our Family Basket — v267 (Loan input modern easy)
 
+> **v267:** **Loan input modern and easy.** The ＋ Loan form (Loan tab + End Balance window) is a clear card: **＋ Take / − Give** toggle (no minus to type), active-person chips to tap, Person / Budget / Actual (= Budget button) / Date / Budget month / Equal month / gold grams / Malabar rate / Gold part only in grouped rows, a live preview line (person · Budget · Equal · Actual · gold value) and a big ＋ Add loan button. Same Budget-first record, Equal month, Actual, gold and full-decimal save as before; entries/equations/sync unchanged.
+>
 > **v266:** **End Balance month select changes every tab.** Tapping a month in any End Balance strip/list — Money chips/☰ All, Loan End strip, Dashboard Forecast End Balance chips, or the End Balance window chips/list — sets Dashboard, Groceries & Dine Out, Petrol, Money, Loan and Bank all to that month (Dashboard now shows the selected month, not always current; Loan no longer resets to current on open). Money/window taps still open the expenses window for that month. **Previous loans section removed** from the Loan tab (main list and shared summary stay current pending/active only). Entries/equations/sync unchanged.
 >
 > **v265:** **Previous loans easy to check in the Loan tab.** Under Current pending there is a collapsed **🕘 Previous loans — Check all** button (owner only, never shared). Open it to search any person, settled included: Taken / Given / Balance for all previous months, tap a name for every month (Planned / Actual / running Balance) and every record with its date. The main Loan list and shared summary stay current pending/active only; nothing is posted or changed.

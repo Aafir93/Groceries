@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v266";
+const APP_VERSION = "v267";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -14155,40 +14155,59 @@ function loanMonthOptionsHtml(selected, includePrev=false) {
 // no "(return gold)" / helper descriptions anywhere.
 function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
   maybeRefreshMalabarRate(); // v262 prefill auto 22K rate
-  return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form" data-loan-instant-ym="${esc(ym)}">
-      <div class="section-label loan-add-label">＋ Loan</div>
-      <div class="loan-instant-row loan-budget-first-row">
-        <label class="field">Person
+  // v267: modern easy Loan input — Take/Give toggle (no minus
+  // to type), active-person chips, grouped rows, live preview.
+  // Same fields/names and Budget-first save as before.
+  let chips = [];
+  if (!presetPerson) try {
+    chips = loanTotals(computeAllMonths(), ym).people
+      .filter(loanIsPending).map((p) => p.person).slice(0, 8);
+  } catch { chips = []; }
+  return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form loan-input-card" data-loan-instant-ym="${esc(ym)}">
+      <div class="loan-input-head">
+        <span class="loan-input-title">＋ Loan</span>
+        <div class="loan-sign-toggle" role="group" aria-label="Take or give">
+          <button type="button" data-loan-sign="1" class="active">＋ Take</button>
+          <button type="button" data-loan-sign="-1">− Give</button>
+        </div>
+      </div>
+      ${chips.length ? `<div class="loan-person-chips">${chips.map((p) =>
+        `<button type="button" data-loan-chip="${esc(p)}">${esc(p)}</button>`).join("")}</div>` : ""}
+      <div class="loan-input-grid">
+        <label class="field loan-f-person">Person
           <input name="person" list="loan-persons-${esc(suffix)}" autocomplete="off"
             placeholder="Person name" value="${esc(presetPerson)}" ${presetPerson ? "readonly" : ""} required></label>
         <datalist id="loan-persons-${esc(suffix)}">${loanPersons().map((p) =>
           `<option value="${esc(p)}"></option>`).join("")}</datalist>
-        <label class="field">Budget +take / −give
+        <label class="field loan-f-budget">Budget
           <input name="budgetAmount" type="text" data-amount-input
-            inputmode="decimal" placeholder="+500 / −500"></label>
-        <label class="field">Date
+            inputmode="decimal" placeholder="0.00"></label>
+        <label class="field loan-f-actual">Actual
+          <span class="loan-actual-wrap"><input name="actualAmount" type="text" data-amount-input
+            inputmode="decimal" placeholder="optional">
+          <button type="button" class="loan-actual-eq" data-loan-actual-eq
+            title="Actual = Budget">= Budget</button></span></label>
+        <label class="field loan-f-date">Date
           <input name="loanDate" type="date"
             value="${esc(loanDefaultDateStr(ym))}" required></label>
-        <label class="field">Budget month
+        <label class="field loan-f-bmonth">Budget month
           <select name="budgetMonth">${loanMonthOptionsHtml(ym)}</select></label>
-        <label class="field">Equal month (opposite)
+        <label class="field loan-f-equal">Equal month
           <select name="equalMonth"><option value="">— none —</option>${
             loanMonthOptionsHtml("")}</select></label>
-        <label class="field">Actual +take / −give
-          <input name="actualAmount" type="text" data-amount-input
-            inputmode="decimal" placeholder="optional"></label>
-        <label class="field">🪙 Gold grams
+        <label class="field loan-f-grams">🪙 Gold grams
           <input name="goldGrams" type="text" data-amount-input
             inputmode="decimal" placeholder=""></label>
-        <label class="field">Malabar 22K SAR/g
+        <label class="field loan-f-rate">Malabar 22K SAR/g
           <input name="goldRate" type="text" data-amount-input
             inputmode="decimal" placeholder=""
             value="${esc(malabarCachedRate()?.rate ?? "")}"></label>
-        <label class="field loan-gold-part"><span>🪙 Gold part only</span>
+        <label class="field loan-gold-part loan-f-goldpart"><span>🪙 Gold part only</span>
           <span class="loan-gold-part-row"><input name="goldPartOnly"
             type="checkbox"></span></label>
-        <button class="btn btn-primary" type="submit">＋ Add</button>
       </div>
+      <div class="loan-input-preview" data-loan-preview></div>
+      <button class="btn btn-primary loan-input-add" type="submit">＋ Add loan</button>
     </form>`;
 }
 function bindLoanInstantAdd(root, ymOf) {
@@ -14223,6 +14242,76 @@ function bindLoanInstantAdd(root, ymOf) {
       dateEl.value = monthEl.value + "-" +
         String(Math.min(day, last)).padStart(2, "0");
     });
+    // v267: Take/Give toggle, person chips, Actual = Budget,
+    // live preview. Toggle only sets the sign in the amount
+    // boxes; the Budget-first save below is unchanged.
+    const field = (n) => form.querySelector(`[name="${n}"]`);
+    const signBtns = [...form.querySelectorAll("[data-loan-sign]")];
+    const setSign = (sign, flip) => {
+      signBtns.forEach((b) => b.classList.toggle("active",
+        Number(b.dataset.loanSign) === sign));
+      if (!flip) return;
+      for (const n of ["budgetAmount", "actualAmount"]) {
+        const el = field(n);
+        const v = String(el?.value || "").trim();
+        if (!el || !v || !Number.isFinite(parseAmountInput(v)) ||
+            !parseAmountInput(v)) continue;
+        el.value = (sign < 0 ? "-" : "") + v.replace(/^[+−-]/, "");
+      }
+    };
+    const curSign = () => Number(signBtns.find((b) =>
+      b.classList.contains("active"))?.dataset.loanSign || 1);
+    signBtns.forEach((b) => b.onclick = () => {
+      setSign(Number(b.dataset.loanSign), true); preview(); });
+    form.querySelectorAll("[data-loan-chip]").forEach((b) =>
+      b.onclick = () => { field("person").value = b.dataset.loanChip;
+        form.querySelectorAll("[data-loan-chip]").forEach((c) =>
+          c.classList.toggle("active", c === b));
+        field("budgetAmount")?.focus(); preview(); });
+    const eqBtn = form.querySelector("[data-loan-actual-eq]");
+    if (eqBtn) eqBtn.onclick = () => {
+      field("actualAmount").value = field("budgetAmount").value;
+      preview(); };
+    const preview = () => {
+      const box = form.querySelector("[data-loan-preview]");
+      if (!box) return;
+      const person = String(field("person")?.value || "").trim();
+      const budget = parseAmountInput(field("budgetAmount")?.value);
+      const actual = parseAmountInput(field("actualAmount")?.value);
+      const grams = parseAmountInput(field("goldGrams")?.value);
+      const rate = parseAmountInput(field("goldRate")?.value);
+      const dateStr = String(field("loanDate")?.value || "");
+      const equalYm = field("equalMonth")?.value || "";
+      const signed = (v) => (v < 0 ? "−" : "+") + money(Math.abs(v));
+      const parts = [];
+      if (person) parts.push(person);
+      if (grams > 0 && rate > 0) parts.push(
+        `🪙 ${fmtInputDecimal(grams)}g × ${money(rate)} = ${
+          money(cleanDecimal(grams * rate))}`);
+      if (Number.isFinite(budget) && budget) parts.push(
+        `Budget ${signed(budget)}${/^\d{4}-\d{2}/.test(dateStr)
+          ? " · " + planLabel(dateStr.slice(0, 7)) : ""}`);
+      if (equalYm) parts.push(`Equal ${planLabel(equalYm)}`);
+      if (Number.isFinite(actual) && actual)
+        parts.push(`Actual ${signed(actual)}`);
+      box.textContent = parts.join(" · ");
+    };
+    form.addEventListener("input", (e) => {
+      if (e.target === field("budgetAmount")) {
+        const v = String(e.target.value || "").trim();
+        if (/^[−-]/.test(v)) setSign(-1, false);
+        else if (v && curSign() < 0 &&
+            Number.isFinite(parseAmountInput(v))) {
+          const pos = e.target.selectionStart;
+          e.target.value = "-" + v.replace(/^\+/, "");
+          try { e.target.setSelectionRange(pos + 1, pos + 1); }
+          catch { /* caret only */ }
+        } else if (v) setSign(1, false);
+      }
+      preview();
+    });
+    form.addEventListener("change", preview);
+    preview();
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const viewYm = ymOf() || form.dataset.loanInstantYm;

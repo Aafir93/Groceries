@@ -3543,3 +3543,39 @@ html[data-theme="dark"] .loan-gold-bar{background:linear-gradient(90deg,#f59e0b,
 .loan-gold-bar .pos{color:#065f46!important}.loan-gold-bar .neg{color:#9f1239!important}
 
 /* v265: previous loans check (collapsed, owner-only) */
+
+/* v267: Loan input — modern easy card */
+.loan-input-card{background:var(--card);color:var(--ink);border:1.5px solid var(--border);border-radius:18px;padding:12px;margin-top:8px;box-shadow:0 4px 16px rgba(15,23,42,.08)}
+.loan-input-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
+.loan-input-title{font-size:1rem;font-weight:900}
+.loan-sign-toggle{display:flex;background:var(--surface-2);border:1.5px solid var(--border);border-radius:999px;padding:3px;gap:3px}
+.loan-sign-toggle button{border:0;background:transparent;color:var(--muted);font:inherit;font-weight:900;font-size:.86rem;padding:7px 16px;border-radius:999px;cursor:pointer;min-height:36px}
+.loan-sign-toggle button[data-loan-sign="1"].active{background:#0f766e;color:#ffffff}
+.loan-sign-toggle button[data-loan-sign="-1"].active{background:#be123c;color:#ffffff}
+.loan-person-chips{display:flex;gap:6px;overflow-x:auto;padding:0 0 10px;scrollbar-width:none}
+.loan-person-chips::-webkit-scrollbar{display:none}
+.loan-person-chips button{flex:0 0 auto;border:1.5px solid var(--border);background:var(--surface-2);color:var(--ink);font:inherit;font-weight:800;font-size:.8rem;padding:6px 12px;border-radius:999px;cursor:pointer;min-height:34px}
+.loan-person-chips button.active{background:#1d4ed8;border-color:#1d4ed8;color:#ffffff}
+.loan-input-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:9px}
+.loan-input-grid .field{font-size:.7rem;font-weight:900;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);gap:4px;min-width:0}
+.loan-input-grid .field:focus-within{color:#1d4ed8}
+html[data-theme="dark"] .loan-input-grid .field:focus-within{color:#93c5fd}
+.loan-input-grid input,.loan-input-grid select{min-height:46px;border-radius:12px;padding:8px 10px;font-size:16px;width:100%}
+.loan-f-person{grid-column:span 6}
+.loan-f-budget,.loan-f-actual{grid-column:span 3}
+.loan-f-budget input{font-size:1.15rem;font-weight:900}
+.loan-f-date,.loan-f-bmonth,.loan-f-equal,.loan-f-grams,.loan-f-rate,.loan-f-goldpart{grid-column:span 2}
+.loan-actual-wrap{display:flex;gap:5px;min-width:0}
+.loan-actual-wrap input{flex:1;min-width:0}
+.loan-actual-eq{flex:0 0 auto;border:1.5px solid var(--border);background:var(--surface-2);color:var(--ink);font:inherit;font-size:.72rem;font-weight:900;border-radius:12px;padding:0 9px;cursor:pointer;min-height:46px}
+.loan-f-goldpart{border:1.5px dashed #d97706;border-radius:12px;padding:6px 9px;align-content:center;cursor:pointer}
+.loan-f-goldpart:has(input:checked){background:linear-gradient(90deg,#fef3c7,#fde68a);color:#78350f}
+html[data-theme="dark"] .loan-f-goldpart:has(input:checked){background:linear-gradient(90deg,#f59e0b,#fbbf24);color:#451a03}
+.loan-gold-part-row input{width:22px;height:22px;min-height:22px;accent-color:#d97706}
+.loan-input-preview{margin-top:10px;background:var(--surface-2);border:1.5px solid var(--border);border-radius:12px;padding:8px 11px;font-size:.84rem;font-weight:800;font-variant-numeric:tabular-nums}
+.loan-input-preview:empty{display:none}
+.loan-input-add{width:100%;min-height:50px;margin-top:10px;border-radius:14px;font-size:1rem;font-weight:900;background:linear-gradient(120deg,#1d4ed8,#0f766e);color:#ffffff}
+@media(max-width:560px){
+  .loan-f-date,.loan-f-bmonth,.loan-f-equal,.loan-f-goldpart,.loan-f-grams,.loan-f-rate{grid-column:span 3}
+  .loan-sign-toggle button{padding:7px 13px}
+}
