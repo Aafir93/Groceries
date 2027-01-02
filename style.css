@@ -3814,3 +3814,12 @@ form[data-loan-kind="gold"] .loan-f-grams input{font-size:1.15rem;font-weight:90
 #loan-share-view .share-dashboard{width:100%;max-width:100%}
 #loan-share-view .share-dashboard .dash-alert{display:block;cursor:default;text-align:left}
 #loan-share-view .share-dashboard .dash-card-head.static{cursor:default}
+
+/* v297: shared Dashboard month selector same as owner
+   Dashboard — popover drops under the pill inside the
+   share card (not fixed under the app topbar), months
+   not shared are disabled, arrows disable at the ends. */
+#loan-share-view .share-dashboard .dash-month-nav{width:100%}
+#loan-share-view .month-popover{position:absolute;top:calc(100% + 6px);left:0;right:auto;width:min(88vw,380px);max-width:380px;z-index:90}
+#loan-share-view .month-short:disabled{cursor:default;opacity:.45}
+#loan-share-view .month-arrow:disabled{opacity:.35;cursor:default}
