@@ -3544,7 +3544,12 @@ dialog::backdrop,.confirm-dialog::backdrop,.template-dialog::backdrop{
 .gold-rate-refresh{border:1px solid var(--border,#cbd5e1);background:transparent;color:inherit;border-radius:999px;width:1.35em;height:1.35em;line-height:1;padding:0;cursor:pointer;font-size:.85em;vertical-align:middle}
 
 /* v264: summary gold — separate gold bar under the person */
-.loan-gold-bar{display:flex;justify-content:flex-start;gap:8px;flex-wrap:nowrap;white-space:nowrap;overflow-x:auto;scrollbar-width:none;align-items:center;margin:4px 0 6px;padding:7px 10px;border:1.5px solid #d97706;border-radius:10px;background:linear-gradient(90deg,#fef3c7,#fde68a);color:#78350f;font-size:.78rem;font-weight:800;font-variant-numeric:tabular-nums}
+/* v281: gold simple — fits phone width, one view, no sideways scroll */
+.loan-gold-bar{display:block;white-space:normal;overflow:visible;margin:4px 0 6px;padding:8px 10px;border:1.5px solid #d97706;border-radius:10px;background:linear-gradient(90deg,#fef3c7,#fde68a);color:#78350f;font-size:.82rem;font-weight:800;font-variant-numeric:tabular-nums}
+.loan-gold-bar .gold-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;font-weight:900}
+.loan-gold-bar .gold-head small{font-size:.72rem;font-weight:700;opacity:.75;text-align:right}
+.loan-gold-bar .gold-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-top:2px}
+.loan-gold-bar .gold-calc{margin-top:3px;font-size:.72rem;font-weight:700;opacity:.82;overflow-wrap:anywhere}
 .loan-gold-bar strong{font-size:.86rem}
 html[data-theme="dark"] .loan-gold-bar{background:linear-gradient(90deg,#f59e0b,#fbbf24);border-color:#fbbf24;color:#451a03}
 .loan-share-table .loan-gold-bar{margin-top:2px}

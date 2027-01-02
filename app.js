@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v280";
+const APP_VERSION = "v281";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -14990,8 +14990,8 @@ function loanShareRows(all) {
   }
   return rows;
 }
-// v264: summary gold shows as its own separate gold bar
-// under the person — not inline in the pending/active line.
+// v264/v281: summary gold shows as its own separate
+// simple gold bar under the person — phone one view.
 function loanGoldBarHtml(name, gold, opts = {}) {
   if (!gold || !(Number(gold.grams) > 0)) return "";
   const takenGrams = gold.takenGrams == null
@@ -15000,50 +15000,58 @@ function loanGoldBarHtml(name, gold, opts = {}) {
     ? Number(gold.borrowValue) || 0 : Number(gold.takenValue) || 0;
   const givenGrams = Number(gold.givenGrams) || 0;
   const givenValue = Number(gold.givenValue) || 0;
-  // v279: GOLD = ONE LINE ITEM — Taken / Given / Planned,
-  // Planned calculated at the ACTUAL CURRENT Malabar Qatar
-  // 22K rate (grams planned to settle x current SAR rate x
-  // (1 + making %)); no planned date = all grams owed,
-  // Date not planned. Never inside cash Taken/Given/Pending.
+  // v281: VERY SIMPLE, phone one view — no long line, no
+  // sideways scroll. Under the name only: Taken amount,
+  // Planned actual calculated amount (planned grams x
+  // ACTUAL CURRENT Malabar Qatar 22K SAR rate x (1 +
+  // making %); no planned date = all grams owed), and
+  // the gram x rate + making calculation. Given shows
+  // only when some gold was given back. No variance,
+  // no auto/date text.
   const rateNow = Number(gold.rateNow) || 0;
+  const rateQar = Number(gold.rateNowQar) > 0
+    ? Number(gold.rateNowQar)
+    : (rateNow > 0 ? rateNow / QAR_TO_SAR : 0);
   const settleValue = goldSettleValue(gold.grams, rateNow,
     gold.makingPct);
   const plannedGrams = Math.min(Number(gold.plannedGrams) || 0,
     Number(gold.grams) || 0);
-  const plannedValue = goldSettleValue(
-    plannedGrams > 0.0005 ? plannedGrams : gold.grams,
+  const plannedShownGrams = plannedGrams > 0.0005
+    ? plannedGrams : Number(gold.grams) || 0;
+  const plannedValue = goldSettleValue(plannedShownGrams,
     rateNow, gold.makingPct);
-  const diff = gold.borrowValue != null
-    ? cleanDecimal(settleValue - Number(gold.borrowValue))
-    : Number(gold.diff) || 0;
-  const seg = (label, gr, val) => gr > 0.0005
-    ? `${label} ${fmtInputDecimal(gr)}g = ${mny(val)}`
-    : `${label} —`;
   const months = Array.isArray(gold.settleMonths)
     ? gold.settleMonths.filter((m) =>
         /^\d{4}-\d{2}$/.test(m)) : [];
   const settleWhen = months.length
     ? months.map((m) => planLabel(m)).join(" · ")
     : "Date not planned";
-  const when = gold.rateAt ? " · " + new Date(gold.rateAt)
-    .toLocaleDateString(undefined,
-      { day: "numeric", month: "short" }) : "";
-  const rateLabel = esc(malabarQatarLabel(rateNow,
-    gold.rateNowQar));
+  const rateText = rateNow > 0 ? `${mny(rateNow)} SAR/g` : "—";
   const rateHtml = opts.editable && gold.recordId
     ? `<b class="plain-text-edit"
         data-gold-rate-edit="${esc(gold.recordId)}" role="button"
-        tabindex="0" title="Malabar Qatar rate SAR/g">${rateLabel}</b>${
-        when} <button type="button" class="gold-rate-refresh"
+        tabindex="0" title="Malabar Qatar rate SAR/g">${rateText}</b>`
+    : `<b>${rateText}</b>`;
+  const refreshBtn = opts.editable && gold.recordId
+    ? ` <button type="button" class="gold-rate-refresh"
         data-gold-rate-refresh
         title="Update Malabar Qatar 22K rate now"
-        aria-label="Update Malabar Qatar 22K rate now">↻</button>`
-    : `<b>${rateLabel}</b>${when}`;
-  const plannedSeg = plannedGrams > 0.0005 &&
-      plannedGrams < Number(gold.grams) - 0.0005
-    ? `Planned ${fmtInputDecimal(plannedGrams)}g · ${esc(settleWhen)} = ${mny(plannedValue)} · To settle ${fmtInputDecimal(gold.grams)}g = <strong>${mny(settleValue)}</strong>`
-    : `Planned ${fmtInputDecimal(gold.grams)}g · ${esc(settleWhen)} = <strong>${mny(settleValue)}</strong>`;
-  return `<div class="loan-gold-bar" role="row"><span>🪙 Gold · ${esc(name)} · ${seg("Taken", takenGrams, takenValue)} · ${seg("Given", givenGrams, givenValue)} · ${plannedSeg} · ${gold.rateAuto ? "auto " : ""}${rateHtml}${goldMakingLabel(gold.makingPct)}${Math.abs(diff) > 0.004 ? ` · variance <span class="${diff < 0 ? "neg" : "pos"}">${mnySigned(diff)}</span>` : ""}</span></div>`;
+        aria-label="Update Malabar Qatar 22K rate now">↻</button>` : "";
+  const row = (label, grams, val, strong = false) =>
+    `<div class="gold-row"><span>${label}${
+      grams > 0.0005 ? ` ${fmtInputDecimal(grams)}g` : ""}</span>${
+      strong ? `<strong>${mny(val)}</strong>`
+        : `<b>${grams > 0.0005 ? mny(val) : "—"}</b>`}</div>`;
+  const partial = plannedGrams > 0.0005 &&
+    plannedGrams < Number(gold.grams) - 0.0005;
+  return `<div class="loan-gold-bar" role="row">
+    <div class="gold-head"><span>🪙 Gold · ${esc(name)}</span><small>${esc(settleWhen)}</small></div>
+    ${row("Taken", takenGrams, takenValue)}
+    ${givenGrams > 0.0005 ? row("Given", givenGrams, givenValue) : ""}
+    ${row("Planned", plannedShownGrams, plannedValue, true)}
+    ${partial ? row("To settle", Number(gold.grams) || 0, settleValue) : ""}
+    <div class="gold-calc">${fmtInputDecimal(plannedShownGrams)}g × ${rateHtml}${goldMakingLabel(gold.makingPct)}${rateQar > 0 ? ` · Malabar Qatar ${mny(rateQar)} QAR/g` : ""}${refreshBtn}</div>
+  </div>`;
 }
 function loanShareTableHtml(rows) {
   if (!rows.length)

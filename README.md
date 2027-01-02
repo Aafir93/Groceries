@@ -1,5 +1,7 @@
-# Our Family Basket — v280 (clear unwanted, less Firebase)
+# Our Family Basket — v281 (gold simple, phone one view)
 
+> **v281:** **Gold very simple — phone one view.** The gold bar under the person is no longer one long sideways-scrolling line. Under **🪙 Gold · Name** (settle month / Date not planned at the right) only: **Taken** grams = amount, **Given** only when some gold was given back, **Planned** grams = actual calculated amount at the current Malabar Qatar 22K rate, and one small calculation line `grams × SAR/g rate + making % · Malabar Qatar QAR/g` (tap rate to edit, ↻ updates, owner view). No variance/auto/date text. Same simple bar in Loan tab, End Balance window, Dashboard and Aafir's Pending Loan Summary shared link. Amounts, equations and sync unchanged.
+>
 > **v280:** **Clear unwanted Firebase reads.** Idle app no longer restarts all listeners on resume (was: no data change for 10 min = “stale” = full re-read of Money/History/Dine Out/Items/Family on ordinary phone resumes — main cause of ~15k reads/day); auto-restart only after 6h with no server snapshot, live listeners reconnect and deliver only changed docs, manual green-dot tap still forces a full refresh. Catalogue (~769 items) cache 24h → **7 days** (new seed catalogue or manual refresh refetches at once; own edits still update cache). Other workspaces' stale catalogue caches cleared on device. No data, entries, equations or rules changed.
 >
 
