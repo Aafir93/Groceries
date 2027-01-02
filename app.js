@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v303";
+const APP_VERSION = "v304";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2712,10 +2712,14 @@ function ensureMoneySubscription() {
     if (state.accessSyncPending && state.loanShareToken &&
         state.accessLoadedFor === fid) {
       state.accessSyncPending = false;
-      loadAccessControl._syncedKey =
-        JSON.stringify(accessByEmailMap());
+      const pendingAccessKey = JSON.stringify(accessByEmailMap());
       scheduleLoanShareSync(loanShareRows(computeAllMonths()),
-        state.loanShareNote, { force: true });
+        state.loanShareNote, { force: true,
+          onDone: (ok) => {
+            if (ok)
+              loadAccessControl._syncedKey = pendingAccessKey;
+            else state.accessSyncPending = true;
+          } });
     }
     maybeFoodBaselineAndMirror();
     maybeSplitwiseRollover();
@@ -3349,7 +3353,15 @@ async function loadAccessControl(force = false) {
   if (DEMO_MODE || !fb || !state.user || !isOwner() || !state.familyId)
     return;
   if (state.accessLoadedFor === state.familyId && !force) return;
-  if (accessLoadPromise) return accessLoadPromise;
+  if (accessLoadPromise) {
+    // v304: a forced reload (just added/approved a person)
+    // must not return the load that started BEFORE the save
+    // — that old list overwrote the new approval and the
+    // shared link never got the email. Queue a fresh load.
+    return force
+      ? accessLoadPromise.then(() => loadAccessControl(true))
+      : accessLoadPromise;
+  }
   // v300: a failed load (e.g. rules still publishing, or a
   // brief network drop) must not stick as a red message for
   // the whole session — retry with backoff when Sharing is
@@ -3397,10 +3409,16 @@ async function loadAccessControl(force = false) {
       const accessKey = JSON.stringify(accessByEmailMap());
       if (accessKey !== loadAccessControl._syncedKey) {
         if (state.loanShareToken && state.moneyLoaded) {
-          loadAccessControl._syncedKey = accessKey;
           state.accessSyncPending = false;
+          // v304: mark synced only when the write lands —
+          // before, a failed push was marked done and the
+          // approved email never reached the link again.
           scheduleLoanShareSync(loanShareRows(computeAllMonths()),
-            state.loanShareNote, { force: true });
+            state.loanShareNote, { force: true,
+              onDone: (ok) => {
+                if (ok) loadAccessControl._syncedKey = accessKey;
+                else state.accessSyncPending = true;
+              } });
         } else state.accessSyncPending = true;
       }
     } else {
@@ -16268,6 +16286,15 @@ function loanShareSharedClean(raw) {
   return dashboard || bank ? { dashboard, bank } : null;
 }
 let loanShareViewerTab = "loan";
+// v304: the signed-in viewer's OWN approval, read from
+// their access grant (the owner's approval itself), not
+// only from the copy inside the shared doc. One login
+// shows the approved email inside — no Request access
+// again for a person the owner already approved.
+let loanShareViewerAccess = null;
+let loanShareAccessForceNext = false;
+let loanShareApprovedRetry = 0;
+let loanShareApprovedRetryTimer = null;
 let loanShareViewerMonth = "";
 // v297: shared Dashboard month selector, same as owner
 // Dashboard (arrows + month pill + year/Jan-Dec picker).
@@ -17456,6 +17483,30 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       aria-selected="${tab === id}"
       class="share-tab${tab === id ? " selected" : ""}"
       data-share-tab="${id}">${label}</button>`;
+  // v304: show the approved email inside after one login.
+  // Request access shows ONLY to a person with no approval
+  // (or rejected) — never to an approved / waiting /
+  // Groceries-only person, and never while still checking.
+  const vAccess = loanShareViewerAccess &&
+    authCurrentUser &&
+    loanShareViewerAccess.email === normEmail(authCurrentUser.email)
+    ? loanShareViewerAccess : null;
+  const vStatus = vAccess?.status || "";
+  const approvedLine = !message && authCurrentUser
+    ? `<p class="hint">${vStatus === "owner"
+        ? "👑 Owner: " + esc(authCurrentUser.email || "")
+        : "✓ Approved email: " +
+          esc(authCurrentUser.email || "") +
+          (tabs.loan || tabs.dashboard
+            ? " · " + esc(accessTabsSummary(tabs)) : "")}</p>`
+    : "";
+  const showRequest = !!message && message !== "Loading…" &&
+    !!authCurrentUser &&
+    !!loanShareTokenFromUrl(location.search, location.hash) &&
+    (vStatus === "none" || vStatus === "rejected");
+  const showRecheck = !!message && message !== "Loading…" &&
+    !!authCurrentUser &&
+    vStatus !== "checking" && vStatus !== "";
   const body = message ? `<p class="hint">${esc(message)}</p>`
     : tab === "loan"
       ? `<div class="share-sum-head">🤝 Aafir's Pending
@@ -17470,20 +17521,29 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
             { day: "numeric", month: "short",
               hour: "numeric", minute: "2-digit" }))
       : ""}</p>
+    ${approvedLine}
     ${message ? "" : `<div class="share-tabs" role="tablist">
       ${tabs.loan ? tabBtn("loan", "🤝 Loan") : ""}
       ${tabs.dashboard ? tabBtn("dashboard", "📊 Dashboard") : ""}
     </div>`}
     ${body}
-    ${message && authCurrentUser ? `<p class="hint">Request access sends
-      your email to the owner — it arrives in his 👥 Sharing window
-      under ⏳ Waiting approval. After he approves, tap Check again
-      (this page also re-checks by itself).</p>
+    ${showRequest || showRecheck ? `<p class="hint">${showRequest
+      ? `Request access sends your email to the owner — it
+        arrives in his 👥 Sharing window under ⏳ Waiting
+        approval. After he approves, this page opens by itself.`
+      : vStatus === "approved"
+        ? `✓ This email is approved — you do not need to
+          request again. This page re-checks by itself.`
+        : vStatus === "waiting"
+          ? `⏳ Waiting for the owner to approve — this page
+            re-checks by itself.`
+          : `This page re-checks by itself.`}</p>
       <div class="share-auth-actions">
-      <button type="button" class="btn btn-small btn-primary"
-        data-share-request>Request access</button>
-      <button type="button" class="btn btn-small"
-        data-share-recheck>↻ Check again</button></div>` : ""}
+      ${showRequest ? `<button type="button"
+        class="btn btn-small btn-primary"
+        data-share-request>Request access</button>` : ""}
+      ${showRecheck ? `<button type="button" class="btn btn-small"
+        data-share-recheck>↻ Check again</button>` : ""}</div>` : ""}
     <div class="share-auth-actions">
       <button type="button" class="btn btn-small" data-share-face>Set up Face ID</button>
       <button type="button" class="btn btn-small btn-ghost" data-share-pin>Set PIN</button>
@@ -17498,6 +17558,8 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
     "click", async () => {
       try { await fb?.auth?.currentUser?.reload();
         await fb?.auth?.currentUser?.getIdToken(true); } catch (e) {}
+      loanShareAccessForceNext = true;
+      loanShareApprovedRetry = 0;
       loanShareViewerKey = ""; loanShareViewerBoot();
     });
   const reqBtn = box.querySelector("[data-share-request]");
@@ -17519,8 +17581,15 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         tabs: { groceries: false, loan: true, dashboard: true },
         status: "pending", createdAt: Date.now() });
       toast("Request sent ✓ — owner approves in 👥 Sharing → ⏳ Waiting approval");
-      reqBtn.textContent = "Waiting approval…";
-      reqBtn.disabled = true;
+      // v304: now waiting — the Request button goes away.
+      loanShareViewerAccess = { email: normEmail(u.email),
+        status: "waiting", tabs: cleanAccessTabs(null),
+        familyId, ownerUid, checked: true, at: Date.now() };
+      renderLoanShareViewer([], null,
+        "⏳ Your request is waiting — the owner approves it " +
+        "in 👥 Sharing → ⏳ Waiting approval. This page " +
+        "re-checks by itself; or tap Check again.",
+        "", null, { loan: false, dashboard: false });
     } catch (e) { console.error(e);
       toast(e?.code === "permission-denied"
         ? "Request could not send — sign in with your email, then try again."
@@ -17536,6 +17605,8 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
   box.querySelector("[data-share-signout]")?.addEventListener("click", async () => {
     setQuickUnlocked(null);
     loanShareViewerLast = null;
+    loanShareViewerAccess = null;
+    loanShareApprovedRetry = 0;
     try { await fb.authMod.signOut(fb.auth); } catch (e) {}
     location.reload();
   });
@@ -17610,59 +17681,183 @@ async function loanShareViewerRefreshFromServer() {
     const rows = loanShareViewerRows(d.rows);
     const shared = loanShareSharedClean(d.shared);
     const tabs = loanShareTabsForDoc(d);
+    if (!tabs.loan && !tabs.dashboard) {
+      // Approval removed / Groceries only: close the tabs.
+      loanShareViewerLast = null;
+      renderLoanShareViewer([], d.updatedAt,
+        loanShareAccessMessage(authCurrentUser,
+          loanShareViewerAccess, null),
+        "", null, tabs);
+      return;
+    }
+    loanShareMarkViewerApproved(d, tabs);
     loanShareViewerLast = { token, rows,
       note: d.note, shared, updatedAt: d.updatedAt, tabs };
     renderLoanShareViewer(rows, d.updatedAt, null, d.note,
       shared, tabs);
   } catch (e) { /* listener / next tick retries */ }
 }
-// v301: when the link denies a signed-in person, check
-// THEIR OWN grant/request so the message is exact:
-// Groceries only (open the app), waiting, or rejected.
-async function loanShareDeniedMessage(u, fallback) {
+// v304: read the viewer's OWN approval from their access
+// grant — the owner adding/approving the email IS the
+// approval. Before, the viewer only trusted the copy of
+// allowedEmails/accessByEmail inside the shared doc, which
+// the owner's device had to sync; when that copy was stale
+// an approved person was told "not approved" and shown
+// Request access again inside, after logging in.
+// Rules now also allow the shared doc get from the grant
+// itself, so one login with the approved email opens it.
+async function loanShareFetchOwnAccess(u, familyId, ownerUid) {
+  const email = normEmail(u?.email);
+  const base = { email, tabs: cleanAccessTabs(null),
+    familyId: familyId || "", ownerUid: ownerUid || "",
+    checked: false, at: Date.now() };
+  if (!email) return { ...base, status: "none", checked: true };
+  // Short cache: focus/visibility re-boots must not burn
+  // quota re-reading the same grant; Check again forces.
+  const cached = loanShareViewerAccess;
+  if (!loanShareAccessForceNext && cached?.checked &&
+      cached.email === email &&
+      (cached.familyId || "") === (familyId || "") &&
+      Date.now() - (cached.at || 0) < 20000)
+    return cached;
+  loanShareAccessForceNext = false;
   try {
-    const { collection, query, where, getDocs, doc, getDoc } = fb.fsMod;
-    const snap = await getDocs(query(collection(fb.db, "accessGrants"),
-      where("email", "==", normEmail(u.email))));
-    const grant = snap.docs.map((d) => d.data())
-      .find((g) => g.active !== false);
+    const { collection, query, where, getDocs, doc, getDoc } =
+      fb.fsMod;
+    const snap = await getDocs(query(
+      collection(fb.db, "accessGrants"),
+      where("email", "==", email)));
+    const grants = snap.docs.map((d) => d.data())
+      .filter((g) => g.active !== false);
+    // This link's family first, then its owner; a grant
+    // for a different family never opens this link.
+    const grant = (familyId
+        ? grants.find((g) => g.familyId === familyId)
+        : null) ||
+      (ownerUid
+        ? grants.find((g) => g.ownerUid === ownerUid &&
+            (!familyId || g.familyId === familyId))
+        : null) ||
+      (!familyId && !ownerUid
+        ? grants.find((g) => g.tabs?.loan || g.tabs?.dashboard) ||
+          grants[0]
+        : null);
     if (grant) {
-      const t = cleanAccessTabs(grant.tabs);
-      if (t.groceries && !t.loan && !t.dashboard)
-        return "Your email (" + u.email + ") is approved for " +
-          "🛒 Groceries only — tap “Open my app” below and sign in " +
-          "with this email. Loan/Dashboard are not approved for you.";
-      if (t.loan || t.dashboard)
-        return "Your email (" + u.email + ") IS approved (" +
-          accessTabsSummary(t) + ") — the link is updating. " +
-          "Tap Check again in a moment.";
+      const tabs = cleanAccessTabs(grant.tabs);
+      return { ...base, tabs, checked: true,
+        familyId: grant.familyId || familyId || "",
+        ownerUid: grant.ownerUid || ownerUid || "",
+        status: tabs.loan || tabs.dashboard ? "approved"
+          : tabs.groceries ? "groceries" : "none" };
     }
-    const q = new URLSearchParams(location.search);
-    const familyId = q.get("family") || "";
     if (familyId) {
       const req = await getDoc(doc(fb.db, "accessRequests",
         u.uid + "__" + familyId));
       if (req.exists()) {
         const st = req.data().status;
         if (st === "pending")
-          return "⏳ Your request is waiting — the owner approves it " +
-            "in 👥 Sharing → ⏳ Waiting approval. This page re-checks " +
-            "by itself; or tap Check again.";
+          return { ...base, status: "waiting", checked: true };
         if (st === "approved")
-          return "✓ Approved — tap Check again to open your tabs.";
+          return { ...base, status: "approved", checked: true,
+            tabs: { groceries: false, loan: true,
+              dashboard: true } };
         if (st === "rejected")
-          return "Your request was not approved. You can request again.";
+          return { ...base, status: "rejected", checked: true };
       }
     }
-  } catch (e) { console.warn("share denied check", e); }
-  return fallback;
+    return { ...base, status: "none", checked: true };
+  } catch (e) {
+    console.warn("share own access", e);
+    return { ...base, status: "unknown" };
+  }
+}
+function loanShareAccessMessage(u, access, fallback) {
+  const email = u?.email || access?.email || "";
+  const t = cleanAccessTabs(access?.tabs);
+  switch (access?.status) {
+    case "approved":
+      return "✓ Approved email: " + email + " (" +
+        accessTabsSummary(t) + ") — opening your tabs… " +
+        "You do not need to request again.";
+    case "groceries":
+      return "✓ Approved email: " + email + " is approved " +
+        "for 🛒 Groceries only — tap “Open my app” below " +
+        "and sign in with this email. Loan/Dashboard are " +
+        "not approved for you.";
+    case "waiting":
+      return "⏳ Your request is waiting — the owner " +
+        "approves it in 👥 Sharing → ⏳ Waiting approval. " +
+        "This page re-checks by itself; or tap Check again.";
+    case "rejected":
+      return "Your request was not approved. " +
+        "You can request again.";
+    case "checking":
+      return "Checking your approved email…";
+    default:
+      return fallback ||
+        ("Your email (" + email + ") is not approved for " +
+         "Loan or Dashboard yet. Request access or ask " +
+         "the owner to add this exact email.");
+  }
+}
+// v301/v304: exact denied message from the viewer's own
+// grant/request — approved people never see Request again.
+async function loanShareDeniedMessage(u, fallback) {
+  const q = new URLSearchParams(location.search);
+  const access = await loanShareFetchOwnAccess(u,
+    q.get("family") || "", q.get("owner") || "");
+  if (access.checked) loanShareViewerAccess = access;
+  return loanShareAccessMessage(u, access, fallback);
+}
+function loanShareMarkViewerApproved(d, tabs) {
+  const u = authCurrentUser;
+  if (!u) return;
+  loanShareApprovedRetry = 0;
+  if (d?.ownerUid === u.uid) {
+    loanShareViewerAccess = { email: normEmail(u.email),
+      status: "owner", tabs: cleanAccessTabs(tabs),
+      familyId: d.familyId || "", ownerUid: d.ownerUid,
+      checked: true, at: Date.now() };
+  } else if (loanShareViewerAccess?.email ===
+        normEmail(u.email) &&
+      loanShareViewerAccess.status !== "approved") {
+    // Opened from the shared-doc copy while the grant read
+    // was unknown — still show the approved email inside.
+    loanShareViewerAccess = { email: normEmail(u.email),
+      status: "approved", tabs: cleanAccessTabs(tabs),
+      familyId: d?.familyId || "", ownerUid: d?.ownerUid || "",
+      checked: false, at: Date.now() };
+  }
 }
 function loanShareTabsForDoc(d) {
   const u = authCurrentUser;
   if (!u) return { loan: false, dashboard: false };
   if (d?.ownerUid === u.uid) return { loan: true, dashboard: true };
+  // v304: the owner's grant is the truth for this email —
+  // it opens the tabs even if the shared-doc copy is stale,
+  // and removing the grant closes them at once.
+  const a = loanShareViewerAccess;
+  if (a?.checked && a.email === normEmail(u.email) &&
+      (!a.familyId || !d?.familyId ||
+        a.familyId === d.familyId))
+    return { loan: !!a.tabs?.loan,
+      dashboard: !!a.tabs?.dashboard };
   const t = d?.accessByEmail?.[normEmail(u.email)];
   return cleanAccessTabs(t);
+}
+// Approved but the doc read was still denied (rules copy
+// not published yet / link copy stale): re-check by itself
+// a few times — never ask them to request again.
+function loanShareRetryApproved() {
+  if (loanShareViewerAccess?.status !== "approved") return;
+  if (loanShareApprovedRetry >= 6) return;
+  if (loanShareApprovedRetryTimer) return;
+  loanShareApprovedRetry++;
+  loanShareApprovedRetryTimer = setTimeout(() => {
+    loanShareApprovedRetryTimer = null;
+    loanShareViewerKey = "";
+    loanShareViewerBoot();
+  }, 5000);
 }
 function loanShareViewerBoot() {
   if (new URLSearchParams(location.search).get("signin")) {
@@ -17737,12 +17932,13 @@ function loanShareViewerBoot() {
     return true;
   }
   renderLoanShareViewer([], null, "Loading…");
-  ensureFirebaseReady().then(() => {
+  ensureFirebaseReady().then(async () => {
     const u = fb.auth.currentUser || authCurrentUser;
     if (!u) {
       // Approved person signs in / signs up with the email
       // the owner added and sets their own password.
       // v302: no verification email.
+      loanShareViewerAccess = null;
       const box = $("#loan-share-view"); if (box) box.hidden = true;
       delete document.documentElement.dataset.shareView;
       showLogin();
@@ -17760,46 +17956,79 @@ function loanShareViewerBoot() {
       });
       return;
     }
+    // v304: one login — read THIS email's approval from
+    // the owner's grant first, then open the shared doc.
+    // The approved email shows inside; Request access is
+    // never shown to an already-approved person again.
+    const q = new URLSearchParams(location.search);
+    const familyId = q.get("family") || "";
+    const ownerUid = q.get("owner") || "";
+    const access = await loanShareFetchOwnAccess(u,
+      familyId, ownerUid);
+    if (access.checked || !loanShareViewerAccess ||
+        loanShareViewerAccess.email !== access.email)
+      loanShareViewerAccess = access;
     const ref = fb.fsMod.doc(fb.db, "loanShares", token);
     if (loanShareViewerUnsub) {
       try { loanShareViewerUnsub(); } catch (e) {}
       loanShareViewerUnsub = null;
     }
-    loanShareViewerUnsub = fb.fsMod.onSnapshot(ref, (snap) => {
+    const processSnap = async (snap) => {
       const d = snap.exists() ? snap.data() : null;
       if (!d || d.active !== true) {
+        loanShareViewerLast = null;
         renderLoanShareViewer([], null,
           "This link has been stopped.");
         return;
       }
+      // Old link with no family in the URL: re-read the
+      // grant for THIS doc's family before deciding tabs.
+      if (d.familyId && d.ownerUid !== u.uid &&
+          loanShareViewerAccess?.checked &&
+          loanShareViewerAccess.familyId &&
+          loanShareViewerAccess.familyId !== d.familyId) {
+        const a2 = await loanShareFetchOwnAccess(u,
+          d.familyId, d.ownerUid || "");
+        if (a2.checked) loanShareViewerAccess = a2;
+      }
       const tabs = loanShareTabsForDoc(d);
       if (!tabs.loan && !tabs.dashboard) {
-        const fbMsg = "Your email (" + (u.email || "") + ") is not approved for Loan or Dashboard yet. Request access or ask the owner to add this exact email.";
-        renderLoanShareViewer([], d.updatedAt, fbMsg, "", null, tabs);
-        void loanShareDeniedMessage(u, fbMsg).then((m) => {
-          if (m !== fbMsg) renderLoanShareViewer([], d.updatedAt,
-            m, "", null, tabs);
-        });
+        loanShareViewerLast = null;
+        renderLoanShareViewer([], d.updatedAt,
+          loanShareAccessMessage(u, loanShareViewerAccess,
+            null), "", null, tabs);
+        loanShareRetryApproved();
         return;
       }
+      loanShareMarkViewerApproved(d, tabs);
       const rows = loanShareViewerRows(d.rows);
       const shared = loanShareSharedClean(d.shared);
       loanShareViewerLast = { token, rows,
         note: d.note, shared, updatedAt: d.updatedAt, tabs };
       renderLoanShareViewer(rows, d.updatedAt, null, d.note,
         shared, tabs);
-    }, (err) => {
+    };
+    loanShareViewerUnsub = fb.fsMod.onSnapshot(ref,
+      (snap) => { void processSnap(snap); }, (err) => {
       console.error("loan share view", err);
       const denied = err?.code === "permission-denied";
+      loanShareViewerLast = null;
       const fbMsg = denied
         ? "Your email (" + (u.email || "") + ") is not approved yet. Request access or ask the owner to add this exact email."
         : "Could not load this summary — check connection.";
-      renderLoanShareViewer([], null, fbMsg,
+      // Approved email: say so, no Request button, and
+      // re-check by itself until the doc opens.
+      renderLoanShareViewer([], null,
+        denied ? loanShareAccessMessage(u,
+            loanShareViewerAccess, fbMsg) : fbMsg,
         "", null, { loan: false, dashboard: false });
-      if (denied) void loanShareDeniedMessage(u, fbMsg).then((m) => {
-        if (m !== fbMsg) renderLoanShareViewer([], null, m,
-          "", null, { loan: false, dashboard: false });
-      });
+      if (denied) {
+        loanShareRetryApproved();
+        if (!loanShareViewerAccess?.checked)
+          void loanShareDeniedMessage(u, fbMsg).then((m) =>
+            renderLoanShareViewer([], null, m,
+              "", null, { loan: false, dashboard: false }));
+      }
     });
   }).catch((err) => {
     console.error("loan share view", err);

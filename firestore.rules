@@ -259,17 +259,28 @@ service cloud.firestore {
             || resource.data.uid == request.auth.uid);
     }
 
-    // v250/v299/v302: Loan/Dashboard shared summary link.
-    // Anyone WITH the token AND an owner-approved email can
-    // GET that one summary doc. No listing. Only the
-    // workspace owner creates/updates/deletes it.
+    // v250/v299/v302/v304: Loan/Dashboard shared summary
+    // link. Anyone WITH the token AND an owner-approved
+    // email can GET that one summary doc. No listing. Only
+    // the workspace owner creates/updates/deletes it.
     match /loanShares/{token} {
-      // Approved-email only: owner, or a signed-in email the
-      // owner added for Loan/Dashboard. No verification email.
+      // Approved-email only: owner, a signed-in email in
+      // the doc copy, OR — v304, the approval itself — a
+      // signed-in email with an active Loan/Dashboard grant
+      // for this family. The grant opens the link even if
+      // the owner's device has not synced the doc copy yet,
+      // so an approved person is never asked to request
+      // access again after logging in. No verification email.
       allow get: if signedIn() && resource.data.active == true
         && (resource.data.ownerUid == request.auth.uid
             || (hasAuthEmail()
-                && authEmail() in resource.data.get('allowedEmails', [])));
+                && (authEmail().lower()
+                      in resource.data.get('allowedEmails', [])
+                    || (exists(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower()))
+                        && get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.active == true
+                        && get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.email == authEmail().lower()
+                        && (get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.loan == true
+                            || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.dashboard == true)))));
       allow list: if false;
       allow create: if signedIn()
         && token.size() >= 18
