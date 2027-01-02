@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v295";
+const APP_VERSION = "v296";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -15269,6 +15269,12 @@ function loanGoldBarHtml(name, gold, opts = {}) {
 // summary cards + active list, Bank inside. Still NO
 // expense details: no categories, no items are ever put
 // in the shared doc, only totals. Loan rows/note as before.
+// v296: shared Dashboard = his SAME owner Dashboard
+// (hero + In hand/Tally/net, alerts, KPIs, Money cash
+// flow, Last 6 months graph, End Balance Budget monthly,
+// Loan, Bank) EXCEPT: no expense items (no "Where money
+// went" categories) and no Groceries / Petrol cards (nor
+// their alerts). Only totals ever enter the shared doc.
 function loanShareSharedData(all) {
   const monthsAll = all || computeAllMonths();
   const cur = currentMonthKey();
@@ -15286,7 +15292,26 @@ function loanShareSharedData(all) {
       actualStarting: round2(c[2]?.actual || 0),
       actualIncome: round2(c[3]?.actual || 0),
       actualExpense: round2(c[4]?.actual || 0),
-      actualEndBalance: round2(c[5]?.actual || 0) };
+      actualEndBalance: round2(c[5]?.actual || 0),
+      // v296: same-Dashboard extras — Budget Adjustment
+      // variance + pending state, and the adjustment
+      // arriving from the previous month (alert). Totals
+      // only, still no expense item/category detail.
+      adjCarry: round2((c[5]?.actual || 0) -
+        (c[5]?.budget || 0)),
+      adjPending: !isAdjustmentConfirmed(k) &&
+        !isFutureMonth(k),
+      prevAdjCarry: (() => {
+        const pk = shiftMonth(k, -1), pe = monthsAll[pk]?.comp[5];
+        return pe && !isFutureMonth(pk)
+          ? round2((pe.actual || 0) - (pe.budget || 0)) : null;
+      })(),
+      prevAdjPending: (() => {
+        const pk = shiftMonth(k, -1);
+        return monthsAll[pk] && !isFutureMonth(pk)
+          ? !isAdjustmentConfirmed(pk) : null;
+      })(),
+      prevMonthLabel: planLabel(shiftMonth(k, -1)) };
   });
   // v294: same Last 6 months graph as owner Dashboard —
   // Actual Income/Expenses bars, Actual End line, B/A End.
@@ -15325,7 +15350,25 @@ function loanShareSharedData(all) {
       totalInHand: round2(inHandTotal() || 0),
       rate: round2(slRate()) };
   }
-  return { dashboard: { month: cur, months, trend, loan }, bank };
+  // v296: Tally for the same hero/Bank (bank in hand vs
+  // recorded Actual) — same maths as tallyVariance(),
+  // reusing monthsAll. Null until accounts are ready.
+  let tally = null;
+  if (accountsReady()) {
+    let ends = 0;
+    for (const k of availableMoneyMonths())
+      if (/^\d{4}-\d{2}$/.test(k) && k >= cur)
+        ends += monthsAll[k]?.comp[5]?.actual || 0;
+    if (!isFutureMonth(prev) && monthsAll[prev] &&
+        !isAdjustmentConfirmed(prev) &&
+        !state.monthPlans[cur]?.startingOverride) {
+      const pe = monthsAll[prev].comp[5] || {};
+      ends += (pe.actual || 0) - (pe.budget || 0);
+    }
+    tally = round2(inHandTotal() - ends);
+  }
+  return { dashboard: { month: cur, months, trend, loan,
+    tally }, bank };
 }
 // Viewer-side clean: only Budget/Actual TOTALS, trend
 // totals, loan summary totals / bank balances can ever
@@ -15353,7 +15396,17 @@ function loanShareSharedClean(raw) {
         actualExpense: m.actualExpense == null
           ? null : num(m.actualExpense),
         actualEndBalance: m.actualEndBalance == null
-          ? null : num(m.actualEndBalance) }));
+          ? null : num(m.actualEndBalance),
+        // v296: null on an old doc — never a fake state.
+        adjCarry: m.adjCarry == null ? null : num(m.adjCarry),
+        adjPending: m.adjPending == null
+          ? null : !!m.adjPending,
+        prevAdjCarry: m.prevAdjCarry == null
+          ? null : num(m.prevAdjCarry),
+        prevAdjPending: m.prevAdjPending == null
+          ? null : !!m.prevAdjPending,
+        prevMonthLabel: String(m.prevMonthLabel || "")
+          .slice(0, 30) }));
     const trend = Array.isArray(d.trend) ? d.trend.slice(0, 6)
       .filter((m) => m && /^\d{4}-\d{2}$/.test(m.month || ""))
       .map((m) => ({ month: m.month,
@@ -15378,7 +15431,8 @@ function loanShareSharedClean(raw) {
       : null;
     if (months.length) dashboard = {
       month: /^\d{4}-\d{2}$/.test(d.month || "")
-        ? d.month : months[0].month, months, trend, loan };
+        ? d.month : months[0].month, months, trend, loan,
+      tally: d.tally == null ? null : num(d.tally) };
   }
   const b = raw.bank;
   if (b && Array.isArray(b.accounts)) {
@@ -15402,7 +15456,7 @@ function loanShareTrendHtml(trend) {
     inc: m.income, exp: m.expense, end: m.endBalance,
     endB: m.budgetEndBalance })));
 }
-function loanShareLoanHtml(shared, rows) {
+function loanShareLoanHtml(shared, rows, bare = false) {
   const L = shared?.dashboard?.loan;
   const active = Array.isArray(rows) ? rows : [];
   const cards = L ? loanDashCardsHtml({
@@ -15424,11 +15478,37 @@ function loanShareLoanHtml(shared, rows) {
           : r.pending < -0.004
             ? `Balance ${mnySigned(r.pending)} to settle`
             : r.gold ? "Cash — · 🪙 Gold separate"
-            : "Planned ahead"}</span>`).join("")}</div>` : "";
+            : "Planned ahead"}${r.taken
+            ? ` · Taken ${mny(r.taken.amount)} ${esc(r.taken.date || r.taken.monthLabel)}` : ""}${r.given
+            ? ` · Given ${mny(r.given.amount)} ${esc(r.given.date || r.given.monthLabel)}` : ""}</span>${loanGoldBarHtml(r.name, r.gold)}`).join("")}</div>` : "";
+  // v296: Projected list like owner Dashboard, from the
+  // shared rows' planned settle month(s).
+  const projected = active.flatMap((r) =>
+    (r.plannedList?.length ? r.plannedList
+      : r.planned ? [r.planned] : [])
+      .map((x) => ({ name: r.name, amount: x.amount,
+        monthLabel: x.monthLabel })));
+  const projHtml = projected.length
+    ? `<div class="loan-dash-list">
+      <strong>Projected</strong>${projected.map((r) =>
+        `<span>${esc(r.name)} · ${esc(r.monthLabel)} · ${
+          mnySigned(r.amount)}</span>`).join("")}</div>` : "";
+  const body = `<div class="loan-dashboard">
+    <div class="section-label">📊 My Loan summary</div>
+    ${cards}${list}${projHtml}</div>`;
+  if (bare) return body;
   return `<div class="share-bank-section">
     <div class="share-sum-head">🤝 Loan</div>
-    ${cards}${list}</div>`;
+    ${body}</div>`;
 }
+// v296: shared Dashboard = his SAME owner Dashboard,
+// presented the same way (hero, alerts, KPIs, Money
+// Budget -> Actual cash flow, Last 6 months graph, End
+// Balance Budget monthly, Loan, Bank) — EXCEPT no
+// expense items (no "Where money went" categories) and
+// no Groceries / Petrol cards or alerts. View only:
+// card heads are static (no Open), month chips only
+// change the shared month shown.
 function loanShareDashboardHtml(shared, rows) {
   const d = shared?.dashboard;
   if (!d?.months?.length)
@@ -15439,82 +15519,185 @@ function loanShareDashboardHtml(shared, rows) {
       m.month === loanShareViewerMonth) ||
     d.months.find((m) => m.month === d.month) || d.months[0];
   const hasActual = sel.actualEndBalance != null;
-  const row = (label, val, cls = "", strong = false) =>
-    `<div class="share-sum-row${strong ? " total" : ""}">
-      <span>${label}</span><strong class="${cls}">${
-      mny(val)}</strong></div>`;
-  const flow = (tag, start, inc, exp, end) =>
-    `<div class="share-flow-tag">${tag}</div>
-     ${row("Starting balance", start)}
-     ${row("+ Income", inc, "pos")}
-     ${row("− Expense", exp, "neg")}
-     ${row("= End Balance", end, end < 0 ? "neg" : "", true)}`;
-  const diff = hasActual
-    ? round2(sel.actualEndBalance - sel.endBalance) : 0;
+  const startB = sel.starting, incB = sel.income;
+  const expB = sel.expense, endB = sel.endBalance;
+  const startA = sel.actualStarting || 0;
+  const incA = sel.actualIncome || 0;
+  const expA = sel.actualExpense || 0;
+  const endA = sel.actualEndBalance || 0;
+  const netB = incB - expB, net = incA - expA;
+  const tally = d.tally == null ? null : d.tally;
+  const inHand = shared?.bank ? shared.bank.totalInHand : null;
+  const isCurMonth = sel.month === d.month;
+  const now = new Date();
+  const daysInMonth = new Date(Number(sel.month.slice(0, 4)),
+    Number(sel.month.slice(5)), 0).getDate();
+  const dayNo = isCurMonth
+    ? Math.min(now.getDate(), daysInMonth)
+    : sel.month < d.month ? daysInMonth : 0;
+  const daysLeft = isCurMonth
+    ? Math.max(1, daysInMonth - dayNo + 1) : daysInMonth;
+  const monthPct = Math.round(dayNo / daysInMonth * 100);
+  const pct = (a, b) => b > 0
+    ? Math.max(0, Math.min(100, Math.round(a / b * 100))) : 0;
+  const bar = (a, b, cls = "") => b > 0
+    ? `<div class="dash-bar"><span class="${cls} ${a > b ? "over" : ""}"
+        style="width:${pct(a, b)}%"></span></div>` : "";
+  const stat = (label, value, sub = "", cls = "") =>
+    `<div class="dash-stat"><span>${label}</span>
+      <strong class="${cls}">${value}</strong>${
+      sub ? `<small>${sub}</small>` : ""}</div>`;
+  const card = (title, body, cls = "") =>
+    `<section class="dash-card ${cls}">
+      <div class="dash-card-head static"><span>${title}</span></div>
+      ${body}</section>`;
+
+  // Alerts like owner Dashboard, minus Groceries/Petrol.
+  const forecastRows = d.months.map((m) => ({
+    k: m.month, v: m.endBalance, a: m.actualEndBalance }));
+  const lowest = forecastRows.slice(1).reduce((lo, r) =>
+    !lo || r.v < lo.v ? r : lo, null);
+  const alerts = [];
+  if (tally != null && Math.abs(tally) > 0.004)
+    alerts.push({ cls: "bad",
+      text: `⚖️ Tally ${mnySigned(tally)} — unrecorded ${tally < 0 ? "expense" : "income"}` });
+  if (sel.prevAdjPending && sel.prevAdjCarry != null &&
+      Math.abs(sel.prevAdjCarry) > 0.004)
+    alerts.push({ cls: "warn",
+      text: `⏳ ${esc(sel.prevMonthLabel)} adjustment ${mnySigned(sel.prevAdjCarry)} — freeze in Money` });
+  if ((d.loan?.toAdjust || 0) > 0.004)
+    alerts.push({ cls: "warn",
+      text: `🤝 Loan to adjust in expense ${mny(d.loan.toAdjust)}` });
+  if (lowest && lowest.v < 0)
+    alerts.push({ cls: "bad",
+      text: `📉 Forecast low ${esc(planLabel(lowest.k))} ${mny(lowest.v)}` });
+  else if (lowest && lowest.v < endB * 0.35 && endB > 0)
+    alerts.push({ cls: "warn",
+      text: `📉 Forecast dip ${esc(planLabel(lowest.k))} ${mny(lowest.v)}` });
+  const alertsHtml = alerts.length
+    ? `<div class="dash-alerts">${alerts.map((a) =>
+        `<span class="dash-alert ${a.cls}">${a.text}</span>`).join("")}</div>`
+    : tally != null
+      ? `<div class="dash-alerts"><span class="dash-alert ok">✓ All clear</span></div>`
+      : "";
+
+  const flowRow = (tag, cls, start, inc, exp, end) =>
+    `<div class="dash-flow-row ${cls}">
+      <span class="dash-flow-tag">${tag}</span>
+      <div class="dash-flow">
+        <div><span>Starting</span><strong>${mny(start)}</strong></div><b>+</b>
+        <div><span>Income</span><strong class="pos">${mny(inc)}</strong></div><b>−</b>
+        <div><span>Expenses</span><strong class="neg">${mny(exp)}</strong></div><b>=</b>
+        <div class="dash-flow-end"><span>End Balance</span><strong>${mny(end)}</strong></div>
+      </div></div>`;
+  const flow = flowRow("1 · Budget", "budget",
+      startB, incB, expB, endB)
+    + (hasActual
+      ? flowRow("2 · Actual", "actual", startA, incA, expA, endA)
+        + `<div class="dash-row"><span>Actual − Budget · End</span>
+            <strong class="${endA >= endB ? "pos" : "neg"}">${mnySigned(endA - endB)}</strong></div>`
+      : `<p class="hint">Actual updating…</p>`);
   const trend = d.trend || [];
-  return `<div class="share-sum-head">📊 Dashboard</div>
-    <p class="hint">${esc(sel.monthLabel)} · Budget → Actual</p>
-    <div class="share-dash-hero">
-      <div><span>1 · Budget End</span>
-        <strong>${mny(sel.endBalance)}</strong></div>
-      <div><span>2 · Actual End</span>
-        <strong>${hasActual
-          ? mny(sel.actualEndBalance) : "—"}</strong></div>
+  const forecast = forecastRows.map((r) =>
+    `<button type="button" class="dash-chip ${r.k === sel.month ? "selected" : lowest && r.k === lowest.k ? "low" : ""}"
+      data-share-month="${esc(r.k)}"><span>${r.k === d.months[0].month && r.k < d.month ? "◀ " : r.k === d.month ? "📍 " : ""}${esc(planLabel(r.k))}</span>
+      <strong class="${r.v < 0 ? "neg" : ""}">B ${mny(r.v)}</strong>
+      <small>${r.k > d.month ? "Budget End" :
+        r.a != null ? "Actual " + mny(r.a) : ""}</small></button>`).join("");
+
+  return `<div class="dashboard share-dashboard">
+    <div class="dash-hero">
+      <div class="dash-hero-main">
+        <span>📊 Dashboard · ${esc(sel.monthLabel)}${isCurMonth ? ` · day ${dayNo}/${daysInMonth}` : ""}</span>
+        <span>1 · Budget End Balance</span>
+        <strong class="dash-hero-budget">${mny(endB)} <small>SAR</small></strong>
+        <span>2 · Actual End Balance</span>
+        <strong>${hasActual ? mny(endA) : "—"} <small>SAR</small></strong>
+        ${hasActual ? `<small>Actual − Budget · <b class="${endA >= endB ? "pos" : "neg"}">${mnySigned(endA - endB)}</b></small>` : ""}
+        <div class="dash-monthbar"><span style="width:${monthPct}%"></span></div>
+        ${isCurMonth ? `<small>Month ${monthPct}% · ${daysLeft} day${daysLeft === 1 ? "" : "s"} left</small>` : ""}
+      </div>
+      <div class="dash-hero-side">
+        <span>💵 In hand</span>
+        <strong>${inHand == null ? "—" : mny(inHand)}</strong>
+        <span>⚖️ Tally</span>
+        <strong class="${tally && Math.abs(tally) > 0.004
+          ? (tally < 0 ? "neg" : "pos") : ""}">${
+          tally == null ? "—"
+            : Math.abs(tally) <= 0.004 ? "0.00 ✓" : mnySigned(tally)}</strong>
+        <span>Budget net</span>
+        <strong class="${netB < 0 ? "neg" : "pos"}">${mnySigned(netB)}</strong>
+        <span>Actual net</span>
+        <strong class="${hasActual && net < 0 ? "neg" : "pos"}">${hasActual ? mnySigned(net) : "—"}</strong>
+      </div>
     </div>
-    ${hasActual ? `<p class="hint">Actual − Budget ·
-      <b class="${diff >= 0 ? "pos" : "neg"}">${
-      mnySigned(diff)}</b></p>` : ""}
-    <div class="share-sum-label">💰 Cash flow</div>
-    ${flow("1 · Budget", sel.starting, sel.income,
-      sel.expense, sel.endBalance)}
-    ${hasActual ? flow("2 · Actual", sel.actualStarting,
-      sel.actualIncome, sel.actualExpense,
-      sel.actualEndBalance)
-      : `<p class="hint">Actual updating…</p>`}
-    <div class="share-sum-label">📈 Last 6 months ·
-      Budget → Actual${trend.length
-        ? ` · ${esc(trend[0].monthLabel)} → ${
-          esc(trend[trend.length - 1].monthLabel)}` : ""}</div>
-    ${loanShareTrendHtml(trend)}
-    <div class="share-sum-label">End Balance · Budget monthly</div>
-    <div class="share-months">${d.months.map((m) =>
-      `<button type="button" class="share-month${
-        m.month === sel.month ? " selected" : ""}"
-        data-share-month="${esc(m.month)}">
-        <span>${m.month === d.month ? "📍 " : ""}${
-          esc(m.monthLabel)}</span>
-        <strong class="${m.endBalance < 0 ? "neg" : ""}">B ${
-          mny(m.endBalance)}</strong>
-        <small>${m.month > d.month
-          ? "Budget End"
-          : m.actualEndBalance != null
-            ? "A " + mny(m.actualEndBalance) : ""}</small>
-        </button>`).join("")}
+    ${alertsHtml}
+    <div class="dash-kpis">
+      ${stat("Starting · Budget", mny(startB),
+        hasActual ? `Actual ${mny(startA)}` : "")}
+      ${stat("Income · Budget", mny(incB),
+        hasActual ? `Actual ${mny(incA)}` : "", "pos")}
+      ${stat("Expenses · Budget", mny(expB),
+        hasActual
+          ? `Actual ${mny(expA)} · ${pct(expA, expB)}% used` : "",
+        "neg")}
+      ${stat("End · Budget", mny(endB),
+        hasActual
+          ? `Actual ${mny(endA)} · ${mnySigned(endA - endB)}` : "",
+        endA >= endB ? "pos" : "neg")}
     </div>
-    ${loanShareLoanHtml(shared, rows)}
-    ${loanShareBankHtml(shared)}`;
+    ${card("💰 Money — Budget → Actual cash flow", `
+      ${flow}
+      ${hasActual ? bar(expA, expB, "expenses") : ""}
+      ${hasActual ? `<div class="dash-row"><span>Expenses · Budget → Actual</span>
+        <strong>${mny(expB)} → ${mny(expA)} · ${pct(expA, expB)}% · month ${monthPct}%</strong></div>
+      <div class="dash-row"><span>Budget left</span>
+        <strong class="${expB - expA < 0 ? "neg" : "pos"}">${mny(expB - expA)}${isCurMonth ? ` · ${daysLeft} days left` : ""}</strong></div>` : ""}
+      ${sel.adjCarry != null ? `<div class="dash-row"><span>Budget Adjustment (variance)</span>
+        <strong>${mnySigned(sel.adjCarry)} ${sel.adjPending ? "⏳ pending" : "✓ frozen"}</strong></div>` : ""}`)}
+    <section class="dash-card">
+      <div class="dash-card-head static"><span>📈 Last 6 months · Budget → Actual</span>
+        <span class="dash-open">${trend.length
+          ? `${esc(trend[0].monthLabel)} → ${esc(trend[trend.length - 1].monthLabel)}` : ""}</span></div>
+      ${loanShareTrendHtml(trend)}
+      <div class="dash-label">End Balance · Budget monthly · B = Budget End</div>
+      <div class="dash-chips">${forecast}</div>
+      ${lowest ? `<div class="dash-row"><span>Lowest forecast</span>
+        <strong class="${lowest.v < 0 ? "neg" : ""}">${esc(planLabel(lowest.k))} · ${mny(lowest.v)}</strong></div>` : ""}
+    </section>
+    <section class="dash-card dash-loan">
+      <div class="dash-card-head static"><span>🤝 Loan</span></div>
+      ${loanShareLoanHtml(shared, rows, true)}
+    </section>
+    ${loanShareBankHtml(shared, tally)}
+  </div>`;
 }
-function loanShareBankHtml(shared) {
+function loanShareBankHtml(shared, tally = null) {
   const b = shared?.bank;
   if (!b?.accounts?.length)
-    return `<div class="share-bank-section">
-      <div class="share-sum-head">🏦 Bank</div>
-      <p class="hint">Bank updating…</p></div>`;
-  return `<div class="share-bank-section">
-    <div class="share-sum-head">🏦 Bank</div>
-    ${b.accounts.map((a) =>
-      `<div class="share-sum-row"><span>${esc(a.emoji)} ${
-        esc(a.name)}</span><strong class="${
-        a.balance < 0 ? "neg" : ""}">${money(a.balance)} ${
-        esc(a.currency)}${a.currency === "LKR"
-          ? ` <small>≈ ${money(a.sar)} SAR</small>` : ""}
-        </strong></div>`).join("")}
-    <div class="share-sum-row total"><span>Total in hand</span>
+    return `<section class="dash-card dash-bank">
+      <div class="dash-card-head static"><span>🏦 Bank — where money sits</span></div>
+      <p class="hint">Bank updating…</p></section>`;
+  const bankPos = b.accounts.reduce((t, a) =>
+    t + Math.max(0, a.sar), 0);
+  const acctRows = b.accounts.map((a) =>
+    `<div class="dash-acct">
+      <div class="dash-row"><span>${esc(a.emoji)} ${esc(a.name)}</span>
+        <strong class="${a.balance < 0 ? "neg" : ""}">${money(a.balance)} ${esc(a.currency)}${
+        a.currency === "LKR" ? ` <small>≈ ${money(a.sar)} SAR</small>` : ""}</strong></div>
+      ${bankPos > 0 && a.sar > 0 ? `<div class="dash-bar thin"><span class="bank" style="width:${Math.round(a.sar/bankPos*100)}%"></span></div>` : ""}
+    </div>`).join("");
+  return `<section class="dash-card dash-bank">
+    <div class="dash-card-head static"><span>🏦 Bank — where money sits</span></div>
+    ${acctRows}
+    <div class="dash-row dash-total"><span>Total in hand</span>
       <strong>${mny(b.totalInHand)} SAR</strong></div>
-    ${b.rate > 0 ? `<div class="share-sum-row">
+    ${tally != null ? `<div class="dash-row"><span>⚖️ Tally (bank vs recorded)</span>
+      <strong>${Math.abs(tally) <= 0.004 ? "0.00 ✓" : mnySigned(tally)}</strong></div>` : ""}
+    ${b.rate > 0 ? `<div class="dash-row">
       <span>Rate</span><strong>1 SAR = ${
       fmtResult2(b.rate)} LKR</strong></div>` : ""}
-  </div>`;
+  </section>`;
 }
 function loanShareTableHtml(rows) {
   if (!rows.length)

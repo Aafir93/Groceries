@@ -3807,3 +3807,10 @@ form[data-loan-kind="gold"] .loan-f-grams input{font-size:1.15rem;font-weight:90
   .dashboard .dash-chip strong{font-size:.75rem}
   #loan-share-view .share-months{grid-template-columns:repeat(3,minmax(0,1fr))}
 }
+
+/* v296: shared Dashboard = same owner Dashboard (minus
+   expense items, Groceries, Petrol) inside the share
+   card — full card width, alerts are view-only spans. */
+#loan-share-view .share-dashboard{width:100%;max-width:100%}
+#loan-share-view .share-dashboard .dash-alert{display:block;cursor:default;text-align:left}
+#loan-share-view .share-dashboard .dash-card-head.static{cursor:default}
