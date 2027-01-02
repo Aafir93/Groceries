@@ -3530,3 +3530,6 @@ dialog::backdrop,.confirm-dialog::backdrop,.template-dialog::backdrop{
 .save-indicator.saving{background:#92400e;color:#ffffff}
 .save-indicator.saved{background:#0f766e;color:#ffffff}
 .save-indicator.save-error{background:#be123c;color:#ffffff}
+
+/* v262 Malabar auto-rate refresh */
+.gold-rate-refresh{border:1px solid var(--border,#cbd5e1);background:transparent;color:inherit;border-radius:999px;width:1.35em;height:1.35em;line-height:1;padding:0;cursor:pointer;font-size:.85em;vertical-align:middle}

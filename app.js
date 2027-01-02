@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v261";
+const APP_VERSION = "v262";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -13163,6 +13163,132 @@ function loanDateLinesHtml(person, all, ym) {
 // difference is shown, never posted until gold is returned
 // (return record: grams + rate at return -> SAR actual, and
 // a rate-change record can carry the gain/loss to Income).
+
+// v262: MALABAR 22K RATE — AUTOMATIC UPDATE. The Malabar
+// retail gold-rate page (Saudi Arabia row, 22kt/gm SAR) is
+// fetched when the Loan/Dashboard gold line shows and the
+// cached rate is older than 3 hours (Malabar updates about
+// daily). Direct fetch first, then read-only proxies (the
+// page may block cross-origin reads from a static PWA);
+// only the public rate page is requested — no user data is
+// sent. Parsed rate is sanity-checked (range + <20% move
+// vs last known) so a page change can never write a wrong
+// rate. On a change, the latest gold record per person is
+// updated (goldRateNow + source auto) so phone/PC and the
+// shared summary follow; unchanged rate = zero writes
+// (quota-safe). A manual tap-edit is respected for 24h.
+// If every fetch fails, the last known rate stays and the
+// line says when it was updated — never a made-up rate.
+const MALABAR_RATE_URL =
+  "https://www.malabargoldanddiamonds.com/us/malabarstores/index";
+const MALABAR_CACHE_KEY = "fgMalabar22k";
+const MALABAR_STALE_MS = 3 * 60 * 60 * 1000;
+let malabarFetchInFlight = null;
+function malabarCachedRate() {
+  try {
+    const v = JSON.parse(localStorage.getItem(MALABAR_CACHE_KEY) || "null");
+    return v && Number(v.rate) > 0 ? v : null;
+  } catch (e) { return null; }
+}
+function parseMalabar22k(text) {
+  const plain = String(text || "")
+    .replace(/<[^>]+>/g, " ").replace(/&nbsp;?/gi, " ")
+    .replace(/\s+/g, " ");
+  const m = plain.match(
+    /Saudi Arabia[^0-9]{0,40}([\d,]+\.\d+)\s*SAR/i);
+  if (!m) return null;
+  const rate = Number(m[1].replace(/,/g, ""));
+  if (!(rate >= 150 && rate <= 900)) return null;
+  const after = plain.slice(m.index, m.index + 220);
+  const d = after.match(
+    /(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{1,2}:\d{2}\s*[AP]M))?/i);
+  return { rate: cleanDecimal(rate),
+    sourceDate: d ? `${d[1]}/${d[2]}/${d[3]}${d[4] ? " " + d[4] : ""}` : "" };
+}
+async function fetchMalabar22k() {
+  const urls = [MALABAR_RATE_URL,
+    "https://api.allorigins.win/raw?url=" +
+      encodeURIComponent(MALABAR_RATE_URL),
+    "https://api.codetabs.com/v1/proxy?quest=" +
+      encodeURIComponent(MALABAR_RATE_URL)];
+  for (const url of urls) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 9000);
+      const resp = await fetch(url, { signal: ctrl.signal,
+        cache: "no-store" });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      const parsed = parseMalabar22k(await resp.text());
+      if (parsed) return parsed;
+    } catch (e) { /* try next source */ }
+  }
+  return null;
+}
+async function applyMalabarRate(rate, at) {
+  // Latest gold record per person only — one write per
+  // person, and only when the rate actually changed.
+  const byPerson = new Map();
+  for (const e of loanDetailRecords()) {
+    if (!(e.currency === "GOLD" || Number(e.goldGrams) > 0) ||
+        e.kind === "rate-change") continue;
+    const key = String(e.person || e.sub || "").toLowerCase();
+    const cur = byPerson.get(key);
+    if (!cur || (e.date || 0) >= (cur.date || 0)) byPerson.set(key, e);
+  }
+  let changed = false;
+  for (const e of byPerson.values()) {
+    if (e.goldRateSource === "manual" &&
+        Date.now() - (Number(e.goldRateAt) || 0) < 24 * 60 * 60 * 1000)
+      continue; // manual edit respected for a day
+    if (Math.abs((Number(e.goldRateNow) || 0) - rate) <= 0.004) continue;
+    e.goldRateNow = rate; e.goldRateAt = at; e.goldRateSource = "auto";
+    changed = true;
+    try { await updateDocById("money", e.id,
+      { goldRateNow: rate, goldRateAt: at, goldRateSource: "auto" }); }
+    catch (err) { /* display still uses cached auto rate */ }
+  }
+  return changed;
+}
+function maybeRefreshMalabarRate(force = false) {
+  if (malabarFetchInFlight) return malabarFetchInFlight;
+  const cached = malabarCachedRate();
+  const now = Date.now();
+  if (!force && cached && now - (cached.at || 0) < MALABAR_STALE_MS)
+    return Promise.resolve(cached);
+  if (!force && cached && now - (cached.triedAt || 0) < 30 * 60 * 1000)
+    return Promise.resolve(cached); // failed recently — no storm
+  malabarFetchInFlight = (async () => {
+    const parsed = await fetchMalabar22k();
+    malabarFetchInFlight = null;
+    if (!parsed) {
+      if (cached) {
+        cached.triedAt = now;
+        try { localStorage.setItem(MALABAR_CACHE_KEY,
+          JSON.stringify(cached)); } catch (e) {}
+      }
+      if (force) toast("🪙 Malabar rate could not update — last rate kept");
+      return cached;
+    }
+    if (cached && Math.abs(parsed.rate - cached.rate) /
+        cached.rate > 0.2) {
+      if (force) toast("🪙 Malabar rate looked wrong — last rate kept");
+      return cached; // page-change guard
+    }
+    const entry = { rate: parsed.rate, at: Date.now(),
+      sourceDate: parsed.sourceDate, triedAt: Date.now() };
+    try { localStorage.setItem(MALABAR_CACHE_KEY,
+      JSON.stringify(entry)); } catch (e) {}
+    const changed = await applyMalabarRate(entry.rate, entry.at);
+    const rateMoved = !cached ||
+      Math.abs(entry.rate - cached.rate) > 0.004;
+    if (changed || force)
+      toast(`🪙 Malabar 22K auto ${money(entry.rate)}/g — gold value updated`);
+    if (changed || rateMoved) { expenseWindowSig = null; render(); }
+    return entry;
+  })();
+  return malabarFetchInFlight;
+}
 function loanGoldSummary(person) {
   const me = String(person).toLowerCase();
   const recs = loanDetailRecords().filter((e) =>
@@ -13188,19 +13314,38 @@ function loanGoldSummary(person) {
   if (!(grams > 0.0005)) return null;
   const borrowRate = borrowValue > 0 ? borrowValue / grams : 0;
   if (!(rateNow > 0)) rateNow = borrowRate;
+  // v262: automatic Malabar 22K rate wins when it is newer
+  // than the record's stored rate (or the record has none),
+  // unless the owner manually edited within the last day.
+  const auto = malabarCachedRate();
+  const manualFresh = latest && latest.goldRateSource === "manual" &&
+    Date.now() - (Number(latest.goldRateAt) || 0) < 24 * 60 * 60 * 1000;
+  let rateAuto = false, rateAt = Number(latest?.goldRateAt) || 0;
+  if (auto && !manualFresh &&
+      (auto.at >= rateAt || !(Number(latest?.goldRateNow) > 0))) {
+    rateNow = auto.rate; rateAuto = true; rateAt = auto.at;
+  }
+  maybeRefreshMalabarRate(); // stale-check only; no storm
   const valueNow = cleanDecimal(grams * rateNow);
   return { grams, borrowRate: cleanDecimal(borrowRate),
     borrowValue: cleanDecimal(borrowValue), rateNow,
     valueNow, diff: cleanDecimal(valueNow - borrowValue),
+    rateAuto, rateAt,
     recordId: latest?.id || recs[recs.length - 1].id };
 }
 function loanGoldHtml(person) {
   const g = loanGoldSummary(person);
   if (!g) return "";
+  const when = g.rateAt ? " · " + new Date(g.rateAt)
+    .toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
   return `<span>🪙 Gold part ${fmtInputDecimal(g.grams)}g @ ${
-    mny(g.borrowRate)} = ${mny(g.borrowValue)} · Malabar now <b class="plain-text-edit"
+    mny(g.borrowRate)} = ${mny(g.borrowValue)} · Malabar 22K ${
+    g.rateAuto ? "auto " : ""}<b class="plain-text-edit"
     data-gold-rate-edit="${esc(g.recordId)}" role="button" tabindex="0"
-    title="Tap: update Malabar rate SAR/g">${mny(g.rateNow)}/g</b> = ${
+    title="Tap: edit Malabar rate SAR/g (auto updates daily)">${mny(g.rateNow)}/g</b>${
+    when} <button type="button" class="gold-rate-refresh"
+    data-gold-rate-refresh title="Update Malabar 22K rate now"
+    aria-label="Update Malabar 22K rate now">↻</button> = ${
     mny(g.valueNow)} · diff <b class="${g.diff < 0 ? "neg" : "pos"}">${
     mnySigned(g.diff)}</b> (return gold)</span>`;
 }
@@ -13923,8 +14068,10 @@ function bindLoanEditControls(root) {
         const rate = parseAmountInput(raw);
         if (!(rate > 0)) { toast("Enter Malabar rate SAR/g"); return; }
         d.goldRateNow = cleanDecimal(rate);
+        d.goldRateAt = Date.now(); d.goldRateSource = "manual";
         try { await updateDocById("money", d.id,
-          { goldRateNow: d.goldRateNow }); } catch (err) {}
+          { goldRateNow: d.goldRateNow, goldRateAt: d.goldRateAt,
+            goldRateSource: "manual" }); } catch (err) {}
         expenseWindowSig = null;
         toast(`🪙 Malabar rate ${money(rate)}/g saved — gold value updated`);
         render();
@@ -13935,6 +14082,11 @@ function bindLoanEditControls(root) {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(e); }
     };
   });
+  $$("[data-gold-rate-refresh]", root).forEach((b) => b.onclick =
+    async (ev) => { ev.stopPropagation();
+      b.disabled = true; b.textContent = "…";
+      await maybeRefreshMalabarRate(true);
+      expenseWindowSig = null; render(); });
   $$("[data-del-loan-detail]", root).forEach((b) => b.onclick =
     (ev) => { ev.stopPropagation();
       deleteLoanDetail(b.dataset.delLoanDetail); });
@@ -13974,6 +14126,7 @@ function loanMonthOptionsHtml(selected, includePrev=false) {
 // (take +500 Jan -> give back −500 equal month), so Budget
 // balance returns to 0 there.
 function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
+  maybeRefreshMalabarRate(); // v262 prefill auto 22K rate
   return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form" data-loan-instant-ym="${esc(ym)}">
       <div class="section-label loan-add-label">＋ Loan — Budget first</div>
       <div class="loan-instant-row loan-budget-first-row">
@@ -13999,9 +14152,10 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
         <label class="field">🪙 Gold grams
           <input name="goldGrams" type="text" data-amount-input
             inputmode="decimal" placeholder="gold only"></label>
-        <label class="field">Malabar SAR/g
+        <label class="field">Malabar 22K SAR/g (auto)
           <input name="goldRate" type="text" data-amount-input
-            inputmode="decimal" placeholder="rate now"></label>
+            inputmode="decimal" placeholder="rate now"
+            value="${esc(malabarCachedRate()?.rate ?? "")}"></label>
         <label class="field loan-gold-part"><span>🪙 Gold part only</span>
           <span class="loan-gold-part-row"><input name="goldPartOnly"
             type="checkbox"> already in loan — mention only,
