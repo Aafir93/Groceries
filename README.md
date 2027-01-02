@@ -1,4 +1,6 @@
-# Our Family Basket — v310 (login font colour clearly visible)
+# Our Family Basket — v311 (Dark + White: all text/background by mode)
+
+> **v311:** **Dark mode + White mode — all text and background change together by mode, every tab.** White is now pinned explicitly (not just the default) and Dark keeps slate page/lighter cards/white text; page, frozen panes, cards, headings, muted text, inputs (typed/placeholder/autofill/options), buttons, tabs/chips (selected = white on blue/teal in both modes), tables, Dashboard, Groceries, Money, Loan, Bank, Petrol, Sharing, My Will, shared summary, dialogs and toast all follow the mode. Fixed pairings that did not: shared-tab selected white-on-pale-blue in Dark, Bank tally row light background with white text in Dark, Sharing copy-tag dark-on-dark, inline OK/quick-plus/gold toggle/grocery add under 4.5:1, light-only month legend, and undefined colour variables. Amounts/equations/rules unchanged.
 
 > **v310:** **Login font colour fixed — clearly visible in Dark and White.** The Email / Face ID / PIN selector was white text on a light grey background in Dark theme (undefined colour variable); now every login and lock-screen text is pinned with explicit high-contrast colours in both themes — title, labels, selector tabs (selected/unselected/disabled), typed email/password/PIN, placeholders, autofill, Sign up and error text, owner and shared alike. Amounts/equations/rules unchanged.
 

@@ -3976,3 +3976,460 @@ html[data-theme="dark"] .login-card input:-webkit-autofill,html[data-theme="dark
 html[data-theme="dark"] .login-card .btn-ghost,html[data-theme="dark"] .quick-lock-card .btn-ghost{background:#111827!important;color:#ffffff!important;border-color:#94a3b8!important}
 html[data-theme="dark"] .login-card .btn-primary,html[data-theme="dark"] .quick-lock-card .btn-primary{color:#ffffff!important}
 html[data-theme="dark"] .login-card .form-error,html[data-theme="dark"] .quick-lock-card .form-error{color:#fda4af!important}
+
+/* ============================================================
+   v311: DARK mode + WHITE mode — ALL text and background
+   change together by mode, every tab. Final layer over
+   v261/v310. Audit found newer/older hard-coded pairings
+   that did not follow the mode: shared-tab selected was
+   white on pale blue in Dark (1.80:1), Bank tally row kept
+   a light background with white text in Dark, Sharing
+   copy-tag was dark blue on a dark card (1.92:1), inline
+   OK / quick-plus / gold toggle / grocery add were under
+   4.5:1, month legend colours were light-only, and
+   --text / --surface-muted / --sage-50 / --sage-400 were
+   used but never defined. Both themes now pin their own
+   tokens (White is explicit, not just the default), page
+   + frozen panes, cards, headings, muted text, inputs
+   (typed/placeholder/autofill/options), buttons, tabs,
+   chips, tables, Dashboard, Groceries, Money, Loan, Bank,
+   Petrol, Sharing, My Will, shared summary, dialogs and
+   toast. Selected = white on blue/teal in BOTH modes;
+   semantic pos/neg/amber/gold pairings are re-pinned per
+   mode. Layout/handlers/data/rules unchanged.
+   ============================================================ */
+html[data-theme="light"]{
+  color-scheme:light;
+  --ink:#172033;--text:#172033;--muted:#475569;--card:#ffffff;
+  --bg:#f3f6fc;--surface:#ffffff;--surface-2:#e8eef7;
+  --surface-muted:#e8eef7;--border:#b6c2d4;
+  --sage-50:#f3f6fc;--sage-100:#e8eef7;--sage-200:#c3cfe0;
+  --sage-300:#94a3b8;--sage-400:#64748b;
+  --green-900:#1e3a5f;--green-700:#1d4ed8;--green-600:#1d4ed8;
+  --green-500:#0f766e;--accent:#1d4ed8;--accent-2:#0f766e;
+  --danger:#be123c;--amber-bg:#fef3c7;--amber-ink:#92400e;
+  --glass:#ffffff;--glass-border:#b6c2d4;
+  --dash-teal:#0f766e;--dash-coral:#be123c;--dash-amber:#b45309;
+  --dash-violet:#6d28d9;--dash-blue:#1d4ed8;--dash-pink:#be185d;
+}
+html[data-theme="dark"]{
+  color-scheme:dark;
+  --ink:#ffffff;--text:#ffffff;--muted:#cbd5e1;--card:#2a3242;
+  --bg:#1e2430;--surface:#2a3242;--surface-2:#333d4f;
+  --surface-muted:#333d4f;--border:#55657c;
+  --sage-50:#232c3a;--sage-100:#333d4f;--sage-200:#46536a;
+  --sage-300:#64748b;--sage-400:#94a3b8;
+  --green-900:#dbeafe;--green-700:#93c5fd;--green-600:#93c5fd;
+  --green-500:#5eead4;--accent:#93c5fd;--accent-2:#5eead4;
+  --danger:#fda4af;--amber-bg:#451a03;--amber-ink:#fde68a;
+  --glass:#2a3242;--glass-border:#55657c;
+  --dash-teal:#5eead4;--dash-coral:#fda4af;--dash-amber:#fcd34d;
+  --dash-violet:#c4b5fd;--dash-blue:#93c5fd;--dash-pink:#f9a8d4;
+}
+html{background:var(--bg);color:var(--ink)}
+body{background:linear-gradient(180deg,#e3ebfb 0,var(--bg) 220px);color:var(--ink)}
+html[data-theme="dark"] body{background:linear-gradient(180deg,#28324a 0,var(--bg) 240px);color:var(--ink)}
+body:has(.grocery-tabs){
+  background:radial-gradient(560px 260px at 100% -80px,rgba(29,78,216,.12),transparent 68%),
+    linear-gradient(180deg,#e3ebfb 0,var(--bg) 340px,var(--bg) 100%);
+  color:var(--ink)}
+html[data-theme="dark"] body:has(.grocery-tabs){
+  background:radial-gradient(560px 260px at 100% -80px,rgba(94,234,212,.14),transparent 68%),
+    linear-gradient(180deg,#28324a 0,var(--bg) 340px,var(--bg) 100%);
+  color:var(--ink)}
+::selection{background:#bfdbfe;color:#172033}
+html[data-theme="dark"] ::selection{background:#1d4ed8;color:#ffffff}
+a{color:var(--accent)}
+button{color:inherit}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+
+/* Surfaces follow the mode — no light card left in Dark,
+   no dark card left in White */
+.card,.row,.suggest-row,.live-badge,.dash-card,.empty,
+.bank-transfer-panel,.loan-edit,.tpl-new-item,.direct-quick-panel,
+.expense-summary>div,.month-popover,.money-search-results,
+.share-panel,.loan-share-box,.loan-share-view-card,.settings-dialog,
+.expense-dialog,.summary-card,.money-summary-card,.money-budget-card,
+.accounts-card,.budget-card,.sheet-head-card,.loan-person-card,
+.money-ie-card,.loan-input-card,.share-window,.access-add-card,
+.sharing-will-preview,dialog,.confirm-dialog,.template-dialog{
+  background:var(--card);color:var(--ink);border-color:var(--border)}
+.dash-stat,.dash-flow>div,.dash-chip,.loan-dash-card,.hero-mini span,
+.access-person,.sharing-card,.summary-stat,.new-item-form,
+.tpl-apply-panel,.loan-history,.loan-input-preview,.search-result-row{
+  background:var(--surface-2);color:var(--ink);border-color:var(--border)}
+.access-add-card{background:linear-gradient(var(--card),var(--card)) padding-box,
+  linear-gradient(120deg,#1d4ed8,#0f766e) border-box;color:var(--ink)}
+.share-window-head,.sharing-hero{color:#ffffff}
+.share-window-title small,.sharing-hero small{color:#ffffff}
+.quick-lock{background:var(--bg);color:var(--ink)}
+.budget-slot,.budget-slot.food-sticky-slot,.money-sticky,.money-freeze,
+.freeze-pane,.food-top-budget,.cat-tabs,.money-cat-tabs,
+.view>.cat-tabs,.add-compact{
+  background:var(--bg);color:var(--ink);border-color:var(--border)}
+
+/* Headings + body text follow the mode, every tab */
+.view,.dashboard,.sharing-tab,#loan-share-view{color:var(--ink)}
+.view h2,.view h3,.group-title,.section-label,.field,.budget-head,
+.trip-head .date,.suggest-name,.progress-text,.amount-title,
+.account-name,.account-bal,.invite-code,.forecast-strip-title,
+.search-results-head,.money-month-nav strong,.dash-card-head,
+.loan-simple-head h2,.row .name,.row-tap,.suggest-name,
+.loan-simple-person,.loan-person-toggle,.end-full-row,.food-mini-row,
+.petrol-chart-row,.loan-cf-month,.forecast-list-row,.dash-row,
+.dash-cat-top,.money-ie-eq b,.sharing-card-head strong,.sharing-who,
+.access-person-name strong,.access-add-title,.share-sum-head,
+.share-sum-row,.loan-share-row,.loan-history-head,.settings-head strong,
+.grocery-box .name,.grocery-box .row-tap,.grocery-box .stepper .qty{
+  color:var(--ink)}
+.row .meta,.hint,.empty,.suggest-meta,.hero-sub,.freeze-status,
+.food-top-budget-nums,.group-count,.trip-items,.money-area,.search-more,
+.fc-month,.fc-budget,.dash-stat span,.dash-stat small,.dash-row small,
+.dash-label,.dash-legend,.dash-chip span,.dash-chip small,
+.dash-cat-top small,.money-ie-label,.money-ie-sub,.money-ie-bal,
+.money-ie-eq,.tpl-ref,.tpl-sar,.tpl-hint,.forecast-hint,.quick-preview,
+.loan-more summary,.month-option-tag,.end-full-head,.forecast-list-head,
+.settings-label,.settings-row small,.access-person-name small,
+.access-email-field,.access-list-label,.sharing-will-row span,
+.share-sum-label,.share-flow-tag,.loan-details,.loan-share-row small,
+.loan-share-note-label,.loan-share-note-status,.loan-history-cols,
+.grocery-box .meta,.app-version{
+  color:var(--muted);opacity:1}
+body:has(.grocery-tabs) .group-count{color:var(--muted)}
+html[data-theme="dark"] body:has(.grocery-tabs) .group-count{color:var(--muted)}
+.dash-open,.sharing-copy-tag{color:var(--accent)}
+.sharing-will-preview{border-color:var(--accent)}
+.quick-open-hint{color:var(--dash-teal);opacity:1}
+
+/* Header / hero / End Balance: white text on the gradient
+   in both modes, no faded sub-text */
+.app-top,.app-header,.hero-card,.summary-hero,.dash-hero,.endbar{
+  background:linear-gradient(125deg,#1e3a5f,#1d4ed8 55%,#155e75)!important;
+  color:#ffffff}
+.header-title strong,.header-title small,.net-badge,.hero-label,
+.hero-amount,.hero-sub,.dash-hero span,.dash-hero small,
+.dash-hero-main>strong,.dash-hero-side strong,
+.endbar .endbar-cell>span:first-child,.endbar-adj,.endbar-ba i{
+  color:#ffffff;opacity:1}
+.hero-mini span{background:rgba(255,255,255,.16);
+  border:1px solid rgba(255,255,255,.45);color:#ffffff}
+.hero-mini strong{color:#ffffff}
+.dash-flow-end{background:linear-gradient(125deg,#1e3a5f,#155e75)!important;color:#ffffff}
+.dash-flow-end span{color:#ffffff}
+.hero-card .pos,.dash-hero .pos,.endbar .pos,.endbar .money-in{color:#6ee7b7!important}
+.hero-card .neg,.dash-hero .neg,.endbar .neg,.endbar .money-over{color:#fda4af!important}
+
+/* Inputs: typed text, placeholder, autofill, options and
+   checkboxes follow the mode everywhere, not only login */
+input,select,textarea{
+  background:#fff7e6!important;color:#172033!important;
+  -webkit-text-fill-color:#172033;caret-color:#172033;
+  border:2px solid #b45309!important;accent-color:#1d4ed8}
+input::placeholder,textarea::placeholder{color:#5b4a1f!important;opacity:1}
+input:focus,select:focus,textarea:focus{
+  background:#ffffff!important;color:#172033!important;
+  -webkit-text-fill-color:#172033;border-color:#1d4ed8!important;
+  outline:3px solid rgba(29,78,216,.35)}
+input:-webkit-autofill,select:-webkit-autofill,textarea:-webkit-autofill{
+  -webkit-text-fill-color:#172033!important;
+  box-shadow:inset 0 0 0 1000px #fff7e6!important;caret-color:#172033}
+html[data-theme="dark"] input,html[data-theme="dark"] select,
+html[data-theme="dark"] textarea{
+  background:#4a3a12!important;color:#ffffff!important;
+  -webkit-text-fill-color:#ffffff;caret-color:#ffffff;
+  border-color:#fcd34d!important;accent-color:#93c5fd}
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder{color:#e7d9b0!important;opacity:1}
+html[data-theme="dark"] input:focus,html[data-theme="dark"] select:focus,
+html[data-theme="dark"] textarea:focus{
+  background:#333d4f!important;color:#ffffff!important;
+  -webkit-text-fill-color:#ffffff;border-color:#93c5fd!important;
+  outline:3px solid rgba(147,197,253,.45)}
+html[data-theme="dark"] input:-webkit-autofill,
+html[data-theme="dark"] select:-webkit-autofill,
+html[data-theme="dark"] textarea:-webkit-autofill{
+  -webkit-text-fill-color:#ffffff!important;
+  box-shadow:inset 0 0 0 1000px #4a3a12!important;caret-color:#ffffff}
+input[readonly],input:disabled,select:disabled,textarea:disabled{
+  background:var(--surface-2)!important;color:var(--muted)!important;
+  -webkit-text-fill-color:var(--muted);border-color:var(--border)!important}
+option{background:var(--card);color:var(--ink)}
+input[type="checkbox"],input[type="radio"]{accent-color:#1d4ed8}
+html[data-theme="dark"] input[type="checkbox"],
+html[data-theme="dark"] input[type="radio"]{accent-color:#93c5fd}
+.access-email-field input,.share-window .access-email-field input{
+  background:var(--card)!important;color:var(--ink)!important;
+  -webkit-text-fill-color:var(--ink);caret-color:var(--ink);
+  border:1.5px solid var(--border)!important}
+.access-email-field input::placeholder{color:var(--muted)!important}
+.money-searchbar{background:var(--card);color:var(--ink);
+  border:1.5px solid var(--border)}
+.money-searchbar input{background:transparent!important;color:var(--ink)!important;
+  -webkit-text-fill-color:var(--ink);border:0!important}
+.money-searchbar input::placeholder{color:var(--muted)!important}
+.bva-amt,.inline-editable{background:#fff7e6;color:#172033;
+  border:1.5px dashed #b45309}
+.bva-amt:hover,.inline-editable:hover{background:#ffffff;color:#172033;
+  border-color:#1d4ed8}
+html[data-theme="dark"] .bva-amt,html[data-theme="dark"] .inline-editable{
+  background:#4a3a12;color:#ffffff;border-color:#fcd34d}
+html[data-theme="dark"] .bva-amt:hover,
+html[data-theme="dark"] .inline-editable:hover{
+  background:#333d4f;color:#ffffff;border-color:#93c5fd}
+.plain-text-edit{color:inherit;background:none!important}
+
+/* Buttons, tabs, chips: unselected = mode surface + ink,
+   selected = white on blue/teal in BOTH modes */
+.btn{background:var(--surface-2);color:var(--ink);
+  border:1px solid var(--border)}
+.btn-primary,.add-btn,.loan-input-add{
+  background:linear-gradient(120deg,#1d4ed8,#155e75)!important;
+  color:#ffffff!important;border-color:transparent}
+.btn-ghost{background:var(--card);color:var(--ink);
+  border:1.5px solid var(--border)}
+.btn-danger{background:#be123c;color:#ffffff;border-color:#be123c}
+.icon-btn,.stepper button,.live-refresh,.loan-drag-handle,.money-icon-btn,
+.loan-add-amt-btn,.rename-btn,.loan-actual-eq{
+  background:var(--surface-2);color:var(--ink);border:1px solid var(--border)}
+.shop-delete,.loan-delete-btn,.account-del-btn,.grocery-box .shop-delete{
+  background:var(--card);color:var(--ink);border:1px solid var(--border)}
+.inline-ok,.quick-plus-btn{
+  background:linear-gradient(120deg,#1d4ed8,#0f766e);color:#ffffff;
+  border-color:transparent}
+.inline-cancel{background:var(--surface-2);color:var(--ink);
+  border:1px solid var(--border)}
+button:disabled{opacity:.75}
+.food-inner-switch,.quick-mode,.living-toggle,.grocery-tabs,.theme-switch,
+.loan-sign-toggle,.loan-kind-toggle{
+  background:var(--surface-2);border:1px solid var(--border)}
+.food-inner-switch button,.cat-tab,.chip,.need-buy-chip,.grocery-tabs button,
+.living-toggle button,.quick-mode button,.ledger-scope button,
+.theme-switch button,.settings-toggle button,.share-tab,.access-tab-chip,
+.loan-person-chips button,.loan-sign-toggle button,.loan-kind-toggle button{
+  background:var(--card);color:var(--ink);border:1.5px solid var(--border)}
+.loan-sign-toggle button,.loan-kind-toggle button{
+  background:transparent;color:var(--muted);border:0}
+.food-inner-switch button.active,.cat-tab.selected,.chip.selected,
+.grocery-tabs button.active,.living-toggle button.active,
+.quick-mode button.active,.ledger-scope button.active,
+.theme-switch button.active,.settings-toggle button.active,
+.share-tab.selected,.access-tab-chip:has(input:checked),
+.loan-person-chips button.active,
+#food-bottom-slot .food-bottom-nav button.active,
+.budget-slot.food-sticky-slot .food-bottom-nav button.active{
+  background:linear-gradient(120deg,#1d4ed8,#0f766e)!important;
+  color:#ffffff!important;border-color:transparent!important}
+.access-tab-chip small{opacity:1}
+.loan-sign-toggle button[data-loan-sign="1"].active{
+  background:#0f766e;color:#ffffff}
+.loan-sign-toggle button[data-loan-sign="-1"].active{
+  background:#be123c;color:#ffffff}
+.loan-kind-toggle button[data-loan-kind-btn="money"].active{
+  background:#1d4ed8;color:#ffffff}
+.loan-kind-toggle button[data-loan-kind-btn="gold"].active{
+  background:#92400e;color:#ffffff}
+.cat-count{background:var(--surface-2);color:var(--ink)}
+.cat-tab.selected .cat-count,.grocery-tabs button.active .grocery-tab-badge{
+  background:#ffffff;color:#1d4ed8}
+.grocery-tab-badge,.tab-badge{background:#be123c;color:#ffffff}
+#food-bottom-slot .food-inner-switch.food-bottom-nav,
+.budget-slot.food-sticky-slot .food-inner-switch.food-bottom-nav{
+  background:var(--card);border:1px solid var(--border);color:var(--ink)}
+#food-bottom-slot .food-bottom-nav button,
+.budget-slot.food-sticky-slot .food-bottom-nav button{
+  background:var(--surface-2);color:var(--ink)}
+.section-switcher{background:transparent}
+.section-switcher button{background:rgba(255,255,255,.16);color:#ffffff;
+  border:1px solid rgba(255,255,255,.45)}
+.section-switcher button.active{background:#ffffff;color:#172033;
+  border-color:#ffffff}
+.btn-ghost-light{background:rgba(255,255,255,.16);color:#ffffff;
+  border:1px solid rgba(255,255,255,.45)}
+.tab-bar{background:var(--card);color:var(--ink);
+  border-top:1px solid var(--border)}
+.tab-bar button{color:var(--muted);background:transparent}
+.tab-bar button.active{color:#1d4ed8;background:#dbeafe}
+html[data-theme="dark"] .tab-bar button{color:#cbd5e1}
+html[data-theme="dark"] .tab-bar button.active{color:#ffffff;background:#1d4ed8}
+
+/* Groceries boxes + shop follow the mode */
+.grocery-box{background:var(--card);color:var(--ink);
+  border-color:var(--border)}
+.grocery-box:has(.stepper){background:#f0faf4;color:var(--ink)}
+html[data-theme="dark"] .grocery-box:has(.stepper){
+  background:#1f3a2d;color:var(--ink)}
+.grocery-box.shop-row.done{background:#eef8f1;color:var(--ink);opacity:1}
+html[data-theme="dark"] .grocery-box.shop-row.done{
+  background:#173b2a;color:var(--ink);opacity:1}
+.shop-row.done{opacity:1}
+.row.done .name,.grocery-box.shop-row.done .name{color:var(--muted)}
+.grocery-box .meta strong{color:var(--dash-teal)}
+.grocery-box .emoji{background:var(--surface-2)}
+.grocery-box .stepper{background:var(--card);border-color:var(--border)}
+.grocery-box .stepper button{background:var(--surface-2);color:var(--ink)}
+.grocery-box .add-btn,.add-input-btn{
+  background:linear-gradient(135deg,#0f766e,#065f46)!important;
+  color:#ffffff!important;border-color:transparent}
+.shop-row .check,.grocery-box.shop-row .check{
+  background:var(--card);border-color:var(--muted);color:transparent}
+.shop-row.done .check,.grocery-box.shop-row.done .check{
+  background:#0f766e;border-color:#0f766e;color:#ffffff}
+
+/* Month controls + legend follow the mode */
+.month-arrow,.month-year-arrow,.month-option,.month-year-pill,.month-short,
+.month-special,.month-chip,.forecast-chip,.forecast-list-row,
+.forecast-add-row,.expense-fc-chip,.loan-end-chip,.share-month{
+  background:var(--card);color:var(--ink);border:1.5px solid var(--border)}
+.month-chip strong,.month-chip-name,.forecast-chip .fc-end,
+.loan-end-chip strong{color:var(--ink)}
+.month-chip.selected,.forecast-chip.selected,.forecast-list-row.selected,
+.expense-fc-chip.selected,.loan-end-chip.selected,.end-full-row.selected,
+.food-mini-row.selected,.petrol-chart-row.selected,.loan-cf-month.selected,
+.share-month.selected{
+  background:var(--surface-2);color:var(--ink);border-color:var(--accent);
+  box-shadow:inset 0 0 0 1px var(--accent)}
+.month-pill{color:#ffffff}
+.month-pill.current,.month-year-pill.selected,.month-option.selected.current,
+.month-short.selected.current{background:#0f766e;color:#ffffff;border-color:#0f766e}
+.month-pill.forecast,.month-option.selected.forecast,
+.month-short.selected.forecast{background:#6d28d9;color:#ffffff;border-color:#6d28d9}
+.month-pill.past,.month-option.selected.past,.month-short.selected.past,
+.month-special.selected{background:#33526b;color:#ffffff;border-color:#33526b}
+.month-option.selected,.month-short.selected{color:#ffffff}
+.month-option.selected .month-option-tag{color:#ffffff}
+.month-today,.month-now-btn{background:#1d4ed8;color:#ffffff;border-color:#1d4ed8}
+.month-popover-legend .mk.past{color:#33526b}
+.month-popover-legend .mk.current{color:#0f766e}
+.month-popover-legend .mk.forecast{color:#6d28d9}
+html[data-theme="dark"] .month-popover-legend .mk.past{color:#93c5fd}
+html[data-theme="dark"] .month-popover-legend .mk.current{color:#5eead4}
+html[data-theme="dark"] .month-popover-legend .mk.forecast{color:#c4b5fd}
+#loan-share-view .month-short:disabled,#loan-share-view .month-arrow:disabled{
+  opacity:.65;color:var(--muted)}
+.month-short.no-data{opacity:.85}
+
+/* Tables and lists follow the mode */
+.bva-head,.expense-head,.expense-top,.template-dialog-head,.tpl-head,
+.loan-simple-head-row,.end-full-head,.loan-share-head,.loan-cf-head,
+.loan-sched-head{
+  background:var(--surface-2);color:var(--ink);
+  border-bottom:2px solid var(--border)}
+.bva-row,.expense-row,.account-row,.loan-simple-row,.loan-person-row,
+.end-full-row,.food-mini-row,.petrol-chart-row,.loan-share-row,
+.ledger-row,.tpl-row,.cat-manage-row,.loan-history-row,.sharing-will-row{
+  color:var(--ink);border-color:var(--border)}
+.bva-row:nth-child(even),.expense-row:nth-child(even){
+  background:var(--surface-2);color:var(--ink)}
+.bva-strong,.expense-section-head,.loan-cf-month,.loan-one-line,
+.money-tally-compact,.bva-total-under,.loan-simple-total{
+  background:var(--surface-2);color:var(--ink);border-color:var(--border)}
+.expense-total,.total-bar{
+  background:linear-gradient(120deg,#1e3a5f,#155e75);color:#ffffff;
+  border-color:transparent}
+
+/* Status pairings re-pinned per mode (tally incl. Bank row) */
+.tally-pos,.money-tally-compact.tally-pos{background:#ccfbf1;color:#134e4a}
+.tally-neg,.money-tally-compact.tally-neg{background:#ffe4e6;color:#881337}
+html[data-theme="dark"] .tally-pos,
+html[data-theme="dark"] .money-tally-compact.tally-pos{
+  background:#134e4a;color:#99f6e4}
+html[data-theme="dark"] .tally-neg,
+html[data-theme="dark"] .money-tally-compact.tally-neg{
+  background:#4c0519;color:#fecdd3}
+.tally-row .account-name,.tally-row .account-bal{color:inherit}
+.ledger-manual{background:#fef3c7;color:#92400e}
+.ledger-linked{background:#dbeafe;color:#1e3a8a}
+.ledger-imported{background:var(--surface-2);color:var(--ink)}
+html[data-theme="dark"] .ledger-manual{background:#451a03;color:#fde68a}
+html[data-theme="dark"] .ledger-linked{background:#1e3a5f;color:#bfdbfe}
+.demo-banner,.expense-frozen,.tpl-warning{
+  background:#fef3c7;color:#92400e;border:1px solid #d97706}
+html[data-theme="dark"] .demo-banner,
+html[data-theme="dark"] .expense-frozen,
+html[data-theme="dark"] .tpl-warning{
+  background:#451a03;color:#fde68a;border-color:#d97706}
+.dash-alert.ok{background:#ccfbf1;color:#115e59;border-color:#0f766e}
+.dash-alert.warn{background:#fef3c7;color:#92400e;border-color:#d97706}
+.dash-alert.bad{background:#ffe4e6;color:#9f1239;border-color:#be123c}
+html[data-theme="dark"] .dash-alert.ok{
+  background:#134e4a;color:#99f6e4;border-color:#2dd4bf}
+html[data-theme="dark"] .dash-alert.warn{
+  background:#451a03;color:#fde68a;border-color:#f59e0b}
+html[data-theme="dark"] .dash-alert.bad{
+  background:#4c0519;color:#fecdd3;border-color:#fb7185}
+.dash-chip.selected{background:#ccfbf1;color:#134e4a;border-color:#0f766e}
+.dash-chip.selected span,.dash-chip.selected small{color:#134e4a}
+html[data-theme="dark"] .dash-chip.selected{
+  background:#134e4a;color:#99f6e4;border-color:#2dd4bf}
+html[data-theme="dark"] .dash-chip.selected span,
+html[data-theme="dark"] .dash-chip.selected small{color:#99f6e4}
+.dash-chip.low{background:#fef3c7;color:#78350f;border-color:#d97706}
+html[data-theme="dark"] .dash-chip.low{
+  background:#451a03;color:#fde68a;border-color:#f59e0b}
+.access-status{background:var(--card);color:var(--ink);
+  border:1px solid var(--border)}
+.access-status.waiting,.access-status.owner,.sharing-mode{
+  background:#fef3c7;color:#92400e;border-color:#d97706}
+.sharing-mode.view{background:#dbeafe;color:#1e40af;border-color:#93c5fd}
+html[data-theme="dark"] .access-status.waiting,
+html[data-theme="dark"] .access-status.owner,
+html[data-theme="dark"] .sharing-mode{
+  background:#451a03;color:#fde68a;border-color:#f59e0b}
+html[data-theme="dark"] .sharing-mode.view{
+  background:#1e3a5f;color:#bfdbfe;border-color:#60a5fa}
+.sharing-hero .sharing-mode{background:#ffffff;color:#92400e}
+.access-avatar{background:linear-gradient(135deg,#1d4ed8,#0f766e);color:#ffffff}
+.access-avatar.owner{background:linear-gradient(135deg,#92400e,#b45309);color:#ffffff}
+.access-count{background:linear-gradient(120deg,#1d4ed8,#0f766e);color:#ffffff}
+.access-owner-tabs span{background:var(--card);color:var(--ink);
+  border:1px solid var(--border)}
+.access-remove{color:var(--danger)}
+.share-owner-btn{background:var(--card);color:var(--ink);
+  border:1.5px solid var(--border)}
+
+/* Gold stays gold, text readable in both modes */
+.loan-gold-bar{background:linear-gradient(90deg,#fef3c7,#fde68a);
+  border-color:#d97706;color:#78350f}
+html[data-theme="dark"] .loan-gold-bar{
+  background:linear-gradient(90deg,#f59e0b,#fbbf24);
+  border-color:#fbbf24;color:#451a03}
+.loan-gold-bar .gold-head small,.loan-gold-bar .gold-calc{
+  color:inherit;opacity:1}
+.loan-gold-bar .pos{color:#065f46!important}
+.loan-gold-bar .neg{color:#9f1239!important}
+.gold-actions button{background:#fffbeb;color:#78350f;border-color:#b45309}
+html[data-theme="dark"] .gold-actions button{
+  background:#451a03;color:#fde68a;border-color:#f59e0b}
+.loan-f-goldpart:has(input:checked){
+  background:linear-gradient(90deg,#fef3c7,#fde68a);color:#78350f}
+html[data-theme="dark"] .loan-f-goldpart:has(input:checked){
+  background:linear-gradient(90deg,#f59e0b,#fbbf24);color:#451a03}
+
+/* Pos/neg, bars, dialogs, toast follow the mode */
+.pos,.money-in{color:var(--dash-teal)!important}
+.neg,.money-over,.form-error{color:var(--dash-coral)!important}
+.budget-remaining{color:var(--dash-teal)}
+.budget-remaining.over{color:var(--dash-coral)}
+.progress-wrap,.dash-bar,.dash-cat-bar,.money-ie-bar,
+.food-sticky-slot .food-top-progress{background:var(--sage-200)}
+.progress-bar{background:linear-gradient(90deg,#1d4ed8,#0f766e)}
+.progress-bar.over{background:#e11d48}
+dialog::backdrop,.confirm-dialog::backdrop,.template-dialog::backdrop,
+.share-window-backdrop{background:rgba(15,23,42,.62)}
+.toast,.save-indicator{background:#172033;color:#ffffff;
+  border:1px solid #55657c}
+html[data-theme="dark"] .toast,html[data-theme="dark"] .save-indicator{
+  background:#f2f5f3;color:#172033;border-color:#f2f5f3}
+.save-indicator.saving{background:#92400e;color:#ffffff}
+.save-indicator.saved{background:#0f766e;color:#ffffff}
+.save-indicator.save-error{background:#be123c;color:#ffffff}
+.add-compact .cat-tab.selected .cat-count,
+.view>.cat-tabs .cat-tab.selected .cat-count{
+  background:#ffffff;color:#1d4ed8}
+.endbar .sum-cell span,.endbar .sum-cell strong,.endbar .sum-cell small{
+  color:#ffffff;opacity:1}
+.summary-toggle{background:rgba(0,0,0,.28);color:#ffffff;
+  border:1px solid rgba(255,255,255,.55)}
+.hero-card .neg,.dash-hero .neg,.endbar .neg,.endbar .money-over,
+.hero-sub .money-over,.hero-amount.over{color:#ffe4e6!important}
+.hero-sub .money-in{color:#6ee7b7!important}
