@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v336";
+const APP_VERSION = "v337";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -4933,6 +4933,9 @@ function willAutoSnapshot() {
   } catch (e) { return null; }
 }
 let willLoadPromise = null;
+let willLoadPromiseKey = "";
+let willLoadAttempt = 0;
+let willFbKick = false;
 let willSaveInternal = false;
 let willVaultUnsub = null;
 let willVaultKey = "";
@@ -4950,22 +4953,49 @@ function subscribeWillVault() {
   willVaultKey = key;
   willVaultUnsub = fb.fsMod.onSnapshot(
     docRef("willvault", "main"), (snap) => {
-      if (!snap.exists() || willLoadKey() !== key) return;
+      if (willLoadKey() !== key) return;
+      // v337: this listener is also the fallback loader.
+      // If the one-shot read timed out / failed, the
+      // listener keeps retrying by itself and the first
+      // snapshot finishes the load — no stuck Loading.
+      const loaded = state.willLoadedDone === key;
+      if (!snap.exists()) {
+        // A cache-only "not exists" proves nothing; only
+        // a server snapshot may finish an empty load.
+        if (!loaded && !snap.metadata?.fromCache) {
+          if (!state.will) state.will = { items: [],
+            categories: willCategoriesOf(null) };
+          state.willLoadedDone = key;
+          state.willLoadError = "";
+          render();
+        }
+        return;
+      }
       const d = snap.data();
-      if ((Number(d.updatedAt) || 0) <=
+      if (loaded && (Number(d.updatedAt) || 0) <=
           (Number(state.will?.updatedAt) || 0)) return;
       const ae = document.activeElement;
-      if (state.willEdit || willSaveTimer ||
+      if (loaded && (state.willEdit || willSaveTimer ||
           ae?.dataset?.willItem || ae?.dataset?.willField ||
           ae?.dataset?.willAddDraft ||
-          ae?.id === "will-new-category") return;
+          ae?.id === "will-new-category")) return;
       state.will = { ...d,
         items: willItemsWithLegacy(d),
         categories: willCategoriesOf(d) };
+      if (!loaded) {
+        state.willLoadedDone = key;
+        state.willLoadError = "";
+      }
       render();
       void syncWillToGrants();
     }, (e) => { console.warn("will vault live", e);
-      willVaultKey = ""; });
+      willVaultKey = "";
+      if (state.willLoadedDone !== key &&
+          willLoadKey() === key) {
+        state.willLoadError = "Could not load My Will." +
+          (e?.code ? " (" + e.code + ")" : "");
+        render();
+      } });
 }
 function willLoadKey() {
   return state.familyId + "|" + (state.user?.uid || "") +
@@ -5007,18 +5037,46 @@ async function saveWillVault(extra = {}) {
   }
   return data;
 }
-async function ensureWillLoaded() {
-  if (DEMO_MODE || !fb || !state.familyId || !state.user)
+async function ensureWillLoaded(force = false) {
+  if (DEMO_MODE) return;
+  if (!fb) {
+    // v337: Will opened before Firebase finished —
+    // kick init once and load when it is ready instead
+    // of sitting on Loading forever.
+    if (!willFbKick) {
+      willFbKick = true;
+      void ensureFirebaseReady().then(() => {
+        willFbKick = false;
+        void ensureWillLoaded();
+        render();
+      }).catch(() => { willFbKick = false; });
+    }
     return;
+  }
+  if (!state.familyId || !state.user) return;
   const key = willLoadKey();
   if (state.willLoadedDone === key) return;
-  if (willLoadPromise) return willLoadPromise;
+  if (willLoadPromise && !force) {
+    // A load for an older key (role/workspace resolved
+    // mid-load) must chain into a load for this key —
+    // returning it alone left Will on Loading forever.
+    if (willLoadPromiseKey === key) return willLoadPromise;
+    return willLoadPromise.then(() => ensureWillLoaded());
+  }
+  // v337: every attempt is numbered. A hung read is
+  // abandoned by timeout / Try again, and its late
+  // result can never overwrite a newer attempt.
+  const attempt = ++willLoadAttempt;
   state.willLoadedFor = key;
-  willLoadPromise = (async () => {
+  if (force) state.willLoadError = "";
+  const promise = (async () => {
     try {
       if (isOwner()) {
-        const snap = await fb.fsMod.getDoc(
-          docRef("willvault", "main"));
+        const snap = await withTimeout(fb.fsMod.getDoc(
+          docRef("willvault", "main")), 8000,
+          "My Will load");
+        if (attempt !== willLoadAttempt ||
+            willLoadKey() !== key) return;
         if (snap.exists()) {
           state.will = { ...snap.data(),
             items: willItemsWithLegacy(snap.data()),
@@ -5027,25 +5085,51 @@ async function ensureWillLoaded() {
           // Migrate old money/sys-will into the vault once.
           willSaveInternal = true;
           try {
-            await saveWillVault({ updatedAt:
-              Number(state.will.updatedAt) || Date.now() });
+            await withTimeout(saveWillVault({ updatedAt:
+              Number(state.will.updatedAt) || Date.now() }),
+              8000, "My Will save");
           } finally { willSaveInternal = false; }
+          if (attempt !== willLoadAttempt ||
+              willLoadKey() !== key) return;
         } else {
           state.will = { items: [],
             categories: willCategoriesOf(null) };
         }
       }
+      if (attempt !== willLoadAttempt ||
+          willLoadKey() !== key) return;
       state.willLoadedDone = key;
       state.willLoadError = "";
       if (isOwner()) subscribeWillVault();
       render();
     } catch (e) { console.warn("will load", e);
+      if (attempt !== willLoadAttempt ||
+          willLoadKey() !== key) return;
       state.willLoadedFor = "";
-      state.willLoadError = "Could not load My Will.";
+      state.willLoadError = e?.code === "workspace-timeout"
+        ? "Could not load My Will. Tap Try again."
+        : "Could not load My Will." +
+          (e?.code ? " (" + e.code + ")" : "");
+      // Listener retries by itself and finishes the
+      // load when the connection/rules allow it.
+      if (isOwner()) subscribeWillVault();
       render();
-    } finally { willLoadPromise = null; }
+    } finally {
+      if (willLoadPromise === promise) {
+        willLoadPromise = null;
+        willLoadPromiseKey = "";
+      }
+      // Key changed while loading: load the new key now.
+      if (attempt === willLoadAttempt &&
+          state.willLoadedDone !== willLoadKey() &&
+          state.familyId && state.user && isOwner() &&
+          willLoadKey() !== key)
+        void ensureWillLoaded();
+    }
   })();
-  return willLoadPromise;
+  willLoadPromise = promise;
+  willLoadPromiseKey = key;
+  return promise;
 }
 async function fetchReleasedWillVault(familyId, quiet) {
   if (DEMO_MODE || !fb || !familyId) return null;
@@ -5794,8 +5878,8 @@ function willView() {
       <h3>📜 My Will</h3>
       <p class="hint">${esc(state.willLoadError ||
         "Loading…")}</p>
-      ${state.willLoadError ? `<button type="button"
-        class="btn btn-primary" data-will-retry>↻ Try again</button>` : ""}
+      <button type="button"
+        class="btn btn-primary" data-will-retry>↻ Try again</button>
     </section></div>`;
   if (isOwner() || DEMO_MODE) return willOwnerHtml();
   const grant = state.sharedGrant;
@@ -5907,7 +5991,9 @@ function bindWillCommon(root) {
 function bindWill() {
   bindWillCommon(document);
   $$("[data-will-retry]").forEach((b) => b.onclick = () => {
-    state.willLoadError = ""; render();
+    state.willLoadError = "";
+    void ensureWillLoaded(true);
+    render();
   });
   $$("[data-will-edit]").forEach((b) => b.onclick = () => {
     state.willEdit = b.dataset.willEdit; render();
@@ -6237,7 +6323,11 @@ function resetWorkspaceData() {
   state.seedVersion = 0; seedMergeAttempted = false;
   // v319: switching shared <-> own must never carry the
   // other workspace's Will / link / access list / modes.
-  state.will = null; state.willVault = null; state.willLoadedFor = ""; state.modifiedSummaryItems = null;
+  state.will = null; state.willVault = null; state.willLoadedFor = "";
+  state.willLoadedDone = ""; state.willLoadError = "";
+  if (willVaultUnsub) { try { willVaultUnsub(); } catch (e) {} willVaultUnsub = null; }
+  willVaultKey = ""; willLoadAttempt++;
+  state.modifiedSummaryItems = null;
   state.loanShareToken = null;
   state.accessGrants = []; state.accessRequests = [];
   state.accessLoadedFor = null; state.myAccessModes = null;
@@ -7642,6 +7732,9 @@ async function handleLogout() {
   state.myAccessModes = null; state.myAccessTabs = null;
   state.accessLoadedFor = null; state.accessError = "";
   state.accessRetryAt = 0; state.accessAttempts = 0; state.will = null; state.willVault = null; state.willLoadedFor = "";
+  state.willLoadedDone = ""; state.willLoadError = "";
+  if (willVaultUnsub) { try { willVaultUnsub(); } catch (e) {} willVaultUnsub = null; }
+  willVaultKey = ""; willLoadAttempt++;
   state.modifiedSummaryItems = null;
   state.memberships = []; state.workspaceError = null;
   state.workspaceLoading = false; state.workspaceUnconfirmed = false;
