@@ -66,13 +66,15 @@ service cloud.firestore {
     function validAccessTabs(t) {
       return t is map
         && t.keys().hasOnly(['dashboard', 'groceries', 'petrol',
-             'money', 'loan', 'modifiedLoan', 'bank', 'will'])
+             'money', 'loan', 'modifiedLoan', 'modifiedSummary',
+             'bank', 'will'])
         && t.get('dashboard', false) is bool
         && t.get('groceries', false) is bool
         && t.get('petrol', false) is bool
         && t.get('money', false) is bool
         && t.get('loan', false) is bool
         && t.get('modifiedLoan', false) is bool
+        && t.get('modifiedSummary', false) is bool
         && t.get('bank', false) is bool
         && t.get('will', false) is bool;
     }
@@ -82,20 +84,22 @@ service cloud.firestore {
     function validAccessModes(m) {
       return m is map
         && m.keys().hasOnly(['dashboard', 'groceries', 'petrol',
-             'money', 'loan', 'modifiedLoan', 'bank', 'will'])
+             'money', 'loan', 'modifiedLoan', 'modifiedSummary',
+             'bank', 'will'])
         && m.get('dashboard', '') in ['', 'view', 'edit']
         && m.get('groceries', '') in ['', 'view', 'edit']
         && m.get('petrol', '') in ['', 'view', 'edit']
         && m.get('money', '') in ['', 'view', 'edit']
         && m.get('loan', '') in ['', 'view', 'edit']
         && m.get('modifiedLoan', '') in ['', 'view', 'edit']
+        && m.get('modifiedSummary', '') in ['', 'view', 'edit']
         && m.get('bank', '') in ['', 'view', 'edit']
         && m.get('will', '') in ['', 'view', 'edit'];
     }
     function validOwnerTabs(o) {
-      return o is map && o.size() <= 6
+      return o is map && o.size() <= 7
         && o.keys().hasOnly(['groceries', 'petrol', 'money',
-             'loan', 'bank', 'updatedAt']);
+             'loan', 'bank', 'modifiedSummary', 'updatedAt']);
     }
     function ownGrant(familyId) {
       return get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data;
@@ -390,6 +394,7 @@ service cloud.firestore {
                         && get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.active == true
                         && get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.email == authEmail().lower()
                         && (get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('modifiedLoan', false) == true
+                            || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('modifiedSummary', false) == true
                             || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('groceries', false) == true
                             || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('loan', false) == true
                             || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('petrol', false) == true

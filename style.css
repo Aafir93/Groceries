@@ -4536,3 +4536,16 @@ html[data-theme="light"] .sharing-link-body{background:#ffffff;color:#12233d}
 
 /* v320 owner original vs modified sharing tab groups */
 .access-group-label{grid-column:1/-1;font-weight:900;font-size:.82rem;letter-spacing:.04em;color:var(--ink);margin-top:6px}
+
+/* v321 Modified Summary: Budget vs Expense only */
+.modified-summary-table{margin-top:6px;border-top:1.5px solid var(--sage-200)}
+.modified-summary-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:8px 2px;border-bottom:1px solid var(--sage-200);font-variant-numeric:tabular-nums}
+.modified-summary-row>span:nth-child(2),.modified-summary-row>span:nth-child(3){text-align:right;min-width:76px}
+.modified-summary-head{font-weight:900;color:var(--muted);font-size:.82rem}
+.modified-summary-total{font-weight:900;border-top:1.5px solid var(--sage-200)}
+.modified-summary-remove{border:0;background:transparent;color:var(--muted);cursor:pointer;padding:2px 4px;font:inherit}
+.modified-summary-actions{margin-top:10px}
+.modified-summary-search{width:100%;margin-top:8px}
+.modified-summary-options{display:grid;gap:6px;margin-top:8px;max-height:280px;overflow:auto}
+.modified-summary-option{display:flex;justify-content:space-between;gap:10px;align-items:center;text-align:left;padding:9px 11px;border:1px solid var(--sage-200);border-radius:12px;background:var(--surface,#fff);color:var(--ink);cursor:pointer;font:inherit}
+.modified-summary-option small{color:var(--muted)}

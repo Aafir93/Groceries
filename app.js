@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v320";
+const APP_VERSION = "v321";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -83,7 +83,7 @@ const SYSTEM_DOC_IDS = new Set([SEED_MARKER_ID,
   LEGACY_SEED_MARKER_ID, BUDGETS_MARKER_ID,
   LEGACY_BUDGETS_MARKER_ID, ACCOUNTS_DOC_ID,
   LEGACY_ACCOUNTS_DOC_ID, TEMPLATES_DOC_ID,
-  LEGACY_TEMPLATES_DOC_ID, LOAN_SHARE_DOC_ID, "sys-will"]);
+  LEGACY_TEMPLATES_DOC_ID, LOAN_SHARE_DOC_ID, "sys-will", "sys-modified-summary"]);
 const isFirestoreReservedId = (id) => /^__.*__$/.test(String(id));
 const PLAN_DOC_PREFIX = "__plan_"; // per-month budget/actual/forecast docs in money collection
 
@@ -149,6 +149,8 @@ const state = {
   accessError: "", accessRetryAt: 0, accessAttempts: 0, accessSyncPending: false, will: null, // v299-v301 email access + My Will
   showShare: false, previewPerson: "", previewTab: "",
   sharingTab: "modifiedLoan", // v320 tab shown in Sharing window
+  modifiedSummaryItems: null, // v321 owner-picked Money expense items
+  modifiedSummaryAddOpen: false,
   authMode: "login",       // "login" | "signup"
   moneySearch: "",
   moneyQuickMode: "add", moneyQuickCurrency: "SAR", moneyQuickRate: null,   // search quick-add: "add" on top | "set" total
@@ -2661,6 +2663,11 @@ function ensureMoneySubscription() {
     const willDoc = docs.find((d) => d.id === WILL_DOC_ID);
     if (willDoc && !document.activeElement?.dataset?.willField)
       state.will = willDoc;
+    const summaryDoc = docs.find(
+      (d) => d.id === "sys-modified-summary");
+    if (summaryDoc && Array.isArray(summaryDoc.items))
+      state.modifiedSummaryItems =
+        cleanModifiedSummaryItems(summaryDoc.items);
     const tpl = docs.find((d) => d.id === TEMPLATES_DOC_ID) ||
       docs.find((d) => d.id === LEGACY_TEMPLATES_DOC_ID);
     if (tpl && tpl.templates)
@@ -2990,10 +2997,11 @@ const ACCESS_TAB_DEFS = [
   ["petrol", "⛽ Petrol"], ["money", "💰 Money"],
   ["loan", "🤝 Loan"],
   ["modifiedLoan", "🤝 Modified Loan"],
+  ["modifiedSummary", "📊 Modified Summary"],
   ["bank", "🏦 Bank"], ["will", "📜 My Will"]];
 const ORIGINAL_ACCESS_TABS = ["groceries", "petrol",
   "money", "loan", "bank", "will"];
-const MODIFIED_ACCESS_TABS = ["modifiedLoan"];
+const MODIFIED_ACCESS_TABS = ["modifiedLoan", "modifiedSummary"];
 // v314/v320: original-tab copies (Groceries list, Petrol,
 // Money, original Loan list, Bank) live ONLY in that
 // person's grant (owner + that email), never in the
@@ -3003,7 +3011,7 @@ const MODIFIED_ACCESS_TABS = ["modifiedLoan"];
 const OWNER_COPY_TABS = ["groceries", "petrol", "money",
   "loan", "bank"];
 const SHARED_COPY_TABS = ["groceries", "petrol", "money",
-  "loan", "modifiedLoan", "bank", "will"];
+  "loan", "modifiedLoan", "modifiedSummary", "bank", "will"];
 // v312: View or Edit is SELECTED per tab, under each
 // email (— / 👁 View / ✏️ Edit). Old grants have no modes:
 // Groceries was Edit, Loan/Dashboard/Will were View only.
@@ -3870,7 +3878,8 @@ async function saveAccessGrant(email, tabs, opts = {}) {
         normEmail(g.email) === email)?.shareToken || "",
     updatedAt: Date.now(),
     ...(tabs.will ? { will: willShareSnapshot() } : {}),
-    ...(OWNER_COPY_TABS.some((k) => tabs[k])
+    ...((OWNER_COPY_TABS.some((k) => tabs[k]) ||
+        tabs.modifiedSummary)
       ? { ownerTabs: ownerTabsSnapshot(
           (state.accessGrants || []).find((g) =>
             normEmail(g.email) === email)?.ownerTabs) }
@@ -3908,6 +3917,230 @@ async function saveAccessGrant(email, tabs, opts = {}) {
   return true;
 }
 
+
+// v321: 📊 Modified Summary — a modified sharing tab.
+// Budget vs Expense summary ONLY for the Money expense
+// items the owner picks. Defaults: Living, Petrol, Rent,
+// Phone, Selma Requirement, Family Entertainment,
+// Friends & Family. Owner clicks ＋ Add Money item to add
+// any other Money expense item (✕ removes one); the pick
+// list is owner-only (money/sys-modified-summary) and the
+// summary copy lives only in each approved person's grant.
+const MODIFIED_SUMMARY_DEFAULTS = [
+  { key: "row:57", label: "Living", fixedLabel: true,
+    group: "daily-living", sub: "Food/Living Expense", row: 57 },
+  { key: "row:69", label: "Petrol", fixedLabel: true,
+    group: "transportation", sub: "Petrol", row: 69 },
+  { key: "row:53", label: "Rent", fixedLabel: true,
+    group: "home", sub: "Rent", row: 53 },
+  { key: "row:58", label: "Phone", fixedLabel: true,
+    group: "daily-living", sub: "Phone", row: 58 },
+  { key: "row:62", label: "Selma Requirement",
+    fixedLabel: true, group: "daily-living",
+    sub: "Selma (Requirement)", row: 62 },
+  { key: "row:79", label: "Family Entertainment",
+    fixedLabel: true, group: "entertainment",
+    sub: "Family Entertainment", row: 79 },
+  { key: "row:89", label: "Friends & Family",
+    fixedLabel: true, group: "misc",
+    sub: "Friends & Family Treat etc", row: 89 }];
+function cleanModifiedSummaryItems(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [], seen = new Set();
+  for (const i of raw.slice(0, 50)) {
+    if (!i || typeof i !== "object") continue;
+    const row = Number(i.row) || 0;
+    const customKey = String(i.customKey || "").slice(0, 120);
+    const key = String(i.key ||
+      (customKey ? "custom:" + customKey : "row:" + row))
+      .slice(0, 140);
+    if (!key || seen.has(key) || (!row && !customKey)) continue;
+    seen.add(key);
+    out.push({ key, label: String(i.label || i.sub || "")
+        .slice(0, 80),
+      fixedLabel: !!i.fixedLabel,
+      group: String(i.group || "").slice(0, 40),
+      sub: String(i.sub || "").slice(0, 80),
+      row, customKey });
+  }
+  return out;
+}
+const modifiedSummaryItems = () =>
+  cleanModifiedSummaryItems(state.modifiedSummaryItems) ||
+  MODIFIED_SUMMARY_DEFAULTS.map((i) => ({ ...i }));
+function modifiedSummaryCatalog() {
+  const out = [];
+  for (const g of moneyGroups("expense"))
+    for (const sub of g.subs) {
+      const row = SUB_ROW[sub] || 0;
+      if (!row) continue;
+      out.push({ key: "row:" + row,
+        label: moneyDisplayName(sub, { row }),
+        group: g.key, groupName: g.name, sub, row,
+        customKey: "" });
+    }
+  const plan = state.monthPlans[currentMonthKey()];
+  for (const l of plan?.lines || []) {
+    if (!l.custom || l.type !== "expense" || l.row) continue;
+    const customKey = customLineKey(l);
+    out.push({ key: "custom:" + customKey,
+      label: moneyDisplayName(l.sub, { customKey }),
+      group: l.group,
+      groupName: moneyGroupByKey(l.group)?.name || l.group,
+      sub: l.sub, row: 0, customKey });
+  }
+  return out;
+}
+function modifiedSummaryData(all) {
+  const cur = currentMonthKey();
+  const months = all || computeAllMonths();
+  const c = months[cur] || {};
+  const comp = c.comp || {};
+  const items = modifiedSummaryItems().map((i) => {
+    let budget = 0, actual = 0;
+    if (i.row) {
+      budget = comp[i.row]?.budget || 0;
+      actual = comp[i.row]?.actual || 0;
+    } else if (i.customKey) {
+      const line = findCustomLine(cur, i.customKey);
+      if (line) {
+        budget = Number(line.budget) || 0;
+        actual = customActualTotal(cur, line);
+      }
+    }
+    return { label: i.fixedLabel ? i.label
+        : moneyDisplayName(i.sub || i.label,
+            { row: i.row || null,
+              customKey: i.customKey || null }),
+      budget: round2(budget), actual: round2(actual) };
+  });
+  return { month: cur, monthLabel: planLabel(cur), items };
+}
+function cleanModifiedSummary(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+  return { month: /^\d{4}-\d{2}$/.test(raw.month || "")
+      ? raw.month : "",
+    monthLabel: String(raw.monthLabel || "").slice(0, 30),
+    items: (Array.isArray(raw.items) ? raw.items : [])
+      .slice(0, 50).filter((i) => i && i.label)
+      .map((i) => ({ label: String(i.label).slice(0, 80),
+        budget: num(i.budget), actual: num(i.actual) })) };
+}
+function modifiedSummaryHtml(data, ownerManage = false) {
+  const d = ownerManage ? modifiedSummaryData()
+    : cleanModifiedSummary(data);
+  const picked = modifiedSummaryItems();
+  const rows = (d?.items || []).map((i, idx) =>
+    `<div class="modified-summary-row" role="row">
+      <span>${esc(i.label)}${ownerManage
+        ? ` <button type="button" class="modified-summary-remove"
+            data-modified-summary-remove="${idx}"
+            aria-label="Remove ${esc(i.label)}">✕</button>`
+        : ""}</span>
+      <span>${mny(i.budget)}</span>
+      <span class="${i.actual > i.budget + 0.004 ? "neg" : ""}">${mny(i.actual)}</span>
+    </div>`).join("");
+  const totalB = (d?.items || [])
+    .reduce((t, i) => t + i.budget, 0);
+  const totalA = (d?.items || [])
+    .reduce((t, i) => t + i.actual, 0);
+  let picker = "";
+  if (ownerManage) {
+    const have = new Set(picked.map((i) => i.key));
+    const options = modifiedSummaryCatalog()
+      .filter((i) => !have.has(i.key))
+      .map((i) => `<button type="button"
+          class="modified-summary-option"
+          data-modified-summary-add="${esc(encodeURIComponent(
+            JSON.stringify(i)))}"
+          data-search="${esc((i.label + " " +
+            i.groupName).toLowerCase())}">
+          <span>${esc(i.label)}</span>
+          <small>${esc(i.groupName)}</small></button>`)
+      .join("");
+    picker = `<div class="modified-summary-actions">
+        <button type="button" class="btn btn-small btn-primary"
+          data-modified-summary-add-toggle>＋ Add Money item</button>
+      </div>${state.modifiedSummaryAddOpen
+        ? `<input class="modified-summary-search" type="search"
+            placeholder="Search Money expense item…"
+            aria-label="Search Money expense item"
+            data-modified-summary-search>
+          <div class="modified-summary-options">${options ||
+            `<p class="hint">—</p>`}</div>` : ""}`;
+  }
+  return `<div class="share-sum-head">📊 Modified Summary</div>
+    <div class="modified-summary-table" role="table"
+      aria-label="Modified Summary, Budget vs Expense">
+      <div class="modified-summary-row modified-summary-head"
+        role="row"><span>${esc(d?.monthLabel || "")}</span>
+        <span>Budget</span><span>Expense</span></div>
+      ${rows || `<p class="hint">—</p>`}
+      ${rows ? `<div class="modified-summary-row modified-summary-total"
+        role="row"><span>Total</span>
+        <span>${mny(totalB)}</span>
+        <span class="${totalA > totalB + 0.004 ? "neg" : ""}">${mny(totalA)}</span></div>` : ""}
+    </div>${picker}`;
+}
+async function saveModifiedSummaryItems(items) {
+  if (!isOwner()) return;
+  state.modifiedSummaryItems =
+    cleanModifiedSummaryItems(items) || [];
+  ownerTabsSyncKey = "";
+  render();
+  try {
+    if (DEMO_MODE) {
+      localStorage.setItem("fgModifiedSummaryDemo",
+        JSON.stringify(state.modifiedSummaryItems));
+    } else {
+      await fb.fsMod.setDoc(
+        docRef("money", "sys-modified-summary"),
+        { items: state.modifiedSummaryItems,
+          updatedAt: Date.now() }, { merge: true });
+    }
+    void syncOwnerTabsToGrants();
+    toast("Modified Summary saved ✓");
+  } catch (e) { console.error(e);
+    toast("Modified Summary could not save."); }
+  render();
+}
+function bindModifiedSummary() {
+  $$("[data-modified-summary-add-toggle]").forEach((b) =>
+    b.onclick = () => {
+      state.modifiedSummaryAddOpen =
+        !state.modifiedSummaryAddOpen;
+      render();
+      document.querySelector(
+        "[data-modified-summary-search]")?.focus();
+    });
+  $$("[data-modified-summary-search]").forEach((el) =>
+    el.oninput = () => {
+      const q = el.value.trim().toLowerCase();
+      $$("[data-modified-summary-add]").forEach((b) => {
+        b.hidden = !!q &&
+          !b.dataset.search.includes(q);
+      });
+    });
+  $$("[data-modified-summary-add]").forEach((b) =>
+    b.onclick = async () => {
+      let item = null;
+      try { item = JSON.parse(
+        decodeURIComponent(b.dataset.modifiedSummaryAdd)); }
+      catch (e) {}
+      if (!item) return;
+      state.modifiedSummaryAddOpen = false;
+      await saveModifiedSummaryItems(
+        [...modifiedSummaryItems(), item]);
+    });
+  $$("[data-modified-summary-remove]").forEach((b) =>
+    b.onclick = async () => {
+      const items = modifiedSummaryItems();
+      items.splice(Number(b.dataset.modifiedSummaryRemove), 1);
+      await saveModifiedSummaryItems(items);
+    });
+}
+
 // v314: Petrol / Money / Bank shared copies (totals only).
 function ownerTabsSnapshot(existing) {
   const cur = currentMonthKey();
@@ -3928,7 +4161,7 @@ function ownerTabsSnapshot(existing) {
           checked: !!i.checked })),
       note: note("groceries") },
     loan: { month: cur, monthLabel: planLabel(cur),
-      rows: loanShareRows(all).slice(0, 100).map((r) => ({
+      rows: loanShareRows(all, true).slice(0, 100).map((r) => ({
         name: String(r.name || "").slice(0, 60),
         pending: round2(r.pending || 0),
         taken: round2(r.taken?.amount || 0),
@@ -3955,6 +4188,7 @@ function ownerTabsSnapshot(existing) {
       totalInHand: shared.bank?.totalInHand || 0,
       tally: shared.dashboard?.tally ?? null,
       rate: shared.bank?.rate || 0, note: note("bank") },
+    modifiedSummary: modifiedSummaryData(all),
     updatedAt: Date.now() };
 }
 function cleanOwnerTabs(raw) {
@@ -4007,6 +4241,7 @@ function cleanOwnerTabs(raw) {
       tally: b.tally == null ? null : num(b.tally),
       rate: num(b.rate),
       note: String(b.note || "").slice(0, 2000) } : null,
+    modifiedSummary: cleanModifiedSummary(raw.modifiedSummary),
     updatedAt: num(raw.updatedAt) };
 }
 function ownerCopyHtml(tab, data, editable, disabled) {
@@ -4075,7 +4310,8 @@ async function syncOwnerTabsToGrants() {
   if (DEMO_MODE || !fb || !isOwner() || !state.familyId ||
       !state.moneyLoaded) return;
   const targets = (state.accessGrants || []).filter((g) =>
-    OWNER_COPY_TABS.some((k) => g.tabs?.[k]));
+    OWNER_COPY_TABS.some((k) => g.tabs?.[k]) ||
+    g.tabs?.modifiedSummary);
   if (!targets.length) return;
   const snap = ownerTabsSnapshot(null);
   const key = JSON.stringify({ ...snap, updatedAt: 0 }) +
@@ -4249,7 +4485,7 @@ function accessTabsInputsHtml(prefix, tabs) {
         data-access-all="${prefix}:">Clear</button>
     </span>${group("👑 Owner original tabs",
       ORIGINAL_ACCESS_TABS)}${group(
-      "🔗 Modified sharing tab", MODIFIED_ACCESS_TABS)}</span>`;
+      "🔗 Modified sharing tabs", MODIFIED_ACCESS_TABS)}</span>`;
 }
 function readAccessTabs(prefix) {
   const modes = {}, out = {};
@@ -4560,7 +4796,8 @@ function resetWorkspaceData() {
   state.seedVersion = 0; seedMergeAttempted = false;
   // v319: switching shared <-> own must never carry the
   // other workspace's Will / link / access list / modes.
-  state.will = null; state.loanShareToken = null;
+  state.will = null; state.modifiedSummaryItems = null;
+  state.loanShareToken = null;
   state.accessGrants = []; state.accessRequests = [];
   state.accessLoadedFor = null; state.myAccessModes = null;
   ownAccessModeKey = "";
@@ -5455,6 +5692,8 @@ function previewView() {
     // Modified Loan: Pending Loan Summary, no Note.
     body = `<div class="share-sum-head">🤝 Modified Loan</div>` +
       loanShareTableHtml(loanShareRows(computeAllMonths()));
+  } else if (tab === "modifiedSummary") {
+    body = modifiedSummaryHtml(null, true);
   }
   const who = person
     ? (person.username || person.email || "Editor") +
@@ -5486,6 +5725,7 @@ function previewView() {
   </div>`;
 }
 function bindPreview() {
+  bindModifiedSummary();
   $$("[data-preview-person]").forEach((b) => b.onclick = () => {
     state.previewPerson = b.dataset.previewPerson;
     state.previewTab = ""; render();
@@ -5537,6 +5777,8 @@ function bindPreview() {
 function sharingTabBodyHtml(tab) {
   if (tab === "groceries") return previewGroceriesHtml();
   if (tab === "will") return previewWillHtml(false);
+  if (tab === "modifiedSummary")
+    return modifiedSummaryHtml(null, true);
   if (OWNER_COPY_TABS.includes(tab))
     return ownerCopyHtml(tab, ownerTabsSnapshot(null),
       false, true);
@@ -5560,6 +5802,7 @@ function sharingTabsHtml() {
   </section>`;
 }
 function bindSharingTabs() {
+  bindModifiedSummary();
   $$("[data-sharing-tab]").forEach((b) => b.onclick = () => {
     state.sharingTab = b.dataset.sharingTab; render();
   });
@@ -6094,6 +6337,7 @@ async function handleLogout() {
   state.myAccessModes = null;
   state.accessLoadedFor = null; state.accessError = "";
   state.accessRetryAt = 0; state.accessAttempts = 0; state.will = null;
+  state.modifiedSummaryItems = null;
   state.memberships = []; state.workspaceError = null;
   state.workspaceLoading = false; state.workspaceUnconfirmed = false;
   workspaceMembershipsUid = null; lastKnownWorkspacePointer = null;
@@ -17177,7 +17421,8 @@ function bindLoanDrag(root) {
 // create/update/delete. Token itself is stored owner-only in
 // money/sys-loan-share. If rules are not published yet, a
 // snapshot link (#loanview=…) still works view-only.
-function loanShareRows(all) {
+const MODIFIED_LOAN_HIDDEN = new Set(["selma", "other"]);
+function loanShareRows(all, includeHidden = false) {
   // v258/v259/v260: CURRENT pending summary only — ACTIVE
   // loans only: any balance still to settle, give OR take,
   // or a planned take/give ahead (Rayees/Father included;
@@ -17188,6 +17433,10 @@ function loanShareRows(all) {
   const cur = currentMonthKey();
   const rows = [];
   for (const person of loanPersons()) { // fixed position
+    // v321: Selma and Other are NOT visible in Modified
+    // Loan (original Loan tab keeps them).
+    if (!includeHidden && MODIFIED_LOAN_HIDDEN.has(
+        String(person).trim().toLowerCase())) continue;
     const summary = loanPersonSummary(person, all, cur);
     if (!loanIsPending(summary)) continue; // active only
     const dates = loanPersonDates(person, all, cur);
@@ -18489,7 +18738,9 @@ function loanShareViewerRows(raw) {
       }
     }
   }
-  return out.filter((r) => r.name);
+  return out.filter((r) => r.name &&
+    !MODIFIED_LOAN_HIDDEN.has(
+      String(r.name).trim().toLowerCase()));
 }
 // v308: 📜 My Will shared copy — view only, from THIS
 // person's own grant snapshot only.
@@ -18582,6 +18833,9 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
     : tab === "modifiedLoan"
       ? `<div class="share-sum-head">🤝 Modified Loan</div>` +
         loanShareTableHtml(rows)
+      : tab === "modifiedSummary"
+        ? modifiedSummaryHtml(
+            loanShareViewerAccess?.ownerTabs?.modifiedSummary)
       : tab === "will"
         ? loanShareWillHtml(tabs.modes.will === "edit")
       : OWNER_COPY_TABS.includes(tab)
@@ -18642,10 +18896,12 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         name: u.displayName || "", familyId, ownerUid,
         tabs: { groceries: false,
           petrol: false, money: false, loan: false,
-          modifiedLoan: true, bank: false, will: false },
+          modifiedLoan: true, modifiedSummary: false,
+          bank: false, will: false },
         modes: { groceries: "",
           petrol: "", money: "", loan: "",
-          modifiedLoan: "view", bank: "", will: "" },
+          modifiedLoan: "view", modifiedSummary: "",
+          bank: "", will: "" },
         status: "pending", createdAt: Date.now() });
       toast("Request sent ✓");
       // v304: now waiting — the Request button goes away.
