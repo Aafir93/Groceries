@@ -4537,15 +4537,67 @@ html[data-theme="light"] .sharing-link-body{background:#ffffff;color:#12233d}
 /* v320 owner original vs modified sharing tab groups */
 .access-group-label{grid-column:1/-1;font-weight:900;font-size:.82rem;letter-spacing:.04em;color:var(--ink);margin-top:6px}
 
-/* v321 Modified Summary: Budget vs Expense only */
-.modified-summary-table{margin-top:6px;border-top:1.5px solid var(--sage-200)}
-.modified-summary-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:14px;align-items:center;padding:8px 2px;border-bottom:1px solid var(--sage-200);font-variant-numeric:tabular-nums}
-.modified-summary-row>span:nth-child(2),.modified-summary-row>span:nth-child(3){text-align:right;min-width:76px}
-.modified-summary-head{font-weight:900;color:var(--muted);font-size:.82rem}
-.modified-summary-total{font-weight:900;border-top:1.5px solid var(--sage-200)}
+/* v323 Modified Summary: modern graph, Budget vs Expense */
+.msum{color:var(--ink);font-variant-numeric:tabular-nums}
+.msum-hero{display:flex;align-items:center;justify-content:space-between;gap:14px;
+  padding:16px;border-radius:20px;color:#ffffff;
+  background:linear-gradient(125deg,#1e3a5f,#1d4ed8 55%,#0f766e);
+  box-shadow:0 10px 24px rgba(29,78,216,.28)}
+.msum-hero .share-sum-head{color:#ffffff;margin:0;font-size:1.08rem}
+.msum-month{margin-top:3px;font-weight:800;color:#ffffff}
+.msum-ring{flex:none;width:82px;height:82px;border-radius:50%;display:grid;place-items:center;
+  background:conic-gradient(#2dd4bf calc(var(--p)*1%),rgba(255,255,255,.28) 0)}
+.msum-ring.over{background:conic-gradient(#fb7185 calc(var(--p)*1%),rgba(255,255,255,.28) 0)}
+.msum-ring>span{width:64px;height:64px;border-radius:50%;display:grid;place-content:center;
+  text-align:center;background:#173a63;color:#ffffff;line-height:1.05}
+.msum-ring strong{font-size:1.12rem}
+.msum-ring small{font-size:.68rem;font-weight:800;color:#bfdbfe}
+.msum-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+.msum-kpis>div{background:var(--surface-2);border:1.5px solid var(--border);
+  border-radius:16px;padding:10px 8px;text-align:center;min-width:0}
+.msum-kpis span{display:block;font-size:.74rem;font-weight:900;color:var(--muted);
+  letter-spacing:.03em;text-transform:uppercase}
+.msum-kpis strong{display:block;margin-top:2px;font-size:1.02rem;overflow-wrap:anywhere}
+.msum-legend{display:flex;gap:16px;margin:12px 2px 2px;font-size:.82rem;
+  font-weight:900;color:var(--muted)}
+.msum-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+.msum-dot.budget{background:#3b82f6}
+.msum-dot.expense{background:#14b8a6}
+.msum-list{display:grid;gap:10px;margin-top:8px}
+.msum-item{background:var(--surface-2);border:1.5px solid var(--border);
+  border-radius:18px;padding:12px 14px}
+.msum-item.over{border-color:#f43f5e}
+.msum-item-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.msum-name{font-weight:900;min-width:0;overflow-wrap:anywhere}
+.msum-pct{flex:none;padding:3px 10px;border-radius:999px;font-size:.78rem;font-weight:900;
+  background:#ccfbf1;color:#115e59;border:1.5px solid #14b8a6}
+.msum-item.over .msum-pct{background:#ffe4e6;color:#881337;border-color:#f43f5e}
+.msum-amounts{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:6px;
+  font-size:.88rem;color:var(--muted);font-weight:700}
+.msum-amounts b{color:var(--ink)}
+.msum-diff{margin-left:auto;font-weight:900;color:var(--dash-teal)}
+.msum-bars{display:grid;gap:5px;margin-top:10px}
+.msum-track{display:block;height:10px;border-radius:999px;overflow:hidden;
+  background:var(--border)}
+.msum-bar{display:block;height:100%;border-radius:999px;min-width:0;
+  transition:width .35s ease}
+.msum-bar.budget{background:linear-gradient(90deg,#60a5fa,#2563eb)}
+.msum-bar.expense{background:linear-gradient(90deg,#2dd4bf,#0f766e)}
+.msum-bar.expense.over{background:linear-gradient(90deg,#fb7185,#e11d48)}
 .modified-summary-remove{border:0;background:transparent;color:var(--muted);cursor:pointer;padding:2px 4px;font:inherit}
-.modified-summary-actions{margin-top:10px}
+.modified-summary-actions{margin-top:12px}
 .modified-summary-search{width:100%;margin-top:8px}
 .modified-summary-options{display:grid;gap:6px;margin-top:8px;max-height:280px;overflow:auto}
-.modified-summary-option{display:flex;justify-content:space-between;gap:10px;align-items:center;text-align:left;padding:9px 11px;border:1px solid var(--sage-200);border-radius:12px;background:var(--surface,#fff);color:var(--ink);cursor:pointer;font:inherit}
+.modified-summary-option{display:flex;justify-content:space-between;gap:10px;align-items:center;text-align:left;padding:9px 11px;border:1.5px solid var(--border);border-radius:12px;background:var(--card);color:var(--ink);cursor:pointer;font:inherit}
 .modified-summary-option small{color:var(--muted)}
+html[data-theme="dark"] .msum-pct{background:#123a36;color:#99f6e4;border-color:#2dd4bf}
+html[data-theme="dark"] .msum-item.over .msum-pct{background:#4c0519;color:#fecdd3;border-color:#fb7185}
+html[data-theme="dark"] .msum-item.over{border-color:#fb7185}
+@media(max-width:380px){
+  .msum-hero{padding:13px;border-radius:17px}
+  .msum-ring{width:72px;height:72px}
+  .msum-ring>span{width:56px;height:56px}
+  .msum-kpis strong{font-size:.92rem}
+  .msum-item{padding:11px 12px;border-radius:16px}
+  .msum-diff{margin-left:0}
+}

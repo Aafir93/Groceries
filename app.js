@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v322";
+const APP_VERSION = "v323";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3992,7 +3992,8 @@ async function saveAccessGrant(email, tabs, opts = {}) {
 }
 
 
-// v322: 📊 Modified Summary — a modified sharing tab.
+// v323: 📊 Modified Summary — modern graph.
+// A modified sharing tab.
 // Budget vs Expense summary ONLY for the Money expense
 // items the owner picks. Defaults: Living, Petrol, Rent,
 // Phone, Selma Requirement, Family Entertainment,
@@ -4105,20 +4106,48 @@ function modifiedSummaryHtml(data, ownerManage = false) {
   const d = ownerManage ? modifiedSummaryData()
     : cleanModifiedSummary(data);
   const picked = modifiedSummaryItems();
-  const rows = (d?.items || []).map((i, idx) =>
-    `<div class="modified-summary-row" role="row">
-      <span>${esc(i.label)}${ownerManage
-        ? ` <button type="button" class="modified-summary-remove"
-            data-modified-summary-remove="${idx}"
-            aria-label="Remove ${esc(i.label)}">✕</button>`
-        : ""}</span>
-      <span>${mny(i.budget)}</span>
-      <span class="${i.actual > i.budget + 0.004 ? "neg" : ""}">${mny(i.actual)}</span>
-    </div>`).join("");
-  const totalB = (d?.items || [])
-    .reduce((t, i) => t + i.budget, 0);
-  const totalA = (d?.items || [])
-    .reduce((t, i) => t + i.actual, 0);
+  const items = d?.items || [];
+  const totalB = items.reduce((t, i) => t + i.budget, 0);
+  const totalA = items.reduce((t, i) => t + i.actual, 0);
+  const left = totalB - totalA;
+  const usedPct = totalB > 0 ? totalA / totalB * 100
+    : (totalA > 0 ? 100 : 0);
+  const scale = Math.max(0, ...items.flatMap((i) =>
+    [Math.abs(i.budget), Math.abs(i.actual)]));
+  const barW = (v) => scale > 0
+    ? Math.min(100, Math.abs(v) / scale * 100) : 0;
+  const rows = items.map((i, idx) => {
+    const over = i.actual > i.budget + 0.004;
+    const pct = i.budget > 0
+      ? Math.round(i.actual / i.budget * 100) + "%"
+      : (i.actual > 0 ? "Over" : "0%");
+    const diff = i.budget - i.actual;
+    return `<div class="msum-item${over ? " over" : ""}">
+      <div class="msum-item-top">
+        <span class="msum-name">${esc(i.label)}${ownerManage
+          ? ` <button type="button" class="modified-summary-remove"
+              data-modified-summary-remove="${idx}"
+              aria-label="Remove ${esc(i.label)}">✕</button>`
+          : ""}</span>
+        <span class="msum-pct">${pct}</span>
+      </div>
+      <div class="msum-amounts">
+        <span><i class="msum-dot budget"></i>Budget
+          <b>${mny(i.budget)}</b></span>
+        <span><i class="msum-dot expense"></i>Expense
+          <b class="${over ? "neg" : ""}">${mny(i.actual)}</b></span>
+        <span class="msum-diff ${over ? "neg" : ""}">${
+          over ? "Over " + mny(-diff) : "Left " + mny(diff)}</span>
+      </div>
+      <div class="msum-bars" role="img"
+        aria-label="${esc(i.label)}: Budget ${mny(i.budget)}, Expense ${mny(i.actual)}">
+        <span class="msum-track"><span class="msum-bar budget"
+          style="width:${barW(i.budget).toFixed(1)}%"></span></span>
+        <span class="msum-track"><span class="msum-bar expense${over ? " over" : ""}"
+          style="width:${barW(i.actual).toFixed(1)}%"></span></span>
+      </div>
+    </div>`;
+  }).join("");
   let picker = "";
   if (ownerManage) {
     const have = new Set(picked.map((i) => i.key));
@@ -4144,18 +4173,33 @@ function modifiedSummaryHtml(data, ownerManage = false) {
           <div class="modified-summary-options">${options ||
             `<p class="hint">—</p>`}</div>` : ""}`;
   }
-  return `<div class="share-sum-head">📊 Modified Summary</div>
-    <div class="modified-summary-table" role="table"
-      aria-label="Modified Summary, Budget vs Expense">
-      <div class="modified-summary-row modified-summary-head"
-        role="row"><span>${esc(d?.monthLabel || "")}</span>
-        <span>Budget</span><span>Expense</span></div>
-      ${rows || `<p class="hint">—</p>`}
-      ${rows ? `<div class="modified-summary-row modified-summary-total"
-        role="row"><span>Total</span>
-        <span>${mny(totalB)}</span>
-        <span class="${totalA > totalB + 0.004 ? "neg" : ""}">${mny(totalA)}</span></div>` : ""}
-    </div>${picker}`;
+  return `<div class="msum">
+    <div class="msum-hero">
+      <div class="msum-hero-text">
+        <div class="share-sum-head">📊 Modified Summary</div>
+        <div class="msum-month">${esc(d?.monthLabel || "")}</div>
+      </div>
+      <div class="msum-ring${left < -0.004 ? " over" : ""}"
+        style="--p:${Math.min(100, Math.max(0, usedPct)).toFixed(1)}"
+        role="img" aria-label="${Math.round(usedPct)}% used">
+        <span><strong>${Math.round(usedPct)}%</strong>
+        <small>used</small></span>
+      </div>
+    </div>
+    <div class="msum-kpis">
+      <div><span>Budget</span><strong>${mny(totalB)}</strong></div>
+      <div><span>Expense</span>
+        <strong class="${left < -0.004 ? "neg" : ""}">${mny(totalA)}</strong></div>
+      <div><span>${left < -0.004 ? "Over" : "Left"}</span>
+        <strong class="${left < -0.004 ? "neg" : ""}">${mny(Math.abs(left))}</strong></div>
+    </div>
+    <div class="msum-legend">
+      <span><i class="msum-dot budget"></i>Budget</span>
+      <span><i class="msum-dot expense"></i>Expense</span>
+    </div>
+    <div class="msum-list">${rows || `<p class="hint">—</p>`}</div>
+    ${picker}
+  </div>`;
 }
 async function saveModifiedSummaryItems(items) {
   if (!isOwner()) return;
