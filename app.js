@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v283";
+const APP_VERSION = "v284";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2862,7 +2862,8 @@ function showLogin() {
   // v282: shared Loan link never shows login.
   if (document.documentElement.dataset.shareView === "1" ||
       loanShareTokenFromUrl(location.search, location.hash) ||
-      location.hash.startsWith("#loanview=")) return;
+      location.hash.startsWith("#loanview=") ||
+      loanShareSavedView()) return;
   syncVersionVisibility(); // role unknown here: version stays hidden
   $("#app-screen").hidden = true;
   $("#login-screen").hidden = false;
@@ -15203,6 +15204,71 @@ function loanShareTokenFromUrl(search, hash) {
   }
   return "";
 }
+// v284: first open was fine, then the phone stuck on the
+// username/password window. Reopening from the home screen /
+// app icon (or a browser restore) drops ?loan=…#loan=… and
+// lands on the manifest start_url (bare index.html) = login.
+// Remember the share view on THIS device so a bare reopen
+// returns to the summary and asks nothing. The small
+// "Family Basket sign in" link in the viewer (?signin=1)
+// clears it, so the owner is never trapped in the summary.
+const LOAN_SHARE_VIEW_KEY = "fgLoanShareView";
+function loanShareSavedView() {
+  try {
+    if (new URLSearchParams(location.search).get("signin"))
+      return null;
+    const saved = JSON.parse(
+      localStorage.getItem(LOAN_SHARE_VIEW_KEY) || "null");
+    if (!saved || typeof saved !== "object") return null;
+    if (/^[A-Za-z0-9_-]{18,80}$/.test(saved.token || ""))
+      return { token: saved.token, snapshot: "" };
+    if (typeof saved.snapshot === "string" &&
+        saved.snapshot.length > 20)
+      return { token: "", snapshot: saved.snapshot };
+  } catch (e) {}
+  return null;
+}
+function loanShareRememberView(token, snapshot) {
+  try {
+    localStorage.setItem(LOAN_SHARE_VIEW_KEY, JSON.stringify(
+      token ? { token } : { snapshot }));
+  } catch (e) {}
+}
+function loanShareForgetView() {
+  try { localStorage.removeItem(LOAN_SHARE_VIEW_KEY); }
+  catch (e) {}
+}
+let loanShareSwChecked = false;
+function loanShareUpdateServiceWorker() {
+  // v284: share boot used to return before the normal SW
+  // registration/update code, so a phone that only ever
+  // opened the share link could stay on old cached code
+  // (the login window). Register + check for an update
+  // here too; reload once when a new worker takes control.
+  if (loanShareSwChecked || !("serviceWorker" in navigator) ||
+      !(location.protocol === "https:" ||
+        location.hostname === "localhost")) return;
+  loanShareSwChecked = true;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener(
+    "controllerchange", () => {
+      if (reloading) return;
+      try {
+        if (sessionStorage.getItem("fgSwReloaded") ===
+            APP_VERSION) return;
+        sessionStorage.setItem("fgSwReloaded", APP_VERSION);
+      } catch (e) {}
+      reloading = true;
+      setTimeout(() => location.reload(), 200);
+    });
+  navigator.serviceWorker.register(
+    "sw.js?v=" + APP_VERSION.slice(1),
+    { updateViaCache: "none" }).then((reg) => {
+      if (reg.waiting && navigator.serviceWorker.controller)
+        reg.waiting.postMessage({ type: "SKIP_WAITING" });
+      return reg.update().catch(() => {});
+    }).catch(() => {});
+}
 async function writeLoanShareDoc(token, rows,
     note = state.loanShareNote) {
   const fields = {};
@@ -15596,13 +15662,43 @@ function renderLoanShareViewer(rows, updatedAt, message, note) {
       : ""}</p>
     ${message ? `<p class="hint">${esc(message)}</p>`
       : loanShareTableHtml(rows) + loanShareNoteHtml(note)}
+    <p class="loan-share-signin"><a href="?signin=1">Family Basket sign in</a></p>
   </div>`;
 }
+let loanShareViewerKey = "";
 function loanShareViewerBoot() {
-  const token = loanShareTokenFromUrl(location.search, location.hash);
-  const hash = location.hash.startsWith("#loanview=")
+  if (new URLSearchParams(location.search).get("signin")) {
+    loanShareForgetView();
+    delete document.documentElement.dataset.shareView;
+    return false;
+  }
+  let token = loanShareTokenFromUrl(location.search, location.hash);
+  let hash = location.hash.startsWith("#loanview=")
     ? location.hash.slice("#loanview=".length) : "";
+  if (token || hash) loanShareRememberView(token, hash);
+  else {
+    // Bare reopen (home-screen icon / browser restore drops
+    // the token): restore this device's share view instead
+    // of the username/password window.
+    const saved = loanShareSavedView();
+    if (saved) { token = saved.token; hash = saved.snapshot; }
+  }
   if (!token && !hash) return false;
+  const key = token || ("view:" + hash.slice(0, 64));
+  if (key === loanShareViewerKey) return true;
+  loanShareViewerKey = key;
+  loanShareUpdateServiceWorker();
+  if (!loanShareViewerBoot._bound) {
+    loanShareViewerBoot._bound = true;
+    const again = () => { loanShareViewerKey = "";
+      loanShareViewerBoot(); };
+    window.addEventListener("hashchange", again);
+    window.addEventListener("pageshow", (e) => {
+      // Back/forward cache restore can resurrect the login
+      // DOM under the summary; re-render the viewer.
+      if (e.persisted) again();
+    });
+  }
   if (hash) {
     try {
       const enc = hash.replace(/-/g, "+").replace(/_/g, "/");

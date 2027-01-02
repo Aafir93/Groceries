@@ -3618,3 +3618,7 @@ html[data-share-view="1"] #login-screen,html[data-share-view="1"] #app-screen{di
 .gold-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .gold-actions button{flex:1 1 auto;min-height:34px;padding:6px 8px;border-radius:8px;border:1.5px solid #b45309;background:#fffbeb;color:#78350f;font:inherit;font-size:.76rem;font-weight:900;cursor:pointer}
 html[data-theme="dark"] .gold-actions button{background:#451a03;color:#fde68a;border-color:#f59e0b}
+
+/* v284 share viewer sign-in escape (owner not trapped) */
+.loan-share-signin{margin:18px 0 0;text-align:center;font-size:.8rem}
+.loan-share-signin a{color:var(--muted);text-decoration:none}

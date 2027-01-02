@@ -5,14 +5,14 @@
 //
 // Bump CACHE_VERSION whenever you change app files, so phones
 // pick up the new version.
-const CACHE_VERSION = "family-groceries-v283";
+const CACHE_VERSION = "family-groceries-v284";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./style.css?v=283",
-  "./app.js?v=283",
-  "./config.js?v=283",
-  "./seed.js?v=283",
+  "./style.css?v=284",
+  "./app.js?v=284",
+  "./config.js?v=284",
+  "./seed.js?v=284",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png"
@@ -70,7 +70,16 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(event.request, { cache: "no-store" }).then((resp) => {
       const copy = resp.clone();
-      caches.open(CACHE_VERSION).then((c) => c.put(event.request, copy));
+      const shellCopy = resp.clone();
+      caches.open(CACHE_VERSION).then((c) => {
+        c.put(event.request, copy);
+        // v284: a share-link navigation (?loan=…) is the same
+        // shell; also cache it as index.html so a bare
+        // home-screen reopen works offline and restores the
+        // summary instead of the login window.
+        if (event.request.mode === "navigate" && resp.ok)
+          c.put("./index.html", shellCopy);
+      });
       return resp;
     }).catch(() => caches.match(event.request)
       .then((cached) => cached || caches.match("./index.html")))
