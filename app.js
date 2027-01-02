@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v330";
+const APP_VERSION = "v331";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3290,6 +3290,31 @@ function cleanWillItems(raw) {
 }
 const willVisibility = (v) =>
   ["always", "hidden", "off"].includes(v) ? v : "hidden";
+// v331: gold stays separate from cash loan everywhere,
+// including 📜 My Will 🤝 Loan — fully (Selma gold bar).
+function cleanLoanGold(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+  if (!(num(raw.grams) > 0)) return null;
+  return { grams: num(raw.grams),
+    takenGrams: num(raw.takenGrams),
+    givenGrams: num(raw.givenGrams),
+    takenValue: num(raw.takenValue),
+    givenValue: num(raw.givenValue),
+    rateBorrow: num(raw.rateBorrow),
+    makingPct: num(raw.makingPct),
+    borrowValue: num(raw.borrowValue),
+    rateNow: num(raw.rateNow),
+    rateNowQar: num(raw.rateNowQar),
+    valueNow: num(raw.valueNow),
+    settleValue: num(raw.settleValue),
+    settleMonths: (Array.isArray(raw.settleMonths)
+      ? raw.settleMonths : []).slice(0, 12)
+      .filter((m) => /^\d{4}-\d{2}$/.test(m)),
+    plannedGrams: num(raw.plannedGrams),
+    rateAt: num(raw.rateAt), rateAuto: !!raw.rateAuto,
+    diff: num(raw.diff) };
+}
 function cleanWillAuto(raw) {
   if (!raw || typeof raw !== "object") return null;
   const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
@@ -3313,7 +3338,8 @@ function cleanWillAuto(raw) {
         .map((r) => ({ name: String(r.name).slice(0, 60),
           pending: num(r.pending), taken: num(r.taken),
           given: num(r.given),
-          planned: num(r.planned) })) } : null,
+          planned: num(r.planned),
+          gold: cleanLoanGold(r.gold) })) } : null,
     updatedAt: num(raw.updatedAt) };
 }
 function willOwnerName(w) {
@@ -4483,7 +4509,8 @@ function ownerTabsSnapshot(existing) {
         pending: round2(r.pending || 0),
         taken: round2(r.taken?.amount || 0),
         given: round2(r.given?.amount || 0),
-        planned: round2(r.planned?.amount || 0) })),
+        planned: round2(r.planned?.amount || 0),
+        gold: cleanLoanGold(r.gold) })),
       note: note("loan") },
     petrol: { month: cur, monthLabel: planLabel(cur),
       budget: round2(p.budget || 0),
@@ -4542,7 +4569,8 @@ function cleanOwnerTabs(raw) {
         .filter((r) => r && r.name)
         .map((r) => ({ name: String(r.name).slice(0, 60),
           pending: num(r.pending), taken: num(r.taken),
-          given: num(r.given), planned: num(r.planned) })) } : null,
+          given: num(r.given), planned: num(r.planned),
+          gold: cleanLoanGold(r.gold) })) } : null,
     petrol: p ? { ...p, budget: num(raw.petrol.budget),
       actual: num(raw.petrol.actual),
       balance: num(raw.petrol.balance),
@@ -4593,7 +4621,8 @@ function ownerCopyHtml(tab, data, editable, disabled) {
     const x = d?.loan;
     rows = x ? row(x.monthLabel || x.month, "") +
       x.rows.map((r) => row(esc(r.name),
-        mny(r.pending))).join("") : "";
+        mny(r.pending)) +
+        loanGoldBarHtml(r.name, r.gold)).join("") : "";
   } else if (tab === "petrol") {
     head = "⛽ Petrol";
     const x = d?.petrol;
@@ -5170,7 +5199,8 @@ function willAutoHtml(auto, bankVis, loanVis) {
     const rows = a?.loan?.rows?.length
       ? a.loan.rows.map((r) => `<div class="sharing-will-row">
           <span>${esc(r.name)}</span>
-          <strong>${mny(r.pending)}</strong></div>`).join("")
+          <strong>${mny(r.pending)}</strong></div>${
+          loanGoldBarHtml(r.name, r.gold)}`).join("")
       : `<p class="hint">—</p>`;
     out += `<section class="will-cat"><h3>🤝 Loan — fully${a?.loan?.monthLabel
       ? " · " + esc(a.loan.monthLabel) : ""}</h3>${rows}</section>`;
@@ -5334,7 +5364,7 @@ function willOwnerHtml() {
       <button type="button" class="btn btn-primary will-add-btn" data-will-add>＋ Add item</button>
     </section>
     ${cats}
-    ${willAutoHtml(w.auto || willAutoSnapshot(),
+    ${willAutoHtml(willAutoSnapshot() || w.auto,
       willVisibility(w.bankVisibility), willVisibility(w.loanVisibility))}
     ${willFieldsHtml(w, true)}
     <small class="hint">${w.updatedAt
