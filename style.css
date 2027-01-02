@@ -2997,3 +2997,39 @@ button.net-badge{background:none;border:0;padding:6px 2px;cursor:pointer;font:in
 .loan-budget-first-row{grid-template-columns:1.2fr 1fr 1fr 1fr 1fr 1fr auto}
 .loan-budget-first-row .field select{min-height:34px;padding:4px 6px;font-size:16px;width:100%}
 @media(max-width:640px){.loan-budget-first-row{grid-template-columns:1fr 1fr}.loan-budget-first-row .btn{grid-column:1/-1}}
+
+/* v250 Loan: fixed position, Taken/Given/Projected dates
+   column (no End column), click-to-edit amounts (Money
+   method), owner dashboard + view-only share summary. */
+.loan-simple-row{grid-template-columns:minmax(0,1.15fr) .78fr .78fr 1.2fr 32px}
+.loan-cf-row{grid-template-columns:minmax(0,1.15fr) .78fr .78fr 1.2fr 36px}
+.loan-dates{display:grid;gap:0;text-align:left;color:var(--muted);font-size:.68rem;font-weight:600;line-height:1.35;font-variant-numeric:tabular-nums}
+.loan-dates>span{white-space:normal;overflow-wrap:anywhere}
+.loan-dates-cell{text-align:left!important;white-space:normal!important}
+.loan-bal-sub{display:block;color:var(--muted);font-size:.66rem;font-weight:700}
+.loan-amt-click{display:inline-block;min-width:0;text-align:right}
+.loan-dashboard,.loan-share-box{margin-top:14px;border-top:1.5px solid var(--sage-200);padding-top:8px}
+.loan-dash-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:6px}
+.loan-dash-card{display:grid;gap:1px;padding:8px;border:1.5px solid var(--sage-200);border-radius:11px;background:var(--card);font-variant-numeric:tabular-nums}
+.loan-dash-card span{color:var(--muted);font-size:.68rem;font-weight:800}
+.loan-dash-card strong{font-size:.95rem;overflow-wrap:anywhere}
+.loan-dash-card small{color:var(--muted);font-size:.66rem;font-weight:600}
+.loan-dash-list{display:grid;gap:2px;margin-top:8px;font-size:.78rem;font-variant-numeric:tabular-nums}
+.loan-dash-list strong{font-size:.72rem}
+.loan-share-table{margin-top:6px;border-top:1.5px solid var(--sage-200)}
+.loan-share-row{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) .8fr;gap:6px;align-items:center;padding:4px 0;border-top:1px solid var(--sage-200);font-size:.82rem;font-variant-numeric:tabular-nums}
+.loan-share-row>span{display:grid;min-width:0;overflow-wrap:anywhere}
+.loan-share-row>span:last-child{text-align:right;font-weight:800}
+.loan-share-row small{color:var(--muted);font-size:.66rem;font-weight:700}
+.loan-share-head{border-top:0;color:var(--muted);font-size:.7rem;font-weight:900}
+.loan-share-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.loan-share-link{width:100%;margin-top:6px;padding:8px;border:1.5px solid var(--sage-200);border-radius:10px;background:var(--card);color:inherit;font-size:.75rem}
+#loan-share-view{max-width:640px;margin:0 auto;padding:18px 14px 40px}
+.loan-share-view-card{background:var(--card);border:1.5px solid var(--sage-200);border-radius:16px;padding:16px}
+.loan-share-view-card h1{margin:0 0 4px;font-size:1.15rem}
+@media(max-width:520px){
+  .loan-simple-row{grid-template-columns:minmax(0,1fr) .72fr .72fr 1.15fr 30px;font-size:.76rem;gap:3px}
+  .loan-cf-row{grid-template-columns:minmax(0,1fr) .72fr .72fr 1.15fr 32px;font-size:.76rem;gap:3px}
+  .loan-dash-grid{grid-template-columns:repeat(2,1fr)}
+  .loan-dates{font-size:.62rem}
+}

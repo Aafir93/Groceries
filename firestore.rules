@@ -163,6 +163,41 @@ service cloud.firestore {
       }
     }
 
+    // v250: Loan summary view-only link. Anyone WITH the
+    // random token can GET that one summary doc (Name/Month/
+    // Amount Taken/Given/Planned only — no End Balance, no
+    // balances, no Money). No listing, so tokens cannot be
+    // enumerated. Only the workspace owner creates/updates/
+    // deletes it. Grocery/Dine Out sharing above is unchanged.
+    match /loanShares/{token} {
+      allow get: if resource.data.active == true
+        || (signedIn()
+            && resource.data.ownerUid == request.auth.uid);
+      allow list: if false;
+      allow create: if signedIn()
+        && token.size() >= 18
+        && request.resource.data.ownerUid == request.auth.uid
+        && isOwner(request.resource.data.familyId)
+        && request.resource.data.active == true
+        && request.resource.data.rows is list
+        && request.resource.data.rows.size() <= 300
+        && request.resource.data.keys().hasOnly(
+             ['familyId', 'ownerUid', 'rows', 'active',
+              'updatedAt', 'version']);
+      allow update: if signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.familyId == resource.data.familyId
+        && isOwner(request.resource.data.familyId)
+        && request.resource.data.rows is list
+        && request.resource.data.rows.size() <= 300
+        && request.resource.data.keys().hasOnly(
+             ['familyId', 'ownerUid', 'rows', 'active',
+              'updatedAt', 'version']);
+      allow delete: if signedIn()
+        && resource.data.ownerUid == request.auth.uid;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
