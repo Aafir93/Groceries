@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v318";
+const APP_VERSION = "v319";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2995,6 +2995,26 @@ const SHARED_COPY_TABS = ["loan", "petrol",
 // email (— / 👁 View / ✏️ Edit). Old grants have no modes:
 // Groceries was Edit, Loan/Dashboard/Will were View only.
 const ACCESS_MODE_LABEL = { view: "👁 View", edit: "✏️ Edit" };
+// v319: same link, two places. The sharing link / app
+// link opens the tabs selected for that email; the same
+// person can also tap My own budget and build THEIR OWN
+// budget from 0 (their uid workspace, never Aafir's).
+// The choice is remembered on this device per person:
+// app link reopens where they last chose, the sharing
+// link always shows the shared tabs, and 🤝 Shared tabs
+// / 🏠 My own budget switch back and forth.
+function ownBudgetChoice(uid) {
+  try { return !!uid &&
+    localStorage.getItem("fgOwnBudget:" + uid) === "1"; }
+  catch (e) { return false; }
+}
+function setOwnBudgetChoice(uid, on) {
+  try {
+    if (!uid) return;
+    if (on) localStorage.setItem("fgOwnBudget:" + uid, "1");
+    else localStorage.removeItem("fgOwnBudget:" + uid);
+  } catch (e) {}
+}
 const normEmail = (v) => String(v || "").trim().toLowerCase();
 const validEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail(v));
 function cleanAccessTabs(t) {
@@ -4122,7 +4142,11 @@ async function claimGroceriesGrant(user) {
           joinedAt: Date.now() },
         lastAccessGrant: grant.id });
     }
-    setExplicitWorkspace(user.uid, grant.familyId);
+    // v319: do not pull them out of their own budget —
+    // only default to the shared tabs when they have not
+    // chosen My own budget on this device.
+    if (!ownBudgetChoice(user.uid))
+      setExplicitWorkspace(user.uid, grant.familyId);
     return grant;
   } catch (e) { console.warn("approved grant claim", e);
     return null; }
@@ -4459,6 +4483,12 @@ function resetWorkspaceData() {
   state.familyDocLoaded = false; state.productsLoaded = false;
   state.productsFromServer = false;
   state.seedVersion = 0; seedMergeAttempted = false;
+  // v319: switching shared <-> own must never carry the
+  // other workspace's Will / link / access list / modes.
+  state.will = null; state.loanShareToken = null;
+  state.accessGrants = []; state.accessRequests = [];
+  state.accessLoadedFor = null; state.myAccessModes = null;
+  ownAccessModeKey = "";
   state.newItemDraft = null;
   state.workspaceLoading = false;
   state.workspaceUnconfirmed = false;
@@ -4747,7 +4777,7 @@ async function ensureOwnWorkspace(user, options = {}) {
       Math.max(250, remaining() - 500), "create workspace");
     if (stale()) return false;
     const adopted = await adoptFamily(ownId, fresh, user, options);
-    if (adopted) toast("Welcome! Your own fresh workspace is ready 🎉");
+    if (adopted) toast("🏠 My own budget · 0 ✓");
     return adopted;
   } catch (e) {
     if (stale()) return false;
@@ -4762,6 +4792,10 @@ async function ensureOwnWorkspace(user, options = {}) {
 }
 function chooseProbedWorkspace(found, ctx) {
   const pick = (fid) => (fid && found.has(fid)) ? fid : null;
+  // v319: My own budget chosen — their uid workspace wins
+  // over the shared Editor workspace on the same link.
+  if (ctx.wantOwn && found.has(ctx.user.uid))
+    return ctx.user.uid;
   const ownedShared = [DEFAULT_FAMILY_ID, ...ctx.storedOrder]
     .filter((fid, i, a) => a.indexOf(fid) === i)
     .find((fid) => fid !== ctx.user.uid &&
@@ -4998,8 +5032,10 @@ async function resolveFamily(user, options = {}) {
   }
   workspaceMembershipsUid = user.uid;
 
+  const wantOwn = !isOwnerSheetUser(user) &&
+    ownBudgetChoice(user.uid);
   const chosen = chooseProbedWorkspace(found,
-    { explicit, candidate, storedOrder, user });
+    { explicit, candidate, storedOrder, user, wantOwn });
   const fallback = fallbackWorkspaceChoice(
     { explicit, candidate, memberships: state.memberships,
       user, unknown,
@@ -5016,6 +5052,18 @@ async function resolveFamily(user, options = {}) {
   const preferOwnerFallback =
     (!explicit || explicit === user.uid) && fallback &&
     fallback.role === "owner" && chosen !== fallback.familyId;
+  // v319: My own budget chosen but not created yet —
+  // create it from 0 instead of landing in shared tabs.
+  if (wantOwn && !found.has(user.uid) &&
+      (statuses.get(user.uid) === "missing" ||
+       statuses.get(user.uid) === "denied")) {
+    const created = await ensureOwnWorkspace(user,
+      { attempt, deadline,
+        knownStatus: statuses.get(user.uid),
+        persistMemberships: usersKnown });
+    if (stale()) return false;
+    if (created) { clearWorkspaceWatchdog(); return true; }
+  }
   if (chosen && !preferOwnerFallback) {
     const cand = candidate && found.get(candidate);
     if (!explicit && cand && cand.role === "editor" &&
@@ -5080,11 +5128,22 @@ async function enterApp(user, skipQuick = false) {
   }
   loanShareForgetView(); // v293 owner app wins on this device
   showApp();
+  // v319: ?own=1 = My own budget from 0; ?shared=1 =
+  // back to the shared tabs. Same link either way.
+  const linkParams = new URLSearchParams(location.search);
+  if (!isOwnerSheetUser(user) && linkParams.get("own"))
+    setOwnBudgetChoice(user.uid, true);
+  if (!isOwnerSheetUser(user) && linkParams.get("shared"))
+    setOwnBudgetChoice(user.uid, false);
+  const wantOwn = !isOwnerSheetUser(user) &&
+    ownBudgetChoice(user.uid);
   const approvedGrant = !DEMO_MODE
     ? await claimGroceriesGrant(user) : null;
-  if (approvedGrant && !approvedGrant.tabs?.groceries) {
-    // Loan / Dashboard / Will only: shared copy only.
-    // Never their own owner-style sheet, never owner sheet.
+  if (approvedGrant && !approvedGrant.tabs?.groceries &&
+      !wantOwn) {
+    // Loan / Petrol / Money / Bank / Will only: shared
+    // copy by default — unless they chose My own budget.
+    // Never Aafir's owner sheet either way.
     if (approvedGrant.shareToken) {
       const q = new URLSearchParams({
         loan: approvedGrant.shareToken,
@@ -5102,6 +5161,7 @@ async function enterApp(user, skipQuick = false) {
         approvedGrant.tabs, approvedGrant.modes));
     return;
   }
+  if (wantOwn) setExplicitWorkspace(user.uid, user.uid);
   if (!DEMO_MODE) {
     // v91 token before probes; v211 force-refresh so a session
     // revoked by the password reset goes to login, not empty Bank.
@@ -5113,13 +5173,19 @@ async function enterApp(user, skipQuick = false) {
   else { state.familyId = "demo"; state.role = "owner"; }
   subscribeAll();
   if (isOwner()) void loadAccessControl();
+  // v319: tapped My own budget — land on Money to build.
+  if (linkParams.get("own") && wantOwn &&
+      state.familyId === user.uid) state.section = "money";
   render();
   loginMethodChosen = false;
 }
 async function switchWorkspace(fid) {
   if (!fid) return;
+  // v319: a shared person may switch only between the
+  // shared tabs and their OWN budget (uid workspace).
   if (state.sharedOnly && state.sharedGrant &&
-      fid !== state.sharedGrant.familyId) {
+      fid !== state.sharedGrant.familyId &&
+      fid !== state.user?.uid) {
     toast("Selected tabs only");
     return;
   }
@@ -5186,6 +5252,45 @@ async function leaveWorkspace() {
 }
 async function switchToOwnWorkspace() {
   await switchWorkspace(state.user.uid);
+}
+// v319: 🤝 Shared tabs <-> 🏠 My own budget.
+async function openOwnBudget() {
+  if (!state.user || isOwnerSheetUser(state.user)) return;
+  setOwnBudgetChoice(state.user.uid, true);
+  state.showShare = false;
+  if (state.familyId !== state.user.uid)
+    await switchWorkspace(state.user.uid);
+  if (state.familyId === state.user.uid && isOwner()) {
+    state.section = "money"; // build their budget from 0
+    render();
+  }
+}
+async function openSharedTabs() {
+  const g = state.sharedGrant;
+  if (!g || !state.user) return;
+  setOwnBudgetChoice(state.user.uid, false);
+  const tabs = accessTabsWithModes(g.tabs, g.modes);
+  // From their own budget, Groceries opens first; already
+  // in shared Groceries, the copy tabs open on the link.
+  if (tabs.groceries && state.familyId !== g.familyId) {
+    state.showShare = false;
+    await switchWorkspace(g.familyId);
+    return;
+  }
+  if (anySharedCopyTab(tabs) && g.shareToken) {
+    const q = new URLSearchParams({ loan: g.shareToken,
+      family: g.familyId, owner: g.ownerUid || "" });
+    location.href = location.pathname + "?" + q.toString() +
+      "#loan=" + encodeURIComponent(g.shareToken);
+    return;
+  }
+  if (tabs.groceries) {
+    state.showShare = false; state.section = "groceries";
+    render(); return;
+  }
+  renderLoanShareViewer([], null,
+    "✓ Approved email: " + normEmail(state.user.email) +
+      " · " + accessTabsSummary(tabs), "", null, tabs);
 }
 
 // v313: two things, separate. (1) Owner ACTUAL tabs —
@@ -5462,6 +5567,22 @@ function sharePanelHtml() {
         <span class="access-status owner">All tabs</span>
       </div>
     </div>` : "";
+  // v319: 🤝 Shared tabs <-> 🏠 My own budget (from 0).
+  const sharedGrant = state.sharedGrant &&
+    !isOwnerSheetUser(state.user) ? state.sharedGrant : null;
+  const inOwnBudget = !!state.user &&
+    state.familyId === state.user.uid;
+  const inSharedTabs = !!sharedGrant &&
+    state.familyId === sharedGrant.familyId;
+  const ownSharedRow = sharedGrant ? `<div class="form-row"
+      style="flex-wrap:wrap">
+      <button type="button" class="btn btn-small ${
+        inSharedTabs ? "" : "btn-ghost"}"
+        data-open-shared-tabs>${inSharedTabs ? "● " : ""}🤝 Shared tabs</button>
+      <button type="button" class="btn btn-small ${
+        inOwnBudget ? "" : "btn-ghost"}"
+        data-open-own-budget>${inOwnBudget ? "● " : ""}🏠 My own budget</button>
+    </div>` : "";
   return `<div class="share-window-backdrop" data-share-backdrop>
    <div class="card form-grid share-panel share-window" role="dialog"
      aria-modal="true" aria-label="Sharing">
@@ -5473,12 +5594,14 @@ function sharePanelHtml() {
       <button type="button" class="share-window-close"
         data-share-close aria-label="Close Sharing">✕</button>
     </div>
-    ${state.sharedOnly ? "" : switcher}
+    ${ownSharedRow}
+    ${state.sharedOnly || sharedGrant ? "" : switcher}
     ${ownerRow}
     ${owner ? sharingTabsHtml() + accessControlHtml() +
         sharingLinkHtml()
       : `<div>${memberRows || `<p class="hint">Loading members…</p>`}</div>`}
-    ${!owner && !state.sharedOnly ? `<div class="form-row">
+    ${sharedGrant ? ""
+      : !owner && !state.sharedOnly ? `<div class="form-row">
         <button type="button" class="btn btn-small btn-ghost" data-leave-workspace>
           Leave</button>
         <button type="button" class="btn btn-small btn-ghost" data-own-workspace>
@@ -5519,6 +5642,16 @@ function bindSharePanel() {
     try { await switchWorkspace(b.dataset.switchWorkspace); }
     catch (e) { console.error(e); toast("Could not switch workspace."); }
   });
+  const osb = $("[data-open-shared-tabs]");
+  if (osb) osb.onclick = async () => {
+    try { await openSharedTabs(); }
+    catch (e) { console.error(e); toast("Could not open shared tabs."); }
+  };
+  const oob = $("[data-open-own-budget]");
+  if (oob) oob.onclick = async () => {
+    try { await openOwnBudget(); }
+    catch (e) { console.error(e); toast("Could not open your budget."); }
+  };
   const ow = $("[data-own-workspace]");
   if (ow) ow.onclick = async () => {
     try { await switchToOwnWorkspace(); }
@@ -17537,7 +17670,8 @@ function deviceHasAppUser() {
 }
 function loanShareSavedView() {
   try {
-    if (new URLSearchParams(location.search).get("signin"))
+    const lp = new URLSearchParams(location.search);
+    if (lp.get("signin") || lp.get("own") || lp.get("shared"))
       return null;
     if (!loanShareTokenFromUrl(location.search,
           location.hash) &&
@@ -18402,7 +18536,13 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       <button type="button" class="btn btn-small btn-ghost" data-share-pin>${authCurrentUser && quickConfig(authCurrentUser.uid)?.pin ? "PIN on ✓ · Change PIN" : "Set PIN"}</button>
       <button type="button" class="btn btn-small btn-ghost" data-share-signout>Sign out</button>
     </div>
-    <a class="share-owner-btn" href="?signin=1">👑 Open my app ›</a>
+    ${tabs.groceries && authCurrentUser &&
+        !isOwnerSheetUser(authCurrentUser)
+      ? `<a class="share-owner-btn" href="?shared=1">🛒 Shared Groceries ›</a>`
+      : ""}
+    ${authCurrentUser && !isOwnerSheetUser(authCurrentUser)
+      ? `<a class="share-owner-btn" href="?own=1">🏠 My own budget ›</a>`
+      : `<a class="share-owner-btn" href="?signin=1">👑 Open my app ›</a>`}
   </div>`;
   box.hidden = false;
   const rerender = () => renderLoanShareViewer(rows,
@@ -18813,7 +18953,9 @@ function loanShareRetryApproved() {
   }, 5000);
 }
 function loanShareViewerBoot() {
-  if (new URLSearchParams(location.search).get("signin")) {
+  const bootParams = new URLSearchParams(location.search);
+  if (bootParams.get("signin") || bootParams.get("own") ||
+      bootParams.get("shared")) {
     loanShareForgetView();
     delete document.documentElement.dataset.shareView;
     return false;
