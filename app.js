@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v293";
+const APP_VERSION = "v294";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -15263,13 +15263,12 @@ function loanGoldBarHtml(name, gold, opts = {}) {
 
 // v292: SAME shared link tabs are Loan first, Dashboard
 // second — Bank is inside Dashboard, no separate Bank tab.
-// Dashboard shared summary
-// is BUDGET ONLY totals — Starting balance + Income -
-// Expense = End Balance, monthly (previous, current and
-// every forecast month). NO expense details: no categories,
-// no items, no Actual figures are ever put in the shared
-// doc. Bank shares account balances + Total in hand.
-// Loan rows/note are exactly as before.
+// v294: Dashboard tab presents the OWNER dashboard in
+// short form — Budget then Actual cash-flow TOTALS,
+// Last 6 months Budget -> Actual (same graph), Loan
+// summary cards + active list, Bank inside. Still NO
+// expense details: no categories, no items are ever put
+// in the shared doc, only totals. Loan rows/note as before.
 function loanShareSharedData(all) {
   const monthsAll = all || computeAllMonths();
   const cur = currentMonthKey();
@@ -15283,8 +15282,36 @@ function loanShareSharedData(all) {
       starting: round2(c[2]?.budget || 0),
       income: round2(c[3]?.budget || 0),
       expense: round2(c[4]?.budget || 0),
-      endBalance: round2(c[5]?.budget || 0) };
+      endBalance: round2(c[5]?.budget || 0),
+      actualStarting: round2(c[2]?.actual || 0),
+      actualIncome: round2(c[3]?.actual || 0),
+      actualExpense: round2(c[4]?.actual || 0),
+      actualEndBalance: round2(c[5]?.actual || 0) };
   });
+  // v294: same Last 6 months graph as owner Dashboard —
+  // Actual Income/Expenses bars, Actual End line, B/A End.
+  const trend = [];
+  for (let i = 5; i >= 0; i--) {
+    const k = shiftMonth(cur, -i), c = monthsAll[k]?.comp || {};
+    trend.push({ month: k, monthLabel: planLabel(k),
+      income: round2(c[3]?.actual || 0),
+      expense: round2(c[4]?.actual || 0),
+      endBalance: round2(c[5]?.actual || 0),
+      budgetEndBalance: round2(c[5]?.budget || 0) });
+  }
+  const ls = loanDashboardSummary(monthsAll, cur);
+  const loan = { plannedGive: ls.pendingForecastRepay,
+    plannedTake: ls.pendingForecastBorrow,
+    plannedBalance: ls.plannedEnd,
+    actualToPay: round2(ls.rem.toPay + ls.goldSettleTotal),
+    cashToPay: round2(ls.rem.toPay),
+    goldSettle: ls.goldSettleTotal,
+    actualBalance: ls.pendingActual,
+    toAdjust: round2(ls.rem.toAdjust),
+    activeCount: ls.active.length,
+    nextName: ls.upcoming[0]?.name || "",
+    nextAmount: round2(ls.upcoming[0]?.amount || 0),
+    nextMonthLabel: ls.upcoming[0]?.monthLabel || "" };
   let bank = null;
   if (accountsReady()) {
     bank = { accounts: accountList().map((a) => {
@@ -15298,10 +15325,12 @@ function loanShareSharedData(all) {
       totalInHand: round2(inHandTotal() || 0),
       rate: round2(slRate()) };
   }
-  return { dashboard: { month: cur, months }, bank };
+  return { dashboard: { month: cur, months, trend, loan }, bank };
 }
-// Viewer-side clean: only budget totals / bank balances can
-// ever render, whatever an old or edited doc contains.
+// Viewer-side clean: only Budget/Actual TOTALS, trend
+// totals, loan summary totals / bank balances can ever
+// render, whatever an old or edited doc contains — any
+// expense category/item detail is stripped here.
 function loanShareSharedClean(raw) {
   if (!raw || typeof raw !== "object") return null;
   const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
@@ -15314,10 +15343,42 @@ function loanShareSharedClean(raw) {
         monthLabel: String(m.monthLabel || planLabel(m.month)),
         starting: num(m.starting), income: num(m.income),
         expense: num(m.expense),
-        endBalance: num(m.endBalance) }));
+        endBalance: num(m.endBalance),
+        // v294: null on an old doc (no Actual shared yet),
+        // never a fake Actual 0.
+        actualStarting: m.actualStarting == null
+          ? null : num(m.actualStarting),
+        actualIncome: m.actualIncome == null
+          ? null : num(m.actualIncome),
+        actualExpense: m.actualExpense == null
+          ? null : num(m.actualExpense),
+        actualEndBalance: m.actualEndBalance == null
+          ? null : num(m.actualEndBalance) }));
+    const trend = Array.isArray(d.trend) ? d.trend.slice(0, 6)
+      .filter((m) => m && /^\d{4}-\d{2}$/.test(m.month || ""))
+      .map((m) => ({ month: m.month,
+        monthLabel: String(m.monthLabel || planLabel(m.month)),
+        income: num(m.income), expense: num(m.expense),
+        endBalance: num(m.endBalance),
+        budgetEndBalance: num(m.budgetEndBalance) })) : [];
+    const L = d.loan && typeof d.loan === "object" ? d.loan : null;
+    const loan = L ? { plannedGive: num(L.plannedGive),
+      plannedTake: num(L.plannedTake),
+      plannedBalance: num(L.plannedBalance),
+      actualToPay: num(L.actualToPay),
+      cashToPay: num(L.cashToPay),
+      goldSettle: num(L.goldSettle),
+      actualBalance: num(L.actualBalance),
+      toAdjust: num(L.toAdjust),
+      activeCount: Math.max(0, Math.min(999,
+        Math.round(num(L.activeCount)))),
+      nextName: String(L.nextName || "").slice(0, 60),
+      nextAmount: num(L.nextAmount),
+      nextMonthLabel: String(L.nextMonthLabel || "").slice(0, 30) }
+      : null;
     if (months.length) dashboard = {
       month: /^\d{4}-\d{2}$/.test(d.month || "")
-        ? d.month : months[0].month, months };
+        ? d.month : months[0].month, months, trend, loan };
   }
   const b = raw.bank;
   if (b && Array.isArray(b.accounts)) {
@@ -15333,26 +15394,88 @@ function loanShareSharedClean(raw) {
 }
 let loanShareViewerTab = "loan";
 let loanShareViewerMonth = "";
-function loanShareDashboardHtml(shared) {
+function loanShareTrendHtml(trend) {
+  if (!trend?.length)
+    return `<p class="hint">Graph updating…</p>`;
+  // v294: SAME graph as owner Dashboard (dashTrendHtml).
+  return dashTrendHtml(trend.map((m) => ({ k: m.month,
+    inc: m.income, exp: m.expense, end: m.endBalance,
+    endB: m.budgetEndBalance })));
+}
+function loanShareLoanHtml(shared, rows) {
+  const L = shared?.dashboard?.loan;
+  const active = Array.isArray(rows) ? rows : [];
+  const cards = L ? loanDashCardsHtml({
+      pendingForecastRepay: L.plannedGive,
+      pendingForecastBorrow: L.plannedTake,
+      plannedEnd: L.plannedBalance,
+      rem: { toPay: L.cashToPay, toAdjust: L.toAdjust },
+      goldSettleTotal: L.goldSettle,
+      pendingActual: L.actualBalance,
+      active: { length: L.activeCount },
+      upcoming: L.nextName ? [{ name: L.nextName,
+        amount: L.nextAmount,
+        monthLabel: L.nextMonthLabel }] : [] })
+    : `<p class="hint">Loan summary updating…</p>`;
+  const list = active.length ? `<div class="loan-dash-list">
+      <strong>Active</strong>${active.map((r) =>
+        `<span>${esc(r.name)} · ${r.pending > 0.004
+          ? `Pending ${mny(r.pending)}`
+          : r.pending < -0.004
+            ? `Balance ${mnySigned(r.pending)} to settle`
+            : r.gold ? "Cash — · 🪙 Gold separate"
+            : "Planned ahead"}</span>`).join("")}</div>` : "";
+  return `<div class="share-bank-section">
+    <div class="share-sum-head">🤝 Loan</div>
+    ${cards}${list}</div>`;
+}
+function loanShareDashboardHtml(shared, rows) {
   const d = shared?.dashboard;
   if (!d?.months?.length)
     return `<p class="hint">Dashboard updating…</p>` +
+      loanShareLoanHtml(shared, rows) +
       loanShareBankHtml(shared);
   const sel = d.months.find((m) =>
       m.month === loanShareViewerMonth) ||
     d.months.find((m) => m.month === d.month) || d.months[0];
+  const hasActual = sel.actualEndBalance != null;
   const row = (label, val, cls = "", strong = false) =>
     `<div class="share-sum-row${strong ? " total" : ""}">
       <span>${label}</span><strong class="${cls}">${
       mny(val)}</strong></div>`;
-  return `<div class="share-sum-head">📊 Dashboard ·
-      Shared Summary</div>
-    <p class="hint">${esc(sel.monthLabel)} · Budget</p>
-    ${row("Starting balance", sel.starting)}
-    ${row("+ Income", sel.income, "pos")}
-    ${row("− Expense", sel.expense, "neg")}
-    ${row("= End Balance", sel.endBalance,
-      sel.endBalance < 0 ? "neg" : "", true)}
+  const flow = (tag, start, inc, exp, end) =>
+    `<div class="share-flow-tag">${tag}</div>
+     ${row("Starting balance", start)}
+     ${row("+ Income", inc, "pos")}
+     ${row("− Expense", exp, "neg")}
+     ${row("= End Balance", end, end < 0 ? "neg" : "", true)}`;
+  const diff = hasActual
+    ? round2(sel.actualEndBalance - sel.endBalance) : 0;
+  const trend = d.trend || [];
+  return `<div class="share-sum-head">📊 Dashboard</div>
+    <p class="hint">${esc(sel.monthLabel)} · Budget → Actual</p>
+    <div class="share-dash-hero">
+      <div><span>1 · Budget End</span>
+        <strong>${mny(sel.endBalance)}</strong></div>
+      <div><span>2 · Actual End</span>
+        <strong>${hasActual
+          ? mny(sel.actualEndBalance) : "—"}</strong></div>
+    </div>
+    ${hasActual ? `<p class="hint">Actual − Budget ·
+      <b class="${diff >= 0 ? "pos" : "neg"}">${
+      mnySigned(diff)}</b></p>` : ""}
+    <div class="share-sum-label">💰 Cash flow</div>
+    ${flow("1 · Budget", sel.starting, sel.income,
+      sel.expense, sel.endBalance)}
+    ${hasActual ? flow("2 · Actual", sel.actualStarting,
+      sel.actualIncome, sel.actualExpense,
+      sel.actualEndBalance)
+      : `<p class="hint">Actual updating…</p>`}
+    <div class="share-sum-label">📈 Last 6 months ·
+      Budget → Actual${trend.length
+        ? ` · ${esc(trend[0].monthLabel)} → ${
+          esc(trend[trend.length - 1].monthLabel)}` : ""}</div>
+    ${loanShareTrendHtml(trend)}
     <div class="share-sum-label">End Balance · Budget monthly</div>
     <div class="share-months">${d.months.map((m) =>
       `<button type="button" class="share-month${
@@ -15360,9 +15483,15 @@ function loanShareDashboardHtml(shared) {
         data-share-month="${esc(m.month)}">
         <span>${m.month === d.month ? "📍 " : ""}${
           esc(m.monthLabel)}</span>
-        <strong class="${m.endBalance < 0 ? "neg" : ""}">${
-          mny(m.endBalance)}</strong></button>`).join("")}
+        <strong class="${m.endBalance < 0 ? "neg" : ""}">B ${
+          mny(m.endBalance)}</strong>
+        <small>${m.month > d.month
+          ? "Budget End"
+          : m.actualEndBalance != null
+            ? "A " + mny(m.actualEndBalance) : ""}</small>
+        </button>`).join("")}
     </div>
+    ${loanShareLoanHtml(shared, rows)}
     ${loanShareBankHtml(shared)}`;
 }
 function loanShareBankHtml(shared) {
@@ -16065,7 +16194,7 @@ function loanShareSectionHtml(all) {
   </div>`;
 }
 // Owner-only dashboard summary (never in the shared view).
-function loanDashboardHtml(all, ym) {
+function loanDashboardSummary(all, ym) {
   const t = loanTotals(all, ym);
   // v251: summary for pending amounts only — settled persons
   // are not counted or listed anywhere in the summary.
@@ -16074,8 +16203,6 @@ function loanDashboardHtml(all, ym) {
   // v279: cash only; gold settle separate (Actual to pay).
   const pendingActual = round2(active.reduce((a, p) =>
     a + loanGoldCashPending(p.person, p.cumulative || 0), 0));
-  scheduleLoanShareSync(loanShareRows(all),
-    state.loanShareNote, { shared: loanShareSharedData(all) });
   // v276: cash planned/to-pay excludes gold; gold settle
   // is separate at the actual current rate.
   const goldOf = (person) => loanGoldSummary(person,
@@ -16105,12 +16232,21 @@ function loanDashboardHtml(all, ym) {
       monthLabel: r.planned.monthLabel }))
     .sort((a, b) => a.monthLabel.localeCompare(b.monthLabel))
     .slice(0, 5);
+  return { people, active, pendingActual, goldOf,
+    goldSettleTotal, pendingForecastBorrow,
+    pendingForecastRepay, rem, plannedEnd, notEqualled,
+    upcoming };
+}
+// v294: same Loan summary cards on owner Dashboard and on
+// the shared link Dashboard tab.
+function loanDashCardsHtml(s) {
+  const { pendingForecastRepay, pendingForecastBorrow,
+    plannedEnd, rem, goldSettleTotal, pendingActual,
+    active, upcoming } = s;
   const card = (label, value, sub = "") =>
     `<div class="loan-dash-card"><span>${label}</span>
       <strong>${value}</strong>${sub ? `<small>${sub}</small>` : ""}</div>`;
-  return `<div class="loan-dashboard">
-    <div class="section-label">📊 My Loan summary</div>
-    <div class="loan-dash-grid">
+  return `<div class="loan-dash-grid">
       ${card("Budget · Planned give", mny(pendingForecastRepay),
         `Planned take ${mny(pendingForecastBorrow)}`)}
       ${card("Budget · Planned balance",
@@ -16131,7 +16267,16 @@ function loanDashboardHtml(all, ym) {
           : "—",
         upcoming.length
           ? esc(upcoming[0].monthLabel) : "nothing planned")}
-    </div>
+    </div>`;
+}
+function loanDashboardHtml(all, ym) {
+  const s = loanDashboardSummary(all, ym);
+  const { people, upcoming, notEqualled, goldOf } = s;
+  scheduleLoanShareSync(loanShareRows(all),
+    state.loanShareNote, { shared: loanShareSharedData(all) });
+  return `<div class="loan-dashboard">
+    <div class="section-label">📊 My Loan summary</div>
+    ${loanDashCardsHtml(s)}
     ${people.length ? `<div class="loan-dash-list">
       <strong>Active</strong>${people.map((p) => {
         const d = loanPersonDates(p.person, all, ym);
@@ -16260,9 +16405,10 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
   }
   // v292: Aafir's name on top, then Loan | Dashboard tabs
   // (Loan first). Loan = Pending Loan Summary + Note as
-  // before, Dashboard = budget totals only (no expense
-  // details) with Bank balances inside it — no separate
-  // Bank tab. View only, asks nothing.
+  // before, Dashboard = owner dashboard short form
+  // (Budget -> Actual totals, Last 6 months graph, Loan
+  // summary, Bank inside; no expense details, no separate
+  // Bank tab). View only, asks nothing.
   const tab = ["loan", "dashboard"]
     .includes(loanShareViewerTab) ? loanShareViewerTab
     : "loan";
@@ -16276,7 +16422,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       ? `<div class="share-sum-head">🤝 Aafir's Pending
           Loan Summary</div>` +
         loanShareTableHtml(rows) + loanShareNoteHtml(note)
-      : loanShareDashboardHtml(shared);
+      : loanShareDashboardHtml(shared, rows);
   box.innerHTML = `<div class="loan-share-view-card">
     <h1>🤝 Aafir's Shared Summary</h1>
     <p class="hint">View only${updatedAt
@@ -16475,6 +16621,38 @@ function loanShareViewerBoot() {
 // the same source as its own tab (moneySummary / computeAllMonths
 // / foodPoolStatus / petrolStatus / loanDashboardHtml /
 // accountBalance), never a copied total.
+// v294: Last 6 months · Budget -> Actual graph — ONE
+// graph for owner Dashboard and shared link Dashboard.
+function dashTrendHtml(trend) {
+  const tMax = Math.max(1, ...trend.map((r) =>
+    Math.max(Math.abs(r.inc), Math.abs(r.exp))));
+  const eMin = Math.min(...trend.map((r) => r.end));
+  const eMax = Math.max(...trend.map((r) => r.end));
+  const n = Math.max(trend.length - 1, 1);
+  const pts = trend.map((r, i) => {
+    const x = 8 + i * (84 / n);
+    const y = eMax > eMin ? 88 - (r.end - eMin) / (eMax - eMin) * 72 : 50;
+    return `${x},${Math.round(y)}`;
+  }).join(" ");
+  return `<div class="dash-trend">
+    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <polyline points="${pts}" fill="none" stroke="var(--dash-violet)" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>
+    ${trend.map((r) => `<div class="dash-trend-col" title="${esc(planLabel(r.k))} · Budget End ${mny(r.endB)} · Actual Income ${mny(r.inc)} · Actual Expenses ${mny(r.exp)} · Actual End ${mny(r.end)}">
+      <div class="dash-trend-bars">
+        <span class="inc" style="height:${Math.max(2, Math.round(Math.abs(r.inc)/tMax*100))}%"></span>
+        <span class="exp" style="height:${Math.max(2, Math.round(Math.abs(r.exp)/tMax*100))}%"></span>
+      </div>
+      <small>${esc(planLabel(r.k).slice(0, 3))}</small>
+      <small>B ${mny(r.endB)}</small>
+      <strong class="${r.end < 0 ? "neg" : ""}">A ${mny(r.end)}</strong>
+    </div>`).join("")}
+  </div>
+  <div class="dash-legend"><span>B = Budget End</span>
+    <span><i class="inc"></i>Actual Income</span>
+    <span><i class="exp"></i>Actual Expenses</span>
+    <span><i class="line"></i>A = Actual End</span></div>`;
+}
 function dashboardView() {
   // v266: Dashboard shows the selected month (End Balance
   // selection changes every tab), not always the current one.
@@ -16620,33 +16798,7 @@ function dashboardView() {
     trend.push({ k, inc: c[3]?.actual || 0, exp: c[4]?.actual || 0,
       end: c[5]?.actual || 0, endB: c[5]?.budget || 0 });
   }
-  const tMax = Math.max(1, ...trend.map((r) =>
-    Math.max(Math.abs(r.inc), Math.abs(r.exp))));
-  const eMin = Math.min(...trend.map((r) => r.end));
-  const eMax = Math.max(...trend.map((r) => r.end));
-  const pts = trend.map((r, i) => {
-    const x = 8 + i * (84 / 5);
-    const y = eMax > eMin ? 88 - (r.end - eMin) / (eMax - eMin) * 72 : 50;
-    return `${x},${Math.round(y)}`;
-  }).join(" ");
-  const trendHtml = `<div class="dash-trend">
-    <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-      <polyline points="${pts}" fill="none" stroke="var(--dash-violet)" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round"/>
-    </svg>
-    ${trend.map((r) => `<div class="dash-trend-col" title="${esc(planLabel(r.k))} · Budget End ${mny(r.endB)} · Actual Income ${mny(r.inc)} · Actual Expenses ${mny(r.exp)} · Actual End ${mny(r.end)}">
-      <div class="dash-trend-bars">
-        <span class="inc" style="height:${Math.max(2, Math.round(Math.abs(r.inc)/tMax*100))}%"></span>
-        <span class="exp" style="height:${Math.max(2, Math.round(Math.abs(r.exp)/tMax*100))}%"></span>
-      </div>
-      <small>${esc(planLabel(r.k).slice(0, 3))}</small>
-      <small>B ${mny(r.endB)}</small>
-      <strong class="${r.end < 0 ? "neg" : ""}">A ${mny(r.end)}</strong>
-    </div>`).join("")}
-  </div>
-  <div class="dash-legend"><span>B = Budget End</span>
-    <span><i class="inc"></i>Actual Income</span>
-    <span><i class="exp"></i>Actual Expenses</span>
-    <span><i class="line"></i>A = Actual End</span></div>`;
+  const trendHtml = dashTrendHtml(trend);
 
   const forecast = forecastRows.map((r) =>
     `<button type="button" class="dash-chip ${r.k === ym ? "selected" : lowest && r.k === lowest.k ? "low" : ""}"
