@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v291";
+const APP_VERSION = "v292";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -15247,8 +15247,9 @@ function loanGoldBarHtml(name, gold, opts = {}) {
   </div>`;
 }
 
-// v291: SAME shared link now has Dashboard | Loan | Bank
-// tabs on top under Aafir's name. Dashboard shared summary
+// v292: SAME shared link tabs are Loan first, Dashboard
+// second — Bank is inside Dashboard, no separate Bank tab.
+// Dashboard shared summary
 // is BUDGET ONLY totals — Starting balance + Income -
 // Expense = End Balance, monthly (previous, current and
 // every forecast month). NO expense details: no categories,
@@ -15316,12 +15317,13 @@ function loanShareSharedClean(raw) {
   }
   return dashboard || bank ? { dashboard, bank } : null;
 }
-let loanShareViewerTab = "dashboard";
+let loanShareViewerTab = "loan";
 let loanShareViewerMonth = "";
 function loanShareDashboardHtml(shared) {
   const d = shared?.dashboard;
   if (!d?.months?.length)
-    return `<p class="hint">Dashboard updating…</p>`;
+    return `<p class="hint">Dashboard updating…</p>` +
+      loanShareBankHtml(shared);
   const sel = d.months.find((m) =>
       m.month === loanShareViewerMonth) ||
     d.months.find((m) => m.month === d.month) || d.months[0];
@@ -15346,13 +15348,17 @@ function loanShareDashboardHtml(shared) {
           esc(m.monthLabel)}</span>
         <strong class="${m.endBalance < 0 ? "neg" : ""}">${
           mny(m.endBalance)}</strong></button>`).join("")}
-    </div>`;
+    </div>
+    ${loanShareBankHtml(shared)}`;
 }
 function loanShareBankHtml(shared) {
   const b = shared?.bank;
   if (!b?.accounts?.length)
-    return `<p class="hint">Bank updating…</p>`;
-  return `<div class="share-sum-head">🏦 Bank</div>
+    return `<div class="share-bank-section">
+      <div class="share-sum-head">🏦 Bank</div>
+      <p class="hint">Bank updating…</p></div>`;
+  return `<div class="share-bank-section">
+    <div class="share-sum-head">🏦 Bank</div>
     ${b.accounts.map((a) =>
       `<div class="share-sum-row"><span>${esc(a.emoji)} ${
         esc(a.name)}</span><strong class="${
@@ -15364,7 +15370,8 @@ function loanShareBankHtml(shared) {
       <strong>${mny(b.totalInHand)} SAR</strong></div>
     ${b.rate > 0 ? `<div class="share-sum-row">
       <span>Rate</span><strong>1 SAR = ${
-      fmtResult2(b.rate)} LKR</strong></div>` : ""}`;
+      fmtResult2(b.rate)} LKR</strong></div>` : ""}
+  </div>`;
 }
 function loanShareTableHtml(rows) {
   if (!rows.length)
@@ -15853,7 +15860,7 @@ async function createLoanShareLink() {
         updatedAt: Date.now() }, { merge: true });
     state.loanShareStatus = res?.noteShared &&
         res?.sharedShared !== false
-      ? "Live view-only link — Dashboard · Loan · Bank."
+      ? "Live view-only link — Loan · Dashboard."
       : "Live link copied — finishing share, retrying…";
     if (!res?.noteShared || res?.sharedShared === false)
       scheduleLoanShareSync(rows, state.loanShareNote,
@@ -15947,7 +15954,7 @@ function loanShareSectionHtml(all) {
       ? loanShareLinkFor(state.loanShareToken) : "");
   return `<div class="loan-share-box">
     <div class="section-label">👁️ Aafir's Shared Summary ·
-      Dashboard · Loan · Bank</div>
+      Loan · Dashboard</div>
     ${loanShareTableHtml(rows)}
     <div class="loan-share-note-label">✍️ Note</div>
     ${state.loanShareNoteEditing
@@ -16175,13 +16182,14 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
     box.id = "loan-share-view";
     document.body.appendChild(box);
   }
-  // v291: Aafir's name on top, then Dashboard | Loan | Bank
-  // tabs. Dashboard = budget totals only (no expense
-  // details), Loan = Pending Loan Summary + Note as before,
-  // Bank = account balances. View only, asks nothing.
-  const tab = ["dashboard", "loan", "bank"]
+  // v292: Aafir's name on top, then Loan | Dashboard tabs
+  // (Loan first). Loan = Pending Loan Summary + Note as
+  // before, Dashboard = budget totals only (no expense
+  // details) with Bank balances inside it — no separate
+  // Bank tab. View only, asks nothing.
+  const tab = ["loan", "dashboard"]
     .includes(loanShareViewerTab) ? loanShareViewerTab
-    : "dashboard";
+    : "loan";
   const tabBtn = (id, label) =>
     `<button type="button" role="tab"
       aria-selected="${tab === id}"
@@ -16192,7 +16200,6 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       ? `<div class="share-sum-head">🤝 Aafir's Pending
           Loan Summary</div>` +
         loanShareTableHtml(rows) + loanShareNoteHtml(note)
-      : tab === "bank" ? loanShareBankHtml(shared)
       : loanShareDashboardHtml(shared);
   box.innerHTML = `<div class="loan-share-view-card">
     <h1>🤝 Aafir's Shared Summary</h1>
@@ -16203,9 +16210,8 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
               hour: "numeric", minute: "2-digit" }))
       : ""}</p>
     <div class="share-tabs" role="tablist">
-      ${tabBtn("dashboard", "📊 Dashboard")}
       ${tabBtn("loan", "🤝 Loan")}
-      ${tabBtn("bank", "🏦 Bank")}
+      ${tabBtn("dashboard", "📊 Dashboard")}
     </div>
     ${body}
     <p class="loan-share-signin"><a href="?signin=1">Family Basket sign in</a></p>

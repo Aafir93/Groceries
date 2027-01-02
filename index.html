@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="light dark">
   <script>(function(){try{var t=localStorage.getItem("fgTheme")||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.dataset.themeChoice=t;document.documentElement.dataset.textSize=localStorage.getItem("fgTextSize")==="large"?"large":"normal";var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#1e2430":"#ffffff";}catch(e){}})();</script>
   <meta name="description" content="Our Family Basket">
-  <script>(function(){try{var q=new URLSearchParams(location.search);if(q.get("signin")){localStorage.removeItem("fgLoanShareView");}else{var saved=null;try{saved=JSON.parse(localStorage.getItem("fgLoanShareView")||"null");}catch(e){}var savedOk=saved&&(/^[A-Za-z0-9_-]{18,80}$/.test(saved.token||"")||(typeof saved.snapshot==="string"&&saved.snapshot.length>20));if(q.get("loan")||location.hash.indexOf("#loan=")===0||location.hash.indexOf("#loanview=")===0||savedOk){document.documentElement.dataset.shareView="1";document.title="Aafir's Shared Summary";try{fetch("sw.js?livecheck="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){var m=t.match(/family-groceries-v(\d+)/);if(!m||Number(m[1])<=291)return;var live="v"+m[1];if(sessionStorage.getItem("fgShareLiveForced")===live)return;sessionStorage.setItem("fgShareLiveForced",live);var tok=q.get("loan")||(location.hash.indexOf("#loan=")===0?decodeURIComponent(location.hash.slice(6)):"")||(saved&&saved.token)||"";var u=location.pathname+"?"+(tok?"loan="+encodeURIComponent(tok)+"&":"")+"live="+live+(tok?"#loan="+encodeURIComponent(tok):location.hash);location.replace(u);}).catch(function(){});}catch(e){}}}}catch(e){}})();</script>
+  <script>(function(){try{var q=new URLSearchParams(location.search);if(q.get("signin")){localStorage.removeItem("fgLoanShareView");}else{var saved=null;try{saved=JSON.parse(localStorage.getItem("fgLoanShareView")||"null");}catch(e){}var savedOk=saved&&(/^[A-Za-z0-9_-]{18,80}$/.test(saved.token||"")||(typeof saved.snapshot==="string"&&saved.snapshot.length>20));if(q.get("loan")||location.hash.indexOf("#loan=")===0||location.hash.indexOf("#loanview=")===0||savedOk){document.documentElement.dataset.shareView="1";document.title="Aafir's Shared Summary";try{fetch("sw.js?livecheck="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){var m=t.match(/family-groceries-v(\d+)/);if(!m||Number(m[1])<=292)return;var live="v"+m[1];if(sessionStorage.getItem("fgShareLiveForced")===live)return;sessionStorage.setItem("fgShareLiveForced",live);var tok=q.get("loan")||(location.hash.indexOf("#loan=")===0?decodeURIComponent(location.hash.slice(6)):"")||(saved&&saved.token)||"";var u=location.pathname+"?"+(tok?"loan="+encodeURIComponent(tok)+"&":"")+"live="+live+(tok?"#loan="+encodeURIComponent(tok):location.hash);location.replace(u);}).catch(function(){});}catch(e){}}}}catch(e){}})();</script>
   <title>Our Family Basket</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon-192.png">
@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=291">
+  <link rel="stylesheet" href="style.css?v=292">
 </head>
 <body>
 
@@ -233,8 +233,8 @@
     <div id="expense-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=291"></script>
-  <script src="seed.js?v=291"></script>
-  <script type="module" src="app.js?v=291"></script>
+  <script src="config.js?v=292"></script>
+  <script src="seed.js?v=292"></script>
+  <script type="module" src="app.js?v=292"></script>
 </body>
 </html>

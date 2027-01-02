@@ -1,4 +1,6 @@
-# Our Family Basket — v291 (shared link Dashboard · Loan · Bank)
+# Our Family Basket — v292 (shared link Loan · Dashboard)
+
+> **v292:** **Shared link tabs reordered: 🤝 Loan first, 📊 Dashboard second — Bank inside Dashboard, no separate Bank tab.** The same view-only link opens on Loan (Aafir's Pending Loan Summary + ✍️ Note); Dashboard shows the Budget-only Shared Summary (Starting balance + Income − Expense = End Balance, End Balance Budget monthly) with 🏦 Bank account balances + Total in hand + rate below it in the same tab. No expense details shared. Amounts/equations/sync/rules unchanged.
 
 > **v291:** **Shared link: Dashboard · Loan · Bank tabs.** The same view-only link already given for Loan now opens **Aafir's Shared Summary** with tabs on top — **📊 Dashboard | 🤝 Loan | 🏦 Bank** (no username/password, view only). Dashboard is **not** the full dashboard: **Shared Summary, Budget only** — Starting balance + Income − Expense = End Balance for the month, plus End Balance Budget monthly (previous, current, every forecast; tap a month). **No expense details** (no categories/items/Actual) are put in the shared doc. Loan tab is Aafir's Pending Loan Summary + ✍️ Note exactly as shared before. Bank tab shows account balances + Total in hand + rate. Same link updates live; publish updated `firestore.rules` once (new `shared` field) — until then Loan/Note stay live and Dashboard/Bank retry with a visible status. Amounts/equations unchanged.
 
