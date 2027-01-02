@@ -3715,3 +3715,95 @@ form[data-loan-kind="gold"] .loan-f-grams input{font-size:1.15rem;font-weight:90
   #loan-share-view .loan-dash-grid{grid-template-columns:repeat(2,1fr)}
   #loan-share-view .dash-legend{gap:8px;font-size:.66rem}
 }
+
+/* ============================================================
+   v295: Dashboard PHONE SIZE everywhere — PC same as phone.
+   Complaint: Dashboard very wide on PC, phone very unpretty.
+   Owner Dashboard is now one centred phone-width column
+   (430px max) on PC and phone alike, and the phone layout
+   (2-column KPIs, stacked Groceries/Petrol, tag-above cash
+   flow, 3-across month chips) applies at EVERY width — no
+   wide 4-column PC layout, no cramped phone overrides.
+   Shared link card is the same phone width. Display only:
+   amounts, equations, handlers, sync and rules unchanged.
+   ============================================================ */
+.dashboard{
+  width:min(430px,100%);max-width:430px;margin-inline:auto;
+  align-self:center;gap:10px;min-width:0;
+}
+#loan-share-view{max-width:458px}
+.dashboard .dash-month-nav{width:100%}
+.dashboard .dash-hero{
+  display:grid;grid-template-columns:minmax(0,1.4fr) minmax(112px,.8fr);
+  gap:12px;padding:15px 14px;border-radius:18px;flex-wrap:nowrap;
+}
+.dashboard .dash-hero-main{min-width:0}
+.dashboard .dash-hero-main>strong{font-size:1.6rem;line-height:1.15}
+.dashboard .dash-hero-main>strong.dash-hero-budget{font-size:1.28rem}
+.dashboard .dash-hero span{font-size:.72rem}
+.dashboard .dash-hero small{font-size:.72rem}
+.dashboard .dash-hero-side{
+  align-content:start;gap:0;padding:9px 10px;border-radius:13px;
+  background:rgba(255,255,255,.14);
+  border:1px solid rgba(255,255,255,.28);text-align:right;
+}
+.dashboard .dash-hero-side span{font-size:.64rem;letter-spacing:.02em}
+.dashboard .dash-hero-side strong{font-size:.94rem;margin-bottom:6px;overflow-wrap:anywhere}
+.dashboard .dash-hero-side strong:last-child{margin-bottom:0}
+.dashboard .dash-alerts{display:grid;gap:6px}
+.dashboard .dash-alert{width:100%;padding:8px 11px;border-radius:12px;font-size:.79rem}
+.dashboard .dash-kpis{grid-template-columns:repeat(2,1fr);gap:7px}
+.dashboard .dash-two{grid-template-columns:1fr;gap:10px}
+.dashboard .dash-grid{grid-template-columns:repeat(2,1fr);gap:7px}
+.dashboard .dash-card{padding:12px;border-radius:16px;min-width:0}
+.dashboard .dash-card-head{font-size:.98rem;padding:1px 0 9px}
+.dashboard .dash-stat{padding:8px 9px;border-radius:12px;min-width:0}
+.dashboard .dash-stat span{font-size:.63rem}
+.dashboard .dash-stat strong{font-size:.95rem}
+.dashboard .dash-stat small{font-size:.66rem}
+.dashboard .dash-flow-row{display:block;margin-bottom:10px}
+.dashboard .dash-flow-tag{
+  display:inline-block;padding:3px 10px;margin-bottom:6px;
+  border-radius:999px;font-size:.72rem;
+}
+.dashboard .dash-flow{
+  grid-template-columns:1fr auto 1fr auto 1fr auto 1.12fr;
+  gap:3px;margin-bottom:0;
+}
+.dashboard .dash-flow>div{padding:8px 2px;border-radius:11px;min-width:0}
+.dashboard .dash-flow span{font-size:.58rem}
+.dashboard .dash-flow strong{font-size:.8rem;line-height:1.2}
+.dashboard .dash-flow b{font-size:.85rem}
+.dashboard .dash-row{font-size:.84rem;gap:10px}
+.dashboard .dash-row>span{min-width:0}
+.dashboard .dash-row strong{max-width:64%}
+.dashboard .dash-cat-top{flex-wrap:wrap;gap:2px 8px;font-size:.85rem}
+.dashboard .dash-cat-top strong{margin-left:auto;text-align:right}
+.dashboard .dash-trend{gap:4px;height:150px}
+.dashboard .dash-trend-bars span{width:11px}
+.dashboard .dash-trend-col small{font-size:.63rem}
+.dashboard .dash-trend-col strong{font-size:.64rem}
+.dashboard .dash-legend{gap:8px 12px;font-size:.68rem}
+.dashboard .dash-chips{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:6px;overflow:visible;padding:6px 0 2px;
+}
+.dashboard .dash-chip{padding:8px 6px;border-radius:12px;text-align:center;min-width:0}
+.dashboard .dash-chip span{font-size:.64rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dashboard .dash-chip strong{font-size:.82rem;overflow-wrap:anywhere}
+.dashboard .dash-chip small{font-size:.64rem}
+.dashboard .loan-dash-grid,#loan-share-view .loan-dash-grid{
+  grid-template-columns:repeat(2,1fr);gap:6px;
+}
+#loan-share-view .loan-share-view-card{padding:14px 12px;border-radius:16px}
+#loan-share-view .share-months{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media(max-width:360px){
+  .dashboard .dash-hero{grid-template-columns:minmax(0,1.3fr) minmax(100px,.8fr);padding:12px 11px;gap:9px}
+  .dashboard .dash-hero-main>strong{font-size:1.38rem}
+  .dashboard .dash-hero-main>strong.dash-hero-budget{font-size:1.12rem}
+  .dashboard .dash-hero-side strong{font-size:.86rem}
+  .dashboard .dash-flow strong{font-size:.73rem}
+  .dashboard .dash-stat strong{font-size:.88rem}
+  .dashboard .dash-chip strong{font-size:.75rem}
+  #loan-share-view .share-months{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
