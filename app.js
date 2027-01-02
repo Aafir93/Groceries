@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v252";
+const APP_VERSION = "v253";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -196,9 +196,10 @@ const state = {
 // used this browser before, and nothing is saved before the role
 // resolves (a loading render must not overwrite the saved tab).
 const NAV_STATE_KEY = "fgNavState";
-const NAV_SECTIONS = ["groceries", "dineout", "petrol", "money",
+const NAV_SECTIONS = ["dashboard", "groceries", "dineout",
+  "petrol", "money", "bank", "loan"];
+const NAV_OWNER_SECTIONS = ["dashboard", "petrol", "money",
   "bank", "loan"];
-const NAV_OWNER_SECTIONS = ["petrol", "money", "bank", "loan"];
 const navMonth = (v) =>
   v === null || /^\d{4}-(0[1-9]|1[0-2])$/.test(v || "") ? v : undefined;
 function loadNavState() {
@@ -226,7 +227,8 @@ let lastNavSaved = "";
 let startTabAppliedFor = null;
 function startTabChoice() {
   try { const v = localStorage.getItem("fgStartTab");
-    return ["last","groceries","money"].includes(v) ? v : "last";
+    return ["last","dashboard","groceries","money"].includes(v)
+      ? v : "last";
   } catch (e) { return "last"; }
 }
 function applyPendingNavRestore() {
@@ -236,6 +238,8 @@ function applyPendingNavRestore() {
     startTabAppliedFor = state.user.uid;
     const start = startTabChoice();
     if (start === "groceries") state.section = "groceries";
+    else if (start === "dashboard" && isOwner())
+      state.section = "dashboard";
     else if (start === "money" && isOwner()) state.section = "money";
     return;
   }
@@ -260,6 +264,8 @@ function applyPendingNavRestore() {
   }
   const start = startTabChoice();
   if (start === "groceries") state.section = "groceries";
+  else if (start === "dashboard" && isOwner())
+    state.section = "dashboard";
   else if (start === "money" && isOwner()) state.section = "money";
   if (state.section === "groceries" || state.section === "dineout")
     state.foodInner = state.section;
@@ -315,6 +321,7 @@ const scrollPositions = {};
 let lastScrollKey = null;
 function scrollViewKey() {
   const sec = state.section;
+  if (sec === "dashboard") return "dashboard";
   if (sec === "money")
     return "money|" + (state.moneyMonth || currentMonthKey()) +
       "|" + state.moneyCatTab;
@@ -6396,9 +6403,9 @@ function render(opts) {
   applyPendingNavRestore();
   // Editors never see Petrol/Money (Money rules enforce it
   // server-side too; Petrol records live in Money).
-  if (!isOwner() && (state.section === "money" ||
-      state.section === "petrol" || state.section === "bank" ||
-      state.section === "loan"))
+  if (!isOwner() && (state.section === "dashboard" ||
+      state.section === "money" || state.section === "petrol" ||
+      state.section === "bank" || state.section === "loan"))
     state.section = "groceries";
   // v50: List/Products tabs removed — old state lands on Add.
   if (state.tab === "list" || state.tab === "products")
@@ -6414,7 +6421,8 @@ function render(opts) {
   const topSection = (state.section === "groceries" ||
     state.section === "dineout") ? "food" : state.section;
   $$("[data-section]").forEach((b) => {
-    b.hidden = (b.dataset.section === "money" ||
+    b.hidden = (b.dataset.section === "dashboard" ||
+      b.dataset.section === "money" ||
       b.dataset.section === "petrol" ||
       b.dataset.section === "bank" ||
       b.dataset.section === "loan") && !isOwner();
@@ -6427,9 +6435,9 @@ function render(opts) {
       { block: "nearest", inline: "nearest" });
   }
   document.body.classList.toggle("dineout-section",
-    state.section === "dineout" || state.section === "money" ||
-    state.section === "petrol" || state.section === "bank" ||
-    state.section === "loan");
+    state.section === "dineout" || state.section === "dashboard" ||
+    state.section === "money" || state.section === "petrol" ||
+    state.section === "bank" || state.section === "loan");
 
   // ONE shared Food/Living pool card in Groceries and Dine Out
   // (same budget, same spent/remaining in both). Money has its
@@ -6447,9 +6455,9 @@ function render(opts) {
   // it can travel the full page height — a wrapper inside the
   // slot would stop at the slot's own height). Compact CSS
   // in style.css (.budget-slot.food-sticky-slot).
-  const slotHtml = (state.section === "money" ||
-      state.section === "petrol" || state.section === "bank" ||
-      state.section === "loan") ? "" :
+  const slotHtml = (state.section === "dashboard" ||
+      state.section === "money" || state.section === "petrol" ||
+      state.section === "bank" || state.section === "loan") ? "" :
     foodMonthSelectorHtml() +
     foodPoolCardHtml() +
     (state.section === "groceries" ? groceryTabsHtml() : "") +
@@ -6476,7 +6484,9 @@ function render(opts) {
     : liveBadgeHtml();
   let contentHtml = "";
   let binder = null;
-  if (state.section === "dineout") {
+  if (state.section === "dashboard") {
+    contentHtml = dashboardView(); binder = bindDashboard;
+  } else if (state.section === "dineout") {
     contentHtml = dineoutView(); binder = bindDineout;
   } else if (state.section === "petrol") {
     contentHtml = petrolView(); binder = bindPetrol;
@@ -14326,6 +14336,155 @@ function loanShareViewerBoot() {
   return true;
 }
 
+
+// v253: Dashboard — ONE modern summary tab for every tab
+// (owner only, exclusive summary). Every figure comes from
+// the same source as its own tab (moneySummary / foodPoolStatus
+// / petrolStatus / loanDashboardHtml / accountBalance), never a
+// copied total, so Dashboard can never disagree with a tab.
+// The 📊 My Loan summary lives HERE now, not under Loan; the
+// 👁️ view-only Loan share stays under Loan (it is for others).
+function dashboardView() {
+  const ym = currentMonthKey();
+  const all = computeAllMonths();
+  const ms = moneySummary(ym);
+  const food = foodPoolStatus(ym);
+  const split = foodSplitDisplay(ym, food);
+  const petrol = petrolStatus(ym);
+  const inHand = inHandTotal();
+  const tally = tallyVariance();
+  const adj = ms.adjustment || {};
+  const prevAdj = ms.adjustmentFromPrev;
+  const pct = (a, b) => b > 0
+    ? Math.max(0, Math.min(100, Math.round(a / b * 100))) : 0;
+  const bar = (a, b) => b > 0
+    ? `<div class="dash-bar"><span class="${a > b ? "over" : ""}"
+        style="width:${pct(a, b)}%"></span></div>` : "";
+  const stat = (label, value, sub = "", cls = "") =>
+    `<div class="dash-stat"><span>${label}</span>
+      <strong class="${cls}">${value}</strong>${
+      sub ? `<small>${sub}</small>` : ""}</div>`;
+  const card = (section, title, body) =>
+    `<section class="dash-card">
+      <button type="button" class="dash-card-head"
+        data-dash-goto="${section}"><span>${title}</span>
+        <span class="dash-open">Open ›</span></button>
+      ${body}</section>`;
+  const accts = accountList();
+  const acctRows = accts.map((a) => {
+    const bal = accountBalance(a);
+    const sar = a.currency === "LKR" ? slSarEquivalent(bal) : bal;
+    return `<div class="dash-row"><span>${esc(a.emoji || "🏦")} ${
+      esc(a.name)}</span><strong class="${bal < 0 ? "neg" : ""}">${
+      money(bal)} ${esc(a.currency)}${
+      a.currency === "LKR" ? ` <small>≈ ${money(sar)} SAR</small>` : ""
+      }</strong></div>`;
+  }).join("");
+  const forecast = currentForecastMonths().slice(0, 6).map((k) => {
+    const v = all[k]?.comp[5]?.budget || 0;
+    return `<button type="button" class="dash-chip"
+      data-dash-month="${esc(k)}"><span>${
+      k === ym ? "📍 " : ""}${esc(planLabel(k))}</span>
+      <strong class="${v < 0 ? "neg" : ""}">${mny(v)}</strong></button>`;
+  }).join("");
+  return `<div class="dashboard">
+    <div class="dash-hero">
+      <div><span>📊 Dashboard · ${esc(planLabel(ym))}</span>
+        <strong>${mny(ms.endBalance?.actual || 0)} <small>SAR</small></strong>
+        <small>End Balance · Budget ${mny(ms.endBalance?.budget || 0)}</small></div>
+      <div class="dash-hero-side">
+        <span>💵 In hand</span>
+        <strong>${inHand == null ? "—" : mny(inHand)}</strong>
+        <span>⚖️ Tally</span>
+        <strong class="${tally && Math.abs(tally) > 0.004
+          ? (tally < 0 ? "neg" : "pos") : ""}">${
+          tally == null ? "—"
+            : Math.abs(tally) <= 0.004 ? "0.00 ✓" : mnySigned(tally)}</strong>
+      </div>
+    </div>
+    ${card("money", "💰 Money", `
+      <div class="dash-grid">
+        ${stat("Starting", mny(ms.starting?.actual || 0),
+          `Budget ${mny(ms.starting?.budget || 0)}`)}
+        ${stat("Income", mny(ms.totalIncome?.actual || 0),
+          `Budget ${mny(ms.totalIncome?.budget || 0)}`)}
+        ${stat("Expenses", mny(ms.totalExpenses?.actual || 0),
+          `Budget ${mny(ms.totalExpenses?.budget || 0)}`)}
+        ${stat("End Balance", mny(ms.endBalance?.actual || 0),
+          `Budget ${mny(ms.endBalance?.budget || 0)}`)}
+      </div>
+      ${bar(ms.totalExpenses?.actual || 0,
+        ms.totalExpenses?.budget || 0)}
+      <div class="dash-row"><span>Budget Adjustment (variance)</span>
+        <strong>${mnySigned(adj.carry || 0)} ${
+          adj.pending ? "⏳ pending" : "✓"}</strong></div>
+      ${prevAdj && prevAdj.pending
+        ? `<div class="dash-row"><span>${
+            esc(planLabel(prevAdj.prevMonth))} adjustment</span>
+            <strong>${mnySigned(prevAdj.carry || 0)} ⏳ freeze in Money</strong></div>`
+        : ""}
+      <div class="dash-label">End Balance — forecast</div>
+      <div class="dash-chips">${forecast}</div>`)}
+    ${card("food", "🛒 Groceries &amp; 🍽️ Dine Out", `
+      <div class="dash-grid">
+        ${stat("Budget (one pool)", money(food.budget || 0))}
+        ${stat("Spent", money(food.spent ?? food.actual ?? 0))}
+        ${stat("Remaining", money(food.remaining || 0), "",
+          (food.remaining || 0) < 0 ? "neg" : "pos")}
+        ${stat("🛒 Groceries / 🍽️ Dine Out",
+          `${money(split.groceries)} / ${money(split.dineout)}`,
+          split.splitUnavailable ? "split not recorded" : "")}
+      </div>
+      ${bar(food.spent ?? food.actual ?? 0, food.budget || 0)}`)}
+    ${card("petrol", "⛽ Petrol", `
+      <div class="dash-grid">
+        ${stat("Budget", money(petrol.budget))}
+        ${stat("Actual", money(petrol.actual))}
+        ${stat("Remaining", money(petrol.balance), "",
+          petrol.balance < 0 ? "neg" : "pos")}
+        ${stat("Fills · Litres",
+          `${petrol.fills} · ${petrol.litres ? fmtResult2(petrol.litres) + " L" : "—"}`,
+          petrol.avgPrice ? money(petrol.avgPrice) + " /L avg" : "")}
+      </div>
+      ${bar(petrol.actual, petrol.budget)}`)}
+    <section class="dash-card">
+      <button type="button" class="dash-card-head"
+        data-dash-goto="loan"><span>🤝 Loan</span>
+        <span class="dash-open">Open ›</span></button>
+      ${loanDashboardHtml(all, ym)}
+    </section>
+    ${card("bank", "🏦 Bank", `
+      ${acctRows || `<p class="hint">No accounts.</p>`}
+      <div class="dash-row dash-total"><span>Total in hand</span>
+        <strong>${inHand == null ? "—" : mny(inHand) + " SAR"}</strong></div>
+      <div class="dash-row"><span>⚖️ Tally (bank vs recorded)</span>
+        <strong>${tally == null ? "—"
+          : Math.abs(tally) <= 0.004 ? "0.00 ✓" : mnySigned(tally)}</strong></div>
+      <div class="dash-row"><span>Rate</span>
+        <strong>1 SAR = ${fmtResult2(slRate())} LKR</strong></div>`)}
+  </div>`;
+}
+function bindDashboard() {
+  $$("[data-dash-goto]").forEach((b) => b.onclick = () => {
+    const s = b.dataset.dashGoto;
+    state.section = s === "food"
+      ? (state.foodInner || "groceries") : s;
+    if (s === "loan") {
+      state.loanMonth = null;
+      state.loanExpandedPerson = null;
+      state.expandedLoanDetailId = null;
+    }
+    render();
+    void resumeSyncCheck(false, "tab");
+  });
+  $$("[data-dash-month]").forEach((b) => b.onclick = () => {
+    const ym = b.dataset.dashMonth;
+    state.moneyMonth = ym === currentMonthKey() ? null : ym;
+    state.section = "money";
+    render();
+  });
+}
+
 // v77: Loan SIMPLE — current month first/fast, ONE list
 // (Person · Budget · Actual · End), person + amount add,
 // tap a person for that month's records (edit/delete),
@@ -14425,7 +14584,6 @@ function loanView() {
       </div>
       ${loanRemainingTotalHtml(rowsData.map(({ p }) => p))}
     </div>
-    ${loanDashboardHtml(all, ym)}
     ${loanShareSectionHtml(all)}
   </div>`;
 }
