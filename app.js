@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v325";
+const APP_VERSION = "v327";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3052,8 +3052,8 @@ const ACCESS_MODE_LABEL = { view: "👁 View", edit: "✏️ Edit" };
 // workspace) = ONLY the tabs given to that email, View or
 // Edit as given. Recipient-facing names never say
 // "Modified": Modified Loan shows as 🤝 Loan (same name
-// as original Loan — with Selma original, without
-// Selma/Other modified) and Modified Summary as
+// as original Loan — Selma included in both, same as
+// the original Loan tab) and Modified Summary as
 // 📊 Summary. Only the owner sees the real Modified
 // names, in 👥 Sharing / his own top tab bar.
 const SHARED_TAB_LABELS = { modifiedLoan: "🤝 Loan",
@@ -4749,8 +4749,9 @@ function accessControlHtml() {
           <small>${person.isMember ? (accessModeFor(person.tabs, "groceries") === "edit" ? "✏️ Editor" : "👁 View") : "✓ Approved email"}</small></span>
       </div>
       <label class="access-email-field"><span>Email</span>
-        <input id="access-email-${i}" type="email" autocomplete="off"
-          autocapitalize="none" placeholder="person@email.com"
+        <input id="access-email-${i}" type="email" inputmode="email"
+          autocomplete="off" autocapitalize="none"
+          placeholder="person@email.com" title="${esc(person.email)}"
           value="${esc(person.email)}"></label>
       ${accessTabsInputsHtml("person" + i, person.tabs)}
       <div class="access-person-actions">
@@ -4784,17 +4785,18 @@ function accessControlHtml() {
     </div>
     ${state.accessError ? `<small class="hint">${esc(state.accessError)}
       <button type="button" class="btn btn-small" data-access-retry>Retry</button></small>` : ""}
+    <div class="access-list-label">👥 People</div>
+    ${rows || `<small class="hint">No people yet.</small>`}
+    ${requests ? `<div class="access-list-label">⏳ Waiting approval</div>${requests}` : ""}
     <form id="access-add-form" class="access-add-card">
       <div class="access-add-title">＋ Add person</div>
       <label class="access-email-field"><span>Email</span>
-        <input id="access-email" type="email" autocomplete="off"
-          autocapitalize="none" placeholder="person@email.com"></label>
+        <input id="access-email" type="email" inputmode="email"
+          autocomplete="off" autocapitalize="none"
+          placeholder="person@email.com"></label>
       ${accessTabsInputsHtml("new", accessTabsWithModes({ groceries: true }))}
       <button type="submit" class="btn btn-primary access-add-btn">Add person</button>
     </form>
-    ${requests ? `<div class="access-list-label">⏳ Waiting approval</div>${requests}` : ""}
-    <div class="access-list-label">👥 People</div>
-    ${rows || `<small class="hint">No people yet.</small>`}
   </div>`;
 }
 function bindAccessControl() {
@@ -5838,7 +5840,7 @@ function sharingTabsHtml() {
     `<button type="button" role="tab" aria-selected="${on}"
       class="share-tab${on ? " selected" : ""}"
       ${attr}="${k}">${label}</button>`;
-  return `<section class="sharing-card sharing-diff">
+  return `<section class="sharing-card sharing-diff sharing-tab-preview" aria-label="Tab preview">
     <div class="share-tabs sharing-link-tabs" role="tablist"
       aria-label="Tabs">
       ${original.map(([k, label]) =>
@@ -5872,6 +5874,8 @@ function bindSharingTabs() {
       render();
     });
 }
+// v327: tab preview at the bottom of the Sharing
+// window; added emails first, compact for phone.
 // v313: shared link lives in the Sharing window now.
 function sharingLinkHtml() {
   const link = state.loanShareLink ||
@@ -5978,8 +5982,8 @@ function sharePanelHtml() {
     ${ownSharedRow}
     ${state.sharedOnly || sharedGrant ? "" : switcher}
     ${ownerRow}
-    ${owner ? sharingTabsHtml() + accessControlHtml() +
-        sharingLinkHtml()
+    ${owner ? accessControlHtml() + sharingLinkHtml() +
+        sharingTabsHtml()
       : `<div>${memberRows || `<p class="hint">Loading members…</p>`}</div>`}
     ${sharedGrant ? ""
       : !owner && !state.sharedOnly ? `<div class="form-row">
@@ -8804,7 +8808,7 @@ function modifiedLoanView() {
     : (cleanOwnerTabs(state.sharedGrant?.ownerTabs)
         ?.modifiedLoan?.rows || []);
   // Owner (own budget) sees real name; shared recipient
-  // sees 🤝 Loan only — without Selma/Other either way.
+  // sees 🤝 Loan only. Selma is included (v326).
   return `<div class="card"><div class="share-sum-head">${isOwner()
       ? "🤝 Modified Loan" : "🤝 Loan"}</div>${
     state.moneyLoaded || rows.length
@@ -17585,7 +17589,7 @@ function bindLoanDrag(root) {
 // create/update/delete. Token itself is stored owner-only in
 // money/sys-loan-share. If rules are not published yet, a
 // snapshot link (#loanview=…) still works view-only.
-const MODIFIED_LOAN_HIDDEN = new Set(["selma", "other"]);
+const MODIFIED_LOAN_HIDDEN = new Set(["other"]);
 function loanShareRows(all, includeHidden = false) {
   // v258/v259/v260: CURRENT pending summary only — ACTIVE
   // loans only: any balance still to settle, give OR take,
@@ -17597,8 +17601,8 @@ function loanShareRows(all, includeHidden = false) {
   const cur = currentMonthKey();
   const rows = [];
   for (const person of loanPersons()) { // fixed position
-    // v322: Selma and Other are NOT visible in Modified
-    // Loan (original Loan tab keeps them).
+    // v326: Selma IS included in Modified Loan, same as
+    // the original Loan tab. Only Other stays hidden.
     if (!includeHidden && MODIFIED_LOAN_HIDDEN.has(
         String(person).trim().toLowerCase())) continue;
     const summary = loanPersonSummary(person, all, cur);

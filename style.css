@@ -4607,3 +4607,48 @@ html[data-theme="dark"] .msum-item.over{border-color:#fb7185}
 .section-switcher.tab-reordering,.modified-tabs.tab-reordering{cursor:grabbing;scroll-snap-type:none}
 .section-switcher .tab-dragging,.modified-tabs .tab-dragging{opacity:.85;transform:scale(1.06);box-shadow:0 8px 22px rgba(0,0,0,.35);touch-action:none;position:relative;z-index:3}
 .section-switcher button,.modified-tabs button{-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+
+/* v327: Sharing window — tab preview bottom (DOM order in
+   sharePanelHtml), added emails compact + phone-visible. */
+.share-window{gap:6px;max-width:100%}
+.share-window .access-box{gap:6px;min-width:0}
+.access-box-head .section-label{font-size:.9rem}
+.access-count{min-width:26px;height:26px;font-size:.78rem}
+.access-list-label{margin:1px 2px 0;font-size:.66rem}
+.access-add-card,.access-person{padding:8px;gap:6px;border-radius:14px;min-width:0}
+.access-add-title{font-size:.86rem}
+.access-avatar{width:30px;height:30px;border-radius:10px;font-size:.85rem}
+.access-person-head{gap:6px}
+.access-person-name strong{font-size:.86rem}
+.access-person-name small{font-size:.68rem}
+.access-status{display:block;padding:3px 6px;font-size:.62rem}
+.access-email-field{display:grid;grid-template-columns:40px minmax(0,1fr);
+  align-items:center;gap:6px;font-size:.66rem}
+.access-email-field input,.share-window .access-email-field input{
+  width:100%;min-width:0;min-height:34px;padding:5px 8px;
+  border-radius:10px;font-size:16px}
+.access-tabs{gap:4px;min-width:0}
+.access-group-label{font-size:.74rem;margin-top:2px}
+.access-all-row{gap:4px}
+.access-all-row .btn{min-height:28px;padding:3px 8px;font-size:.68rem;border-radius:9px}
+.access-tab-row{padding:4px;gap:2px;border-radius:10px;min-width:0}
+.access-tab-name{font-size:.72rem}
+.access-mode-seg{min-width:0}
+.access-mode-opt span{min-height:24px;padding:2px;font-size:.66rem}
+.access-person-actions{gap:5px}
+.access-person-actions .btn,.access-add-btn{min-height:32px;
+  border-radius:10px;font-size:.82rem}
+.sharing-tab-preview{padding:8px;gap:6px;border-radius:14px;min-width:0}
+.sharing-tab-preview .share-tabs{gap:4px;margin:0}
+.sharing-tab-preview .share-tab{padding:6px 3px;font-size:.78rem;
+  border-radius:10px;min-width:0;overflow-wrap:anywhere}
+.sharing-tab-preview .sharing-link-body{padding:8px;border-radius:12px}
+@media(max-width:380px){
+  .share-window{padding:0 7px 7px}
+  .access-add-card,.access-person,.sharing-tab-preview{padding:7px}
+  .access-avatar{width:28px;height:28px}
+  .access-email-field{grid-template-columns:36px minmax(0,1fr)}
+  .access-mode-seg{grid-template-columns:22px 1fr 1fr}
+  .access-mode-opt span{font-size:.62rem}
+  .access-status{display:block}
+}
