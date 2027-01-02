@@ -1,4 +1,7 @@
-# Our Family Basket — v305 (Face ID automatic — no passkey click)
+# Our Family Basket — v306 (Sharing people editor — extra modern)
+
+> **v306:** **Sharing window extra modern — select email + tabs per person.** 👥 Sharing opens a modern gradient window with the **actual owner row (👑 All tabs)** and **every actual editor already added** (e.g. Selma, even if she joined by invite code before email access): each person card shows avatar, name, **email field**, and big tap **🛒 Groceries / 🤝 Loan / 📊 Dashboard** tab chips — select, then **Save tabs**. Approved emails not joined yet merge into the same People list (no duplicates); correcting an editor's email moves the grant and drops the old email. **＋ Add person** card on top (email + tab chips), ⏳ Waiting approval cards with the same chips. Amounts/equations/rules unchanged.
+
 
 > **v305:** **Login window opens Face ID automatically — owner and shared alike, no passkey to click.** The login field no longer asks the phone for passkey autofill (that was the passkey that had to be clicked), new Face ID setups are not discoverable passkeys, and opening the login/lock window asks this device's Face ID directly for the email set up on it — at once, and again when coming back to the app. If Face ID does not open: **PIN for that email** (if set up) is right there on the same window, or **Use email + password instead** with the email already filled. One honest limit: some phones/browsers still refuse to start Face ID until one tap — then the window says tap anywhere (any tap, not a passkey) or enter PIN. Amounts/equations/rules unchanged (v304 rules still apply).
 

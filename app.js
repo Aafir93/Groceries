@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v305";
+const APP_VERSION = "v306";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3475,7 +3475,7 @@ function accessByEmailMap() {
   }
   return out;
 }
-async function saveAccessGrant(email, tabs) {
+async function saveAccessGrant(email, tabs, opts = {}) {
   email = normEmail(email); tabs = cleanAccessTabs(tabs);
   if (!validEmail(email)) { toast("Enter a correct email."); return false; }
   if (!tabs.groceries && !tabs.loan && !tabs.dashboard) {
@@ -3489,12 +3489,22 @@ async function saveAccessGrant(email, tabs) {
     { id, familyId: state.familyId, ownerUid: state.user.uid,
       email, tabs, active: true }]
     .sort((a, b) => String(a.email).localeCompare(String(b.email)));
+  // Email corrected for an actual editor: drop the old
+  // grant so the old email keeps no tabs.
+  const oldEmail = normEmail(opts.oldEmail);
+  if (opts.hadGrant && oldEmail && oldEmail !== email) {
+    await fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db, "accessGrants",
+      accessGrantId(state.familyId, oldEmail)));
+    state.accessGrants = (state.accessGrants || [])
+      .filter((g) => normEmail(g.email) !== oldEmail);
+  }
   // Groceries off = remove that member from the workspace too.
   if (!tabs.groceries) {
-    const uid = Object.keys(state.memberProfiles || {}).find((k) =>
-      normEmail(state.memberProfiles[k]?.email) === email &&
-      k !== state.ownerUid);
-    if (uid) await removeMember(uid);
+    const uid = opts.memberUid ||
+      Object.keys(state.memberProfiles || {}).find((k) =>
+        normEmail(state.memberProfiles[k]?.email) === email &&
+        k !== state.ownerUid);
+    if (uid && uid !== state.ownerUid) await removeMember(uid);
   }
   state.accessLoadedFor = null;
   await loadAccessControl(true);
@@ -3508,19 +3518,22 @@ async function saveAccessGrant(email, tabs) {
   else toast("Access saved for " + email + " ✓");
   return true;
 }
-async function removeAccessGrant(email) {
+async function removeAccessGrant(email, memberUid) {
   email = normEmail(email);
-  await fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db, "accessGrants",
-    accessGrantId(state.familyId, email)));
-  state.accessGrants = (state.accessGrants || [])
-    .filter((g) => normEmail(g.email) !== email);
-  const uid = Object.keys(state.memberProfiles || {}).find((k) =>
-    normEmail(state.memberProfiles[k]?.email) === email &&
-    k !== state.ownerUid);
-  if (uid) await removeMember(uid);
+  if (email) {
+    await fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db, "accessGrants",
+      accessGrantId(state.familyId, email)));
+    state.accessGrants = (state.accessGrants || [])
+      .filter((g) => normEmail(g.email) !== email);
+  }
+  const uid = memberUid ||
+    Object.keys(state.memberProfiles || {}).find((k) =>
+      normEmail(state.memberProfiles[k]?.email) === email &&
+      k !== state.ownerUid);
+  if (uid && uid !== state.ownerUid) await removeMember(uid);
   state.accessLoadedFor = null;
   await loadAccessControl(true);
-  toast("Access removed for " + email);
+  toast("Access removed" + (email ? " for " + email : ""));
 }
 async function decideAccessRequest(req, approve, tabs) {
   if (approve) {
@@ -3562,9 +3575,12 @@ async function claimGroceriesGrant(user) {
 }
 function accessTabsInputsHtml(prefix, tabs) {
   const t = cleanAccessTabs(tabs);
-  return `<span class="access-tabs">${ACCESS_TAB_DEFS.map(([k, label]) =>
-    `<label><input type="checkbox" data-access-tab="${prefix}:${k}"
-      ${t[k] ? "checked" : ""}> ${label}</label>`).join("")}</span>`;
+  return `<span class="access-tabs" role="group"
+    aria-label="Choose tabs">${ACCESS_TAB_DEFS.map(([k, label]) =>
+    `<label class="access-tab-chip">
+      <input type="checkbox" data-access-tab="${prefix}:${k}"
+        ${t[k] ? "checked" : ""}>
+      <span>${label}</span><i aria-hidden="true">✓</i></label>`).join("")}</span>`;
 }
 function readAccessTabs(prefix) {
   const out = {};
@@ -3579,47 +3595,113 @@ function accessTabsSummary(tabs) {
     .map(([, label]) => label).join(" · ");
   return names ? names + (ACCESS_TAB_DEFS.filter(([k]) => t[k]).length === 1 ? " only" : "") : "No tabs";
 }
+// v306: ONE people list. Actual workspace editors (e.g.
+// Selma, joined by invite code before email access existed)
+// are added automatically with their actual Groceries tab —
+// the owner just selects tabs / checks the email and Saves.
+// Email grants for people not joined yet merge into the
+// same list, matched by email, never duplicated.
+function mergeAccessPeople(members, profiles, grants, ownerUid) {
+  const grantByEmail = new Map();
+  for (const g of grants || []) {
+    const email = normEmail(g.email);
+    if (email) grantByEmail.set(email, g);
+  }
+  const people = [], used = new Set();
+  for (const uid of members || []) {
+    if (!uid || uid === ownerUid) continue;
+    const prof = (profiles || {})[uid] || {};
+    const email = normEmail(prof.email);
+    const grant = email ? grantByEmail.get(email) : null;
+    if (email) used.add(email);
+    people.push({ uid, username: prof.username || "",
+      email, isMember: true, hasGrant: !!grant,
+      tabs: grant ? cleanAccessTabs(grant.tabs)
+        : { groceries: true, loan: false, dashboard: false } });
+  }
+  for (const g of grants || []) {
+    const email = normEmail(g.email);
+    if (!email || used.has(email)) continue;
+    used.add(email);
+    people.push({ uid: "", username: "", email,
+      isMember: false, hasGrant: true,
+      tabs: cleanAccessTabs(g.tabs) });
+  }
+  return people.sort((a, b) =>
+    (b.isMember - a.isMember) ||
+    String(a.username || a.email).localeCompare(
+      String(b.username || b.email)));
+}
+function accessPeople() {
+  return mergeAccessPeople(state.members, state.memberProfiles,
+    state.accessGrants, state.ownerUid || state.user?.uid);
+}
+const accessInitial = (name) =>
+  esc(String(name || "?").trim().charAt(0).toUpperCase() || "?");
 function accessControlHtml() {
   if (!isOwner()) return "";
   void loadAccessControl();
-  const grants = (state.accessGrants || []).map((g, i) =>
-    `<div class="access-row">
-      <div class="access-row-head"><span><strong>${esc(g.email)}</strong>
-        <small class="money-area">${esc(accessTabsSummary(g.tabs))}</small></span>
-        <span><button type="button" class="btn btn-small"
-          data-access-save="${i}">Save</button>
-        <button type="button" class="btn btn-small btn-ghost"
-          data-access-remove="${i}">Remove</button></span></div>
-      ${accessTabsInputsHtml("grant" + i, g.tabs)}
-    </div>`).join("");
+  const people = accessPeople();
+  const rows = people.map((person, i) => {
+    const name = person.username ||
+      (person.email ? person.email.split("@")[0] : "Editor");
+    return `<div class="access-row access-person">
+      <div class="access-person-head">
+        <span class="access-avatar" aria-hidden="true">${accessInitial(name)}</span>
+        <span class="access-person-name"><strong>${esc(name)}</strong>
+          <small>${person.isMember ? "✏️ Editor · already added" : "✓ Approved email"}</small></span>
+        <span class="access-status">${esc(accessTabsSummary(person.tabs))}</span>
+      </div>
+      <label class="access-email-field"><span>Email</span>
+        <input id="access-email-${i}" type="email" autocomplete="off"
+          autocapitalize="none" placeholder="person@email.com"
+          value="${esc(person.email)}"></label>
+      ${accessTabsInputsHtml("person" + i, person.tabs)}
+      <div class="access-person-actions">
+        <button type="button" class="btn btn-small btn-primary"
+          data-access-save="${i}">Save tabs</button>
+        <button type="button" class="btn btn-small btn-ghost access-remove"
+          data-access-remove="${i}">Remove</button>
+      </div>
+    </div>`;
+  }).join("");
   const requests = (state.accessRequests || []).map((r, i) =>
-    `<div class="access-row">
-      <div class="access-row-head"><span><strong>${esc(r.name || r.email)}</strong>
-        <small class="money-area">${esc(r.email)} · waiting approval</small></span>
-        <span><button type="button" class="btn btn-small btn-primary"
-          data-access-approve="${i}">Approve</button>
-        <button type="button" class="btn btn-small btn-ghost"
-          data-access-reject="${i}">Reject</button></span></div>
+    `<div class="access-row access-person access-request">
+      <div class="access-person-head">
+        <span class="access-avatar" aria-hidden="true">${accessInitial(r.name || r.email)}</span>
+        <span class="access-person-name"><strong>${esc(r.name || r.email)}</strong>
+          <small>${esc(r.email)}</small></span>
+        <span class="access-status waiting">⏳ Waiting</span>
+      </div>
       ${accessTabsInputsHtml("req" + i, r.tabs || { loan: true, dashboard: true })}
+      <div class="access-person-actions">
+        <button type="button" class="btn btn-small btn-primary"
+          data-access-approve="${i}">Approve</button>
+        <button type="button" class="btn btn-small btn-ghost access-remove"
+          data-access-reject="${i}">Reject</button>
+      </div>
     </div>`).join("");
   return `<div class="access-box">
-    <div class="section-label" style="margin:0">🔐 Access by email</div>
-    <small class="hint">Add the person's email and choose tabs. They sign up
-      with that exact email and set their own password — no verification
-      email — then only those tabs open. Groceries only = they open the app,
-      not the Loan/Dashboard link. Requests from the link arrive here under
-      ⏳ Waiting approval.</small>
+    <div class="access-box-head">
+      <div><div class="section-label" style="margin:0">🔐 People &amp; tabs</div>
+      <small>Select email + tabs for each person, then Save.</small></div>
+      <span class="access-count">${people.length}</span>
+    </div>
     ${state.accessError ? `<small class="hint">${esc(state.accessError)}
       <button type="button" class="btn btn-small" data-access-retry>Retry</button></small>` : ""}
-    <form id="access-add-form" class="form-grid">
-      <label class="field">Email
+    <form id="access-add-form" class="access-add-card">
+      <div class="access-add-title">＋ Add person</div>
+      <label class="access-email-field"><span>Email</span>
         <input id="access-email" type="email" autocomplete="off"
           autocapitalize="none" placeholder="person@email.com"></label>
       ${accessTabsInputsHtml("new", { groceries: true, loan: false, dashboard: false })}
-      <button type="submit" class="btn btn-small btn-primary">Add / save access</button>
+      <button type="submit" class="btn btn-primary access-add-btn">Add person</button>
+      <small class="access-add-hint">They sign up with this exact email and set
+        their own password. No verification email.</small>
     </form>
-    ${requests ? `<div class="section-label" style="margin:0">⏳ Waiting approval</div>${requests}` : ""}
-    ${grants || `<small class="hint">No email access added yet.</small>`}
+    ${requests ? `<div class="access-list-label">⏳ Waiting approval</div>${requests}` : ""}
+    <div class="access-list-label">👥 People</div>
+    ${rows || `<small class="hint">No people yet — add an email above.</small>`}
   </div>`;
 }
 function bindAccessControl() {
@@ -3631,19 +3713,24 @@ function bindAccessControl() {
   if (form) form.addEventListener("submit", async (e) => {
     e.preventDefault();
     try { await saveAccessGrant($("#access-email").value, readAccessTabs("new")); }
-    catch (err) { console.error(err); toast("Could not save access — tap Add / save access again."); }
+    catch (err) { console.error(err); toast("Could not save access — tap Add person again."); }
   });
   $$("[data-access-save]").forEach((b) => b.onclick = async () => {
     const i = Number(b.dataset.accessSave);
-    const g = state.accessGrants[i]; if (!g) return;
-    try { await saveAccessGrant(g.email, readAccessTabs("grant" + i)); }
-    catch (err) { console.error(err); toast("Could not save access."); }
+    const person = accessPeople()[i]; if (!person) return;
+    const email = $("#access-email-" + i)?.value || person.email;
+    try {
+      await saveAccessGrant(email, readAccessTabs("person" + i),
+        { memberUid: person.uid, oldEmail: person.email,
+          hadGrant: person.hasGrant });
+    } catch (err) { console.error(err); toast("Could not save access."); }
   });
   $$("[data-access-remove]").forEach((b) => b.onclick = async () => {
-    const g = state.accessGrants[Number(b.dataset.accessRemove)];
-    if (!g) return;
-    if (await confirmDialog("Remove all access for " + g.email + "?", "Remove"))
-      try { await removeAccessGrant(g.email); }
+    const person = accessPeople()[Number(b.dataset.accessRemove)];
+    if (!person) return;
+    const who = person.username || person.email || "this editor";
+    if (await confirmDialog("Remove all access for " + who + "?", "Remove"))
+      try { await removeAccessGrant(person.email, person.uid); }
       catch (err) { console.error(err); toast("Could not remove access."); }
   });
   $$("[data-access-approve]").forEach((b) => b.onclick = async () => {
@@ -4599,31 +4686,51 @@ function sharePanelHtml() {
         data-switch-workspace="${esc(m.familyId)}"
         ${m.familyId === state.familyId ? "disabled" : ""}>
         ${m.familyId === state.familyId ? "● " : ""}${esc(membershipButtonLabel(m))}</button>`).join("")}</div>` : "";
-  // v301: Sharing is its own modern window over the tabs.
+  // v306: extra-modern Sharing window. Owner sees the
+  // actual owner row + every actual editor (Selma) already
+  // added in People & tabs, where email + tabs are selected.
+  const ownerProf = state.memberProfiles[state.ownerUid] || {};
+  const ownerName = ownerProf.username || state.user?.username || "Owner";
+  const ownerEmail = normEmail(ownerProf.email || state.user?.email);
+  const ownerRow = owner ? `<div class="access-row access-person access-owner-row">
+      <div class="access-person-head">
+        <span class="access-avatar owner" aria-hidden="true">👑</span>
+        <span class="access-person-name"><strong>${esc(ownerName)} (you)</strong>
+          <small>${esc(ownerEmail || "Owner")}</small></span>
+        <span class="access-status owner">All tabs</span>
+      </div>
+      <div class="access-owner-tabs" aria-label="Owner tabs">
+        <span>📊 Dashboard</span><span>🛒 Groceries</span>
+        <span>⛽ Petrol</span><span>💰 Money</span>
+        <span>🤝 Loan</span><span>🏦 Bank</span><span>📜 My Will</span>
+      </div>
+    </div>` : "";
   return `<div class="share-window-backdrop" data-share-backdrop>
    <div class="card form-grid share-panel share-window" role="dialog"
      aria-modal="true" aria-label="Sharing">
     <div class="share-window-head">
-      <div class="section-label" style="margin:0">👥 Sharing</div>
-      <button type="button" class="btn btn-small btn-ghost"
+      <div class="share-window-title">
+        <span class="share-window-icon" aria-hidden="true">👥</span>
+        <span><strong>Sharing</strong>
+          <small>People · email · tabs</small></span>
+      </div>
+      <button type="button" class="share-window-close"
         data-share-close aria-label="Close Sharing">✕</button>
     </div>
-    
     ${switcher}
-    
-    <div>${memberRows || `<p class="hint">Loading members…</p>`}</div>
-    ${owner ? `<div class="form-row">
+    ${ownerRow}
+    ${owner ? accessControlHtml()
+      : `<div>${memberRows || `<p class="hint">Loading members…</p>`}</div>`}
+    ${owner ? `<div class="share-more">
         <button type="button" class="btn btn-small" data-create-invite>
-          🔗 Invite</button>
+          🔗 Invite code</button>
         ${state.inviteCode ? `<span class="invite-code">${esc(state.inviteCode)}</span>` : ""}
-      </div>
-      ${state.inviteCode ? `` : ""}` : ""}
-    ${owner ? accessControlHtml() : ""}
-    <form id="join-form" class="form-row">
-      <label class="field">Join code
+      </div>` : ""}
+    <form id="join-form" class="share-join">
+      <label class="access-email-field"><span>Join code</span>
         <input id="join-code" autocomplete="off" autocapitalize="characters"
           placeholder="e.g. ABCD2345"></label>
-      <button type="submit" class="btn btn-small" style="align-self:end">Join</button>
+      <button type="submit" class="btn btn-small">Join</button>
     </form>
     ${!owner ? `<div class="form-row">
         <button type="button" class="btn btn-small btn-ghost" data-leave-workspace>
