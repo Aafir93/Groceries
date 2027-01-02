@@ -1,4 +1,7 @@
-# Our Family Basket — v279 (gold separate, one line)
+# Our Family Basket — v280 (clear unwanted, less Firebase)
+
+> **v280:** **Clear unwanted Firebase reads.** Idle app no longer restarts all listeners on resume (was: no data change for 10 min = “stale” = full re-read of Money/History/Dine Out/Items/Family on ordinary phone resumes — main cause of ~15k reads/day); auto-restart only after 6h with no server snapshot, live listeners reconnect and deliver only changed docs, manual green-dot tap still forces a full refresh. Catalogue (~769 items) cache 24h → **7 days** (new seed catalogue or manual refresh refetches at once; own edits still update cache). Other workspaces' stale catalogue caches cleared on device. No data, entries, equations or rules changed.
+>
 
 > **v279:** **Gold separate for all persons.** Cash Pending / Taken / Given / To settle exclude the gold part everywhere (Loan tab, End Balance window, Dashboard, Aafir's Pending Loan Summary + shared link, whole history) — Selma book 6,227.72 − gold 5,096.00 = cash Pending/To settle **1,131.72** (Taken 1,158.15 − Given 26.43), gold only in its bar. Shared rows saved before separation are separated in the viewer too. **Gold = one line item:** `🪙 Gold · Name · Taken g = value · Given g = value · Planned g · month/Date not planned = value · Malabar Qatar 22K rate + making % · variance`, Planned calculated at the actual current rate.
 >

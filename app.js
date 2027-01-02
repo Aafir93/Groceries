@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v279";
+const APP_VERSION = "v280";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -1939,8 +1939,14 @@ async function forceSyncRefresh(reason = "resume", opts = {}) {
   if (syncRefreshPromise) return syncRefreshPromise;
   const now = Date.now();
   const manual = reason === "manual" || opts.force;
-  if (!manual && now - lastSyncRefreshAt < 300000) return false;
-  if (!manual && !syncStaleNames(600000).length) {
+  // v280: serverAt only moves when data CHANGES, so an idle app
+  // looked "stale" after 10 min and every resume restarted ALL
+  // listeners = full re-read of every collection (the 15k
+  // reads/day). Live listeners reconnect by themselves and then
+  // deliver only changed docs. Auto-restart now only after 6h
+  // with no server snapshot; manual green-dot tap unchanged.
+  if (!manual && now - lastSyncRefreshAt < 1800000) return false;
+  if (!manual && !syncStaleNames(21600000).length) {
     void journalReplay(false); // backoff/quota respected
     return true;
   }
@@ -1949,6 +1955,10 @@ async function forceSyncRefresh(reason = "resume", opts = {}) {
   syncRefreshPromise = (async () => {
     syncRefreshing = true; renderNet();
     try {
+      if (manual) { // v280: manual tap also refetches catalogue
+        try { localStorage.removeItem(productsCacheKey(fid)); }
+        catch (e) {}
+      }
       await ensureAuthReady(state.user, manual);
       if (!state.user || state.user.uid !== uid ||
           state.familyId !== fid || authSessionRevoked)
@@ -2077,9 +2087,12 @@ function scheduleRender() {
 }
 
 // v235: catalogue (~968 docs) is NOT a live listener anymore
-// — every listener restart re-read all of it. Cache on device
-// 24h; one getDocs when stale/missing; own edits update cache.
-const PRODUCTS_CACHE_MS = 24 * 3600 * 1000;
+// — every listener restart re-read all of it. Cache on device;
+// one getDocs when stale/missing; own edits update cache.
+// v280: cache 7 days (was 24h = ~769-968 reads/device/day for a
+// catalogue that rarely changes). A newer SEED_VERSION or a
+// manual green-dot refresh refetches at once.
+const PRODUCTS_CACHE_MS = 7 * 24 * 3600 * 1000;
 let productsLoadingFor = null;
 function productsCacheKey(fid) { return "fgProductsCache:" + fid; }
 function saveProductsCache(fid) {
@@ -2111,7 +2124,10 @@ async function loadProducts(fid) {
     cached = JSON.parse(localStorage.getItem(
       productsCacheKey(fid)) || "null");
   } catch (e) {}
-  if (cached?.docs?.length &&
+  const cachedSeed = Number((cached?.docs || []).find((d) =>
+    d.id === SEED_MARKER_ID || d.id === LEGACY_SEED_MARKER_ID)
+    ?.seedVersion) || 0;
+  if (cached?.docs?.length && cachedSeed >= SEED_VERSION &&
       Date.now() - Number(cached.at || 0) < PRODUCTS_CACHE_MS) {
     applyProductsDocs(fid, cached.docs, false);
     return; // zero reads
@@ -2122,6 +2138,13 @@ async function loadProducts(fid) {
     return;
   }
   productsLoadingFor = fid;
+  try { // v280: drop other workspaces' catalogue caches
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith("fgProductsCache:") &&
+          k !== productsCacheKey(fid)) localStorage.removeItem(k);
+    }
+  } catch (e) {}
   try {
     const snap = await fb.fsMod.getDocs(colRef("products", fid));
     if (fid !== state.familyId) return;
