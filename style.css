@@ -3540,3 +3540,19 @@ dialog::backdrop,.confirm-dialog::backdrop,.template-dialog::backdrop{
 html[data-theme="dark"] .loan-gold-bar{background:linear-gradient(90deg,#f59e0b,#fbbf24);border-color:#fbbf24;color:#451a03}
 .loan-share-table .loan-gold-bar{margin-top:2px}
 .loan-gold-bar .pos{color:#065f46!important}.loan-gold-bar .neg{color:#9f1239!important}
+
+/* v265: previous loans check (collapsed, owner-only) */
+.loan-prev-box{margin-top:14px;border-top:1.5px solid var(--sage-200);padding-top:8px}
+.loan-prev-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.loan-prev-head .section-label{margin:0}
+.loan-prev-search{width:100%;min-height:40px;margin:8px 0 4px;padding:8px 10px;border-radius:10px;font-size:16px}
+.loan-prev-row{display:grid;grid-template-columns:minmax(0,1.2fr) .8fr .8fr .8fr;gap:5px;align-items:center;width:100%;padding:6px 0;border:0;border-top:1px solid var(--sage-200);background:none;color:inherit;font:inherit;font-size:.85rem;text-align:right;font-variant-numeric:tabular-nums;cursor:pointer}
+.loan-prev-head-row,.loan-prev-month-head{border-top:0;font-size:.72rem;font-weight:900;color:var(--muted);cursor:default}
+.loan-prev-head-row span:first-child,.loan-prev-month span:first-child{text-align:left}
+.loan-prev-name{text-align:left;font-weight:800;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.loan-prev-name small{display:block;font-weight:700;color:var(--muted);font-size:.7rem}
+.loan-prev-total{font-weight:900;border-top:1.5px solid var(--sage-200);cursor:default}
+.loan-prev-total span:first-child{text-align:left}
+.loan-prev-detail{padding:2px 0 8px 12px;border-top:1px dashed var(--sage-200)}
+.loan-prev-month{display:grid;grid-template-columns:minmax(0,1.2fr) .8fr .8fr .8fr;gap:5px;padding:4px 0;border-top:1px solid var(--sage-200);font-size:.82rem;text-align:right;font-variant-numeric:tabular-nums}
+@media(max-width:520px){.loan-prev-row,.loan-prev-month{grid-template-columns:minmax(0,1fr) .72fr .72fr .72fr;font-size:.76rem;gap:3px}}

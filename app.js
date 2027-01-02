@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v264";
+const APP_VERSION = "v265";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -99,6 +99,7 @@ const state = {
   loanMonth: null, loanPerson: "all",
   loanShareToken: null, // v250 view-only Loan summary link token
   loanShareLink: "", loanShareStatus: "",
+  loanPrevOpen: false, loanPrevPerson: null, // v265 previous loans check
   expandedLoanDetailId: null, // v65 loan record tapped open for instant edit
   loanCardOrder: null, // v65 draggable Loan card order (persisted)
   user: null,              // { uid, username }
@@ -15137,6 +15138,83 @@ function bindDashboard() {
 // tap a person for that month's records (edit/delete),
 // End Balances strip. No sections/cards/descriptions.
 // All loan data/postings/deletes are the existing ones.
+
+// v265: easy check of ALL previous loans, only when wanted.
+// Current pending list above stays pending/active only and the
+// shared summary stays current pending only; this owner-only
+// section is collapsed by default. Open it to search any
+// person (settled included) and tap a name for every month
+// (Planned / Actual / running Actual balance) + every record
+// with its date. Read from the same computed months as the
+// Loan list — no copied totals, nothing posted or changed.
+function loanPreviousHtml(all) {
+  const head = `<div class="loan-prev-head">
+    <span class="section-label">🕘 Previous loans</span>
+    <button type="button" class="btn btn-small ${state.loanPrevOpen ? "btn-ghost" : "btn-primary"}"
+      data-loan-prev-toggle aria-expanded="${!!state.loanPrevOpen}">${
+      state.loanPrevOpen ? "Hide" : "Check all"}</button></div>`;
+  if (!state.loanPrevOpen)
+    return `<div class="loan-prev-box">${head}</div>`;
+  const cur = currentMonthKey();
+  const months = availableMoneyMonths().filter((ym) =>
+    /^previous/.test(ym) || ym <= cur);
+  const details = loanDetailRecords();
+  let totTaken = 0, totGiven = 0, totBal = 0;
+  const blocks = loanPersons().map((person) => {
+    let run = 0, taken = 0, given = 0;
+    const rows = [];
+    for (const ym of months) {
+      const v = loanPersonMonth(person, ym, all);
+      if (Math.abs(v.budget) <= 0.004 &&
+          Math.abs(v.actual) <= 0.004) continue;
+      run = round2(run + v.actual);
+      if (v.actual > 0) taken = round2(taken + v.actual);
+      else given = round2(given - v.actual);
+      rows.push({ ym, ...v, run });
+    }
+    const mine = details.filter((e) =>
+      String(e.person || e.sub).toLowerCase() ===
+        person.toLowerCase());
+    if (!rows.length && !mine.length) return "";
+    totTaken = round2(totTaken + taken);
+    totGiven = round2(totGiven + given);
+    totBal = round2(totBal + run);
+    const open = state.loanPrevPerson === person;
+    const status = Math.abs(run) <= 0.004 ? "Settled ✓"
+      : run > 0 ? "Pending" : "Given more";
+    const monthRows = rows.slice().reverse().map((r) =>
+      `<div class="loan-prev-month"><span>${esc(planLabel(r.ym))}</span>
+        <span>${mnySigned(r.budget)}</span>
+        <span class="${r.actual < 0 ? "neg" : ""}">${mnySigned(r.actual)}</span>
+        <span class="${r.run < 0 ? "neg" : ""}">${mny(r.run)}</span></div>`).join("");
+    return `<div class="loan-prev-person" data-loan-prev-row="${esc(person.toLowerCase())}">
+      <button type="button" class="loan-prev-row" data-loan-prev-person="${esc(person)}"
+        aria-expanded="${open}">
+        <span class="loan-prev-name">${open ? "▾ " : "▸ "}${esc(person)}
+          <small>${status}</small></span>
+        <span>${mny(taken)}</span><span>${mny(given)}</span>
+        <span class="${run < 0 ? "neg" : ""}">${mny(run)}</span></button>
+      ${open ? `<div class="loan-prev-detail">
+        <div class="loan-prev-month loan-prev-month-head"><span>Month</span>
+          <span>Planned</span><span>Actual</span><span>Balance</span></div>
+        ${monthRows || `<p class="hint">—</p>`}
+        ${mine.length ? `<div class="loan-simple-records">${
+          mine.slice().reverse().map(loanRecordRowHtml).join("")}</div>` : ""}
+      </div>` : ""}</div>`;
+  }).join("");
+  return `<div class="loan-prev-box">${head}
+    <input type="search" class="loan-prev-search" data-loan-prev-search
+      placeholder="🔎 Person" aria-label="Search previous loans by person"
+      autocomplete="off">
+    <div class="loan-prev-row loan-prev-head-row"><span>Person</span>
+      <span>Taken</span><span>Given</span><span>Balance</span></div>
+    ${blocks || `<p class="hint">—</p>`}
+    <div class="loan-prev-row loan-prev-total"><span>Total</span>
+      <span>${mny(totTaken)}</span><span>${mny(totGiven)}</span>
+      <span class="${totBal < 0 ? "neg" : ""}">${mny(totBal)}</span></div>
+  </div>`;
+}
+
 function loanView() {
   const cur = currentMonthKey();
   // v78: Loan is designed for current + forecast months only.
@@ -15234,6 +15312,7 @@ function loanView() {
       ${loanRemainingTotalHtml(rowsData.map(({ p }) => p))}
     </div>
     ${loanShareSectionHtml(all)}
+    ${loanPreviousHtml(all)}
   </div>`;
 }
 async function adjustPlanBudgetDelta(ym, row, person, delta) {
@@ -15568,6 +15647,24 @@ function bindLoan() {
   bindLoanInstantAdd(document,
     () => state.loanMonth || currentMonthKey());
   bindLoanEditControls(document);
+  $$("[data-loan-prev-toggle]").forEach((b) => b.onclick = () => {
+    state.loanPrevOpen = !state.loanPrevOpen;
+    if (!state.loanPrevOpen) state.loanPrevPerson = null;
+    render();
+  });
+  $$("[data-loan-prev-person]").forEach((b) => b.onclick = () => {
+    const p = b.dataset.loanPrevPerson;
+    state.loanPrevPerson = state.loanPrevPerson === p ? null : p;
+    render();
+  });
+  $$("[data-loan-prev-search]").forEach((el) =>
+    el.addEventListener("input", () => {
+      const q = el.value.trim().toLowerCase();
+      $$("[data-loan-prev-row]").forEach((row) => {
+        row.style.display = !q ||
+          row.dataset.loanPrevRow.includes(q) ? "" : "none";
+      });
+    }));
   $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
     createLoanShareLink());
   $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>

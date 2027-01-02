@@ -1,5 +1,7 @@
-# Our Family Basket — v264 (summary gold bar separate)
+# Our Family Basket — v265 (previous loans check)
 
+> **v265:** **Previous loans easy to check in the Loan tab.** Under Current pending there is a collapsed **🕘 Previous loans — Check all** button (owner only, never shared). Open it to search any person, settled included: Taken / Given / Balance for all previous months, tap a name for every month (Planned / Actual / running Balance) and every record with its date. The main Loan list and shared summary stay current pending/active only; nothing is posted or changed.
+>
 > **v264:** **Summary gold bar shows separately.** In the 📊 My Loan summary (Dashboard) and the 👁️ shared Current pending summary, gold is no longer inline text in the person's pending/active line — it is its own full-width **🪙 Gold bar** under that person: name · grams · Malabar rate/g = value · diff. Loan Details gold line, amounts, equations and sync unchanged.
 >
 > **v263:** **No descriptions.** The text under **🪙 Gold part only** ("already in loan — mention only, no amount change…") is gone — label + tick only — and "(return gold)" is removed from the Loan Details gold line, My Loan summary and shared summary. Descriptive helper text removed everywhere else too: "variance only / freeze when fixed" (now just ⏳ pending / ✓ frozen), "tap Budget to edit", "more below in the table", section-label suffixes (＋ Loan, 👁️ Current pending, 📊 My Loan summary, ⚖️ End Balance, Forecast End Balance, Where money went), descriptive placeholders ("gold only", "(gold: auto)", "e.g. Cable") and the page meta description. Labels, amounts, dates, status and warnings stay. Entries/equations/sync unchanged.
