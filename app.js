@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v285";
+const APP_VERSION = "v286";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -14514,6 +14514,9 @@ function bindLoanEditControls(root) {
     if (!form) { toast("Open Loan tab to add gold"); return; }
     const f = (n) => form.querySelector(`[name="${n}"]`);
     if (f("person")) f("person").value = person;
+    const goldBtn = form.querySelector('[data-loan-kind-btn="gold"]');
+    if (goldBtn && !goldBtn.classList.contains("active"))
+      goldBtn.click();
     const signBtn = form.querySelector(
       `[data-loan-sign="${mode === "taken" ? "1" : "-1"}"]`);
     if (signBtn && !signBtn.classList.contains("active"))
@@ -14579,9 +14582,13 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
     chips = loanTotals(computeAllMonths(), ym).people
       .filter(loanIsPending).map((p) => p.person).slice(0, 8);
   } catch { chips = []; }
-  return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form loan-input-card" data-loan-instant-ym="${esc(ym)}">
+  return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form loan-input-card" data-loan-instant-ym="${esc(ym)}" data-loan-kind="money">
       <div class="loan-input-head">
         <span class="loan-input-title">＋ Loan</span>
+        <div class="loan-kind-toggle" role="group" aria-label="Money or gold">
+          <button type="button" data-loan-kind-btn="money" class="active">💵 Money</button>
+          <button type="button" data-loan-kind-btn="gold">🪙 Gold</button>
+        </div>
         <div class="loan-sign-toggle" role="group" aria-label="Take or give">
           <button type="button" data-loan-sign="1" class="active">＋ Taken</button>
           <button type="button" data-loan-sign="-1">− Given</button>
@@ -14621,7 +14628,7 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
         <label class="field loan-f-making">Making % (settle)
           <input name="goldMakingPct" type="text" data-amount-input
             inputmode="decimal" placeholder=""></label>
-        <label class="field loan-gold-part loan-f-goldpart"><span>🪙 Gold part only</span>
+        <label class="field loan-gold-part loan-f-goldpart"><span>Already in loan amount</span>
           <span class="loan-gold-part-row"><input name="goldPartOnly"
             type="checkbox"></span></label>
       </div>
@@ -14682,11 +14689,30 @@ function bindLoanInstantAdd(root, ymOf) {
       b.classList.contains("active"))?.dataset.loanSign || 1);
     signBtns.forEach((b) => b.onclick = () => {
       setSign(Number(b.dataset.loanSign), true); preview(); });
+    // v286: gold records SAME as money loan — one simple
+    // Money / Gold choice. Money: Budget + Actual. Gold:
+    // grams x rate (Budget = Actual, future date = Planned,
+    // Equal month = planned give/take), no money boxes.
+    const kindBtns = [...form.querySelectorAll("[data-loan-kind-btn]")];
+    const curKind = () => form.dataset.loanKind || "money";
+    const setKind = (kind) => {
+      form.dataset.loanKind = kind;
+      kindBtns.forEach((b) => b.classList.toggle("active",
+        b.dataset.loanKindBtn === kind));
+      const addBtn = form.querySelector(".loan-input-add");
+      if (addBtn) addBtn.textContent = kind === "gold"
+        ? "＋ Add gold loan" : "＋ Add loan";
+    };
+    kindBtns.forEach((b) => b.onclick = () => {
+      setKind(b.dataset.loanKindBtn);
+      (curKind() === "gold" ? field("goldGrams")
+        : field("budgetAmount"))?.focus();
+      preview(); });
     form.querySelectorAll("[data-loan-chip]").forEach((b) =>
       b.onclick = () => { field("person").value = b.dataset.loanChip;
         form.querySelectorAll("[data-loan-chip]").forEach((c) =>
           c.classList.toggle("active", c === b));
-        field("budgetAmount")?.focus(); preview(); });
+        (form.dataset.loanKind === "gold" ? field("goldGrams") : field("budgetAmount"))?.focus(); preview(); });
     const eqBtn = form.querySelector("[data-loan-actual-eq]");
     if (eqBtn) eqBtn.onclick = () => {
       // Gold: Actual = Budget = grams x rate, no making.
@@ -14711,11 +14737,11 @@ function bindLoanInstantAdd(root, ymOf) {
       const signed = (v) => (v < 0 ? "−" : "+") + money(Math.abs(v));
       const parts = [];
       if (person) parts.push(person);
-      if (grams > 0 && rate > 0) {
+      if (curKind() === "gold" && grams > 0 && rate > 0) {
         maybeRefreshMalabarRate(); // actual current rate
         parts.push(
-          `🪙 ${fmtInputDecimal(grams)}g × ${money(rate)} · Budget ${
-            money(cleanDecimal(grams * rate))} · Actual ${
+          `🪙 Gold ${curSign() < 0 ? "Given" : "Taken"} ${
+            fmtInputDecimal(grams)}g × ${money(rate)} = ${
             money(cleanDecimal(grams * rate))}`);
         const malabarNow = malabarCachedRate()?.rate || 0;
         if (malabarNow > 0)
@@ -14725,11 +14751,11 @@ function bindLoanInstantAdd(root, ymOf) {
       }
       // v268: typed sign records Taken (+) / Given (−).
       const word = (v) => v < 0 ? "Given" : "Taken";
-      if (Number.isFinite(budget) && budget) parts.push(
+      if (curKind() !== "gold" && Number.isFinite(budget) && budget) parts.push(
         `Budget ${word(budget)} ${signed(budget)}${/^\d{4}-\d{2}/.test(dateStr)
           ? " · " + planLabel(dateStr.slice(0, 7)) : ""}`);
       if (equalYm) parts.push(`Equal ${planLabel(equalYm)}`);
-      if (Number.isFinite(actual) && actual)
+      if (curKind() !== "gold" && Number.isFinite(actual) && actual)
         parts.push(`Actual ${word(actual)} ${signed(actual)}`);
       box.textContent = parts.join(" · ");
     };
@@ -14782,7 +14808,9 @@ function bindLoanInstantAdd(root, ymOf) {
         form.querySelector('[name="goldRate"]')?.value);
       const goldMakingPct = parseAmountInput(
         form.querySelector('[name="goldMakingPct"]')?.value) || 0;
-      const isGold = goldGrams > 0;
+      const isGold = curKind() === "gold";
+      if (isGold && !(goldGrams > 0)) {
+        toast("🪙 Enter gold grams"); return; }
       if (isGold && !(goldRate > 0)) {
         toast("🪙 Enter gold rate SAR/g"); return; }
       if (isGold && !(goldMakingPct >= 0 && goldMakingPct <= 100)) {
@@ -14816,7 +14844,7 @@ function bindLoanInstantAdd(root, ymOf) {
         }
         return;
       }
-      const budgetRaw = String(
+      const budgetRaw = isGold ? "" : String(
         form.querySelector('[name="budgetAmount"]')?.value || "").trim();
       let budgetAmt = parseAmountInput(budgetRaw);
       // v268: typed +/− records Taken/Given as typed; no
@@ -14828,7 +14856,7 @@ function bindLoanInstantAdd(root, ymOf) {
       // making charge % only when settling.
       if (isGold && !Number.isFinite(budgetAmt))
         budgetAmt = cleanDecimal(curSign() * goldGrams * goldRate);
-      const actualRaw = String(
+      const actualRaw = isGold ? "" : String(
         form.querySelector('[name="actualAmount"]')?.value || "").trim();
       let actualAmt = actualRaw ? parseAmountInput(actualRaw) : 0;
       if (Number.isFinite(actualAmt) && actualAmt > 0 &&
@@ -14891,7 +14919,12 @@ function bindLoanInstantAdd(root, ymOf) {
       state.loanExpandedPerson = person;
       state.loanMonth = viewYm === currentMonthKey() ? null : viewYm;
       expenseWindowSig = null;
-      toast(`✓ ${person} ${dateStr} Budget ${budgetAmt > 0 ? "+" : "−"}${
+      toast(isGold
+        ? `✓ 🪙 ${person} gold ${budgetAmt > 0 ? "Taken" : "Given"} ${
+            fmtInputDecimal(goldGrams)}g = ${money(Math.abs(budgetAmt))} ${
+            planLabel(budgetYm)}${equalYm
+              ? ` · Planned ${planLabel(equalYm)}` : ""}`
+        : `✓ ${person} ${dateStr} Budget ${budgetAmt > 0 ? "+" : "−"}${
         money(Math.abs(budgetAmt))} ${planLabel(budgetYm)}${
         equalYm ? ` · Equal ${planLabel(equalYm)}` : ""}${
         actualAmt ? ` · Actual ${actualAmt > 0 ? "+" : "−"}${
