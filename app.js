@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v299";
+const APP_VERSION = "v300";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -146,7 +146,7 @@ const state = {
   members: [],
   memberProfiles: {},      // {uid: {username, email, joinedAt}}
   accessGrants: [], accessRequests: [], accessLoadedFor: null,
-  accessError: "", will: null, // v299 email access + My Will
+  accessError: "", accessRetryAt: 0, accessAttempts: 0, will: null, // v299/v300 email access + My Will
   showShare: false,
   inviteCode: "",
   authMode: "login",       // "login" | "signup"
@@ -3142,29 +3142,53 @@ async function loadAccessControl(force = false) {
   if (DEMO_MODE || !fb || !state.user || !isOwner() || !state.familyId)
     return;
   if (state.accessLoadedFor === state.familyId && !force) return;
-  if (accessLoadPromise && !force) return accessLoadPromise;
+  if (accessLoadPromise) return accessLoadPromise;
+  // v300: a failed load (e.g. rules still publishing, or a
+  // brief network drop) must not stick as a red message for
+  // the whole session — retry with backoff when Sharing is
+  // shown again, or at once from the Retry button. The
+  // throttle stops any render/retry loop burning quota.
+  if (!force && Date.now() < (state.accessRetryAt || 0)) return;
   const fid = state.familyId, uid = state.user.uid;
   accessLoadPromise = (async () => {
-    try {
-      const { collection, query, where, getDocs } = fb.fsMod;
-      const [g, r] = await Promise.all([
-        getDocs(query(collection(fb.db, "accessGrants"),
-          where("ownerUid", "==", uid))),
-        getDocs(query(collection(fb.db, "accessRequests"),
-          where("ownerUid", "==", uid)))]);
-      state.accessGrants = g.docs.map((d) => ({ id: d.id, ...d.data() }))
+    const { collection, query, where, getDocs } = fb.fsMod;
+    // Grants and requests load independently: one failing
+    // must not blank the other list.
+    const [g, r] = await Promise.allSettled([
+      getDocs(query(collection(fb.db, "accessGrants"),
+        where("ownerUid", "==", uid))),
+      getDocs(query(collection(fb.db, "accessRequests"),
+        where("ownerUid", "==", uid)))]);
+    let failed = "";
+    if (g.status === "fulfilled") {
+      state.accessGrants = g.value.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
         .filter((x) => x.familyId === fid && x.active !== false)
         .sort((a, b) => String(a.email).localeCompare(String(b.email)));
-      state.accessRequests = r.docs.map((d) => ({ id: d.id, ...d.data() }))
+    } else { console.warn("access grants", g.reason); failed = "access list"; }
+    if (r.status === "fulfilled") {
+      state.accessRequests = r.value.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
         .filter((x) => x.familyId === fid && x.status === "pending")
         .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+    } else {
+      console.warn("access requests", r.reason);
+      failed = failed ? "access list" : "waiting-approval list";
+    }
+    if (!failed) {
       state.accessLoadedFor = fid;
       state.accessError = "";
-    } catch (e) {
-      console.warn("access control", e);
-      state.accessError = "Access list needs the updated Firestore rules published once.";
-      state.accessLoadedFor = fid; // no render/retry loop
-    } finally { accessLoadPromise = null; }
+      state.accessAttempts = 0;
+      state.accessRetryAt = 0;
+    } else {
+      state.accessLoadedFor = null;
+      state.accessAttempts = (state.accessAttempts || 0) + 1;
+      state.accessRetryAt = Date.now() +
+        Math.min(60000, 5000 * 2 ** (state.accessAttempts - 1));
+      state.accessError = "Your " + failed +
+        " could not load yet — tap Retry.";
+    }
+    accessLoadPromise = null;
     render();
   })();
   return accessLoadPromise;
@@ -3187,6 +3211,11 @@ async function saveAccessGrant(email, tabs) {
   await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "accessGrants", id), {
     familyId: state.familyId, ownerUid: state.user.uid,
     email, tabs, active: true, updatedAt: Date.now() });
+  state.accessGrants = [...(state.accessGrants || [])
+    .filter((g) => normEmail(g.email) !== email),
+    { id, familyId: state.familyId, ownerUid: state.user.uid,
+      email, tabs, active: true }]
+    .sort((a, b) => String(a.email).localeCompare(String(b.email)));
   // Groceries off = remove that member from the workspace too.
   if (!tabs.groceries) {
     const uid = Object.keys(state.memberProfiles || {}).find((k) =>
@@ -3207,6 +3236,8 @@ async function removeAccessGrant(email) {
   email = normEmail(email);
   await fb.fsMod.deleteDoc(fb.fsMod.doc(fb.db, "accessGrants",
     accessGrantId(state.familyId, email)));
+  state.accessGrants = (state.accessGrants || [])
+    .filter((g) => normEmail(g.email) !== email);
   const uid = Object.keys(state.memberProfiles || {}).find((k) =>
     normEmail(state.memberProfiles[k]?.email) === email &&
     k !== state.ownerUid);
@@ -3226,6 +3257,8 @@ async function decideAccessRequest(req, approve, tabs) {
   }
   await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db, "accessRequests", req.id), {
     status: approve ? "approved" : "rejected", decidedAt: Date.now() });
+  state.accessRequests = (state.accessRequests || [])
+    .filter((r) => r.id !== req.id);
   state.accessLoadedFor = null;
   await loadAccessControl(true);
   toast(approve ? "Approved " + req.email + " ✓" : "Request rejected");
@@ -3293,7 +3326,8 @@ function accessControlHtml() {
     <small class="hint">Add the person's email and choose tabs. They sign up
       with that email, set their own password, verify the email — then only
       those tabs open. Loan/Dashboard use the same shared link.</small>
-    ${state.accessError ? `<small class="form-error">${esc(state.accessError)}</small>` : ""}
+    ${state.accessError ? `<small class="hint">${esc(state.accessError)}
+      <button type="button" class="btn btn-small" data-access-retry>Retry</button></small>` : ""}
     <form id="access-add-form" class="form-grid">
       <label class="field">Email
         <input id="access-email" type="email" autocomplete="off"
@@ -3306,11 +3340,15 @@ function accessControlHtml() {
   </div>`;
 }
 function bindAccessControl() {
+  $$("[data-access-retry]").forEach((b) => b.onclick = () => {
+    state.accessRetryAt = 0;
+    void loadAccessControl(true);
+  });
   const form = $("#access-add-form");
   if (form) form.addEventListener("submit", async (e) => {
     e.preventDefault();
     try { await saveAccessGrant($("#access-email").value, readAccessTabs("new")); }
-    catch (err) { console.error(err); toast("Could not save access — publish the updated Firestore rules."); }
+    catch (err) { console.error(err); toast("Could not save access — tap Add / save access again."); }
   });
   $$("[data-access-save]").forEach((b) => b.onclick = async () => {
     const i = Number(b.dataset.accessSave);
@@ -4639,7 +4677,8 @@ async function handleLogout() {
   state.role = null; state.ownerUid = null; state.members = [];
   state.memberProfiles = {}; state.showShare = false;
   state.accessGrants = []; state.accessRequests = [];
-  state.accessLoadedFor = null; state.will = null;
+  state.accessLoadedFor = null; state.accessError = "";
+  state.accessRetryAt = 0; state.accessAttempts = 0; state.will = null;
   state.memberships = []; state.workspaceError = null;
   state.workspaceLoading = false; state.workspaceUnconfirmed = false;
   workspaceMembershipsUid = null; lastKnownWorkspacePointer = null;
