@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v331";
+const APP_VERSION = "v332";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -3251,13 +3251,14 @@ function groceriesViewOnlyBlock(collection) {
   return true;
 }
 const accessGrantId = (fid, email) => fid + "__" + normEmail(email);
-// v330: 📜 My Will — full modern will. Owner decides per
-// item: 👁 Always shows, or 🔒 Hidden. Hidden items (bank
-// passwords, phone password, assets, documents…) live ONLY
-// in the owner vault doc (families/{id}/willvault/main) —
-// they are NEVER copied into a person's grant. The grant
-// copy carries always-show items + locked placeholders
-// (category + count only). A shared person taps
+// v330: 📜 My Will — full modern will.
+// v332: details visible all the time, password hidden.
+// Every item title/detail/category and Bank/Loan fully
+// show to a Will person; ONLY the password/PIN (secret)
+// is hidden. Secrets live ONLY in the owner vault doc
+// (families/{id}/willvault/main) — they are NEVER copied
+// into a person's grant (grant item = detail + hasSecret
+// flag only). A shared person taps
 // "Confirmed passed away" → owner is alerted in the app
 // (and can be emailed); owner can Deny, or if there is no
 // response in 10 minutes Firestore rules themselves let
@@ -3284,12 +3285,14 @@ function cleanWillItems(raw) {
         ? i.category : "other",
       title: String(i.title || "").slice(0, 120),
       detail: String(i.detail || "").slice(0, 2000),
-      secret: String(i.secret || "").slice(0, 500),
-      visibility: i.visibility === "always"
-        ? "always" : "hidden" }));
+      // v332: detail always visible; only password hidden.
+      // Snapshot items carry hasSecret and NO secret key.
+      ...("secret" in i
+        ? { secret: String(i.secret || "").slice(0, 500),
+            hasSecret: !!String(i.secret || "") }
+        : { hasSecret: !!i.hasSecret }),
+      visibility: "always" }));
 }
-const willVisibility = (v) =>
-  ["always", "hidden", "off"].includes(v) ? v : "hidden";
 // v331: gold stays separate from cash loan everywhere,
 // including 📜 My Will 🤝 Loan — fully (Selma gold bar).
 function cleanLoanGold(raw) {
@@ -3358,22 +3361,20 @@ function willShareSnapshot(w) {
   out.ownerName = willOwnerName(src).slice(0, 60);
   out.ownerEmail = String(src.ownerEmail ||
     (isOwner() ? state.user?.email || "" : "")).slice(0, 120);
-  out.items = items.filter((i) => i.visibility === "always");
-  // Locked placeholders: category + count ONLY, no titles.
+  // v332: ALL details show; strip every password.
+  out.items = items.map(({ secret, ...i }) =>
+    ({ ...i, hasSecret: !!secret }));
+  // Hidden = passwords only (category + count).
   const hidden = {};
   for (const i of items)
-    if (i.visibility === "hidden")
+    if (i.secret)
       hidden[i.category] = (hidden[i.category] || 0) + 1;
   out.hidden = Object.entries(hidden)
     .map(([category, count]) => ({ category, count }));
-  out.bankVisibility = willVisibility(src.bankVisibility);
-  out.loanVisibility = willVisibility(src.loanVisibility);
-  // Bank/Loan fully shown only when owner set 👁 Always;
-  // 🔒 Hidden copies stay in the vault until release.
-  out.auto = (out.bankVisibility === "always" ||
-      out.loanVisibility === "always") && auto ? {
-    bank: out.bankVisibility === "always" ? auto.bank : null,
-    loan: out.loanVisibility === "always" ? auto.loan : null,
+  out.bankVisibility = "always";
+  out.loanVisibility = "always";
+  // Bank/Loan fully visible all the time.
+  out.auto = auto ? { bank: auto.bank, loan: auto.loan,
     updatedAt: auto.updatedAt } : null;
   out.updatedAt = Number(src.updatedAt) || 0;
   return out;
@@ -3385,22 +3386,20 @@ function cleanWillShare(raw) {
     out[k] = String(raw[k] || "").slice(0, 2000);
   out.ownerName = String(raw.ownerName || "").slice(0, 60);
   out.ownerEmail = String(raw.ownerEmail || "").slice(0, 120);
+  // v332: details always; strip any password an old
+  // (v330/v331) grant copy may still carry.
   out.items = cleanWillItems(raw.items)
-    .filter((i) => i.visibility === "always");
+    .map(({ secret, ...i }) =>
+      ({ ...i, hasSecret: !!(secret || i.hasSecret) }));
   out.hidden = (Array.isArray(raw.hidden) ? raw.hidden : [])
     .slice(0, 12).filter((h) => h && h.category)
     .map((h) => ({ category: WILL_CATEGORIES
         .some(([c]) => c === h.category) ? h.category : "other",
       count: Math.max(0, Math.min(100,
         Number(h.count) || 0)) }));
-  out.bankVisibility = willVisibility(raw.bankVisibility);
-  out.loanVisibility = willVisibility(raw.loanVisibility);
+  out.bankVisibility = "always";
+  out.loanVisibility = "always";
   out.auto = cleanWillAuto(raw.auto);
-  if (out.auto) {
-    if (out.bankVisibility !== "always") out.auto.bank = null;
-    if (out.loanVisibility !== "always") out.auto.loan = null;
-    if (!out.auto.bank && !out.auto.loan) out.auto = null;
-  }
   out.updatedAt = Number(raw.updatedAt) || 0;
   const empty = !WILL_SHARE_FIELDS.some((k) => out[k].trim()) &&
     !out.items.length && !out.hidden.length;
@@ -4714,10 +4713,7 @@ function willAutoSnapshot() {
 async function saveWillVault(extra = {}) {
   const data = { ...(state.will || {}), ...extra,
     items: cleanWillItems((extra.items ?? state.will?.items)),
-    bankVisibility: willVisibility(
-      extra.bankVisibility ?? state.will?.bankVisibility),
-    loanVisibility: willVisibility(
-      extra.loanVisibility ?? state.will?.loanVisibility),
+    bankVisibility: "always", loanVisibility: "always",
     ownerName: willOwnerName({ ...(state.will || {}),
       ...extra }),
     ownerEmail: String(state.user?.email ||
@@ -4781,8 +4777,8 @@ async function syncWillToGrants() {
       " confirmed passed away — open 📜 My Will to Deny " +
       "within 10 minutes.", 12000);
   }
-  // ✏️ Edit person edits always-show fields in their grant;
-  // a newer edit merges those fields only — hidden items
+  // ✏️ Edit person edits Will fields in their grant;
+  // a newer edit merges those fields only — passwords
   // in the vault are never touched by a grant copy.
   const edited = (state.accessGrants || [])
     .filter((g) => g.tabs?.will &&
@@ -5156,10 +5152,8 @@ function willItemCardHtml(i, owner) {
   if (!owner) return `<div class="will-item">
     <div class="will-item-title">${esc(i.title || "—")}</div>
     ${i.detail ? `<div class="will-item-detail">${esc(i.detail)}</div>` : ""}
-    ${secret}</div>`;
-  const vis = (v, label) => `<button type="button"
-    class="will-vis${i.visibility === v ? " on" : ""}"
-    data-will-item-vis="${esc(i.id)}:${v}">${label}</button>`;
+    ${secret || (i.hasSecret
+      ? `<div class="will-secret">🔒 Password hidden</div>` : "")}</div>`;
   return `<div class="will-item">
     <div class="will-item-top">
       <input class="will-item-title-input" data-will-item="${esc(i.id)}:title"
@@ -5170,7 +5164,7 @@ function willItemCardHtml(i, owner) {
       placeholder="Detail — account no, where kept, what to do…">${esc(i.detail)}</textarea>
     <div class="will-secret-row">
       <input type="password" data-will-item="${esc(i.id)}:secret"
-        value="${esc(i.secret)}" placeholder="Password / PIN (if any)"
+        value="${esc(i.secret || "")}" placeholder="🔒 Password / PIN — hidden"
         autocomplete="off">
       <button type="button" class="btn btn-small btn-ghost"
         data-will-secret-eye>👁</button></div>
@@ -5179,7 +5173,6 @@ function willItemCardHtml(i, owner) {
         ${WILL_CATEGORIES.map(([c, label]) =>
           `<option value="${c}"${i.category === c ? " selected" : ""}>${label}</option>`).join("")}
       </select>
-      <div class="will-vis-row">${vis("always", "👁 Always")}${vis("hidden", "🔒 Hidden")}</div>
     </div></div>`;
 }
 function willAutoHtml(auto, bankVis, loanVis) {
@@ -5208,17 +5201,12 @@ function willAutoHtml(auto, bankVis, loanVis) {
   return out;
 }
 function willLockedHtml(snap) {
-  const cards = (snap.hidden || []).filter((h) => h.count)
-    .map((h) => `<div class="will-locked">🔒
-      <strong>${esc(willCategoryLabel(h.category))}</strong>
-      <span>${h.count} hidden</span></div>`).join("");
-  const bank = snap.bankVisibility === "hidden"
-    ? `<div class="will-locked">🔒 <strong>🏦 Bank balance — fully</strong><span>hidden</span></div>` : "";
-  const loan = snap.loanVisibility === "hidden"
-    ? `<div class="will-locked">🔒 <strong>🤝 Loan — fully</strong><span>hidden</span></div>` : "";
-  return cards + bank + loan
-    ? `<section class="will-cat"><h3>🔒 Hidden</h3>
-       <div class="will-locked-grid">${cards}${bank}${loan}</div></section>` : "";
+  const n = (snap.hidden || [])
+    .reduce((sum, h) => sum + (Number(h.count) || 0), 0);
+  return n ? `<section class="will-cat"><h3>🔒 Passwords hidden</h3>
+    <div class="will-locked-grid"><div class="will-locked">🔒
+      <strong>Passwords</strong><span>${n} hidden</span></div>
+    </div></section>` : "";
 }
 function willFieldsHtml(w, editable) {
   const rows = WILL_FIELDS.filter(([k]) =>
@@ -5237,69 +5225,58 @@ function willRecipientHtml(snapRaw, release, opts = {}) {
   const name = snap.ownerName || "Aafir";
   const status = willReleaseStatus(release);
   const vault = opts.vault || null;
-  const alwaysCount = snap.items.length;
-  const hiddenCount = (snap.hidden || [])
+  const released = status === "released" && vault;
+  // v332: details visible all the time; after release the
+  // same items show with their passwords (no duplicates).
+  const items = released ? cleanWillItems(vault.items)
+    : snap.items;
+  const hiddenCount = released ? 0 : (snap.hidden || [])
     .reduce((n, h) => n + h.count, 0);
   let body = "";
-  // Always-show items, by category.
   for (const [cat, label] of WILL_CATEGORIES) {
-    const items = snap.items.filter((i) => i.category === cat);
-    if (items.length) body += `<section class="will-cat">
-      <h3>${label}</h3>${items.map((i) =>
+    const list = items.filter((i) => i.category === cat);
+    if (list.length) body += `<section class="will-cat">
+      <h3>${label}</h3>${list.map((i) =>
         willItemCardHtml(i, false)).join("")}</section>`;
   }
-  body += willAutoHtml(snap.auto, snap.bankVisibility === "always" ? "always" : "off",
-    snap.loanVisibility === "always" ? "always" : "off");
+  body += willAutoHtml(released
+      ? (cleanWillAuto(vault.auto) || snap.auto) : snap.auto,
+    "always", "always");
   body += willFieldsHtml(snap, !!opts.editable);
   if (opts.editable) body += `<div class="loan-share-note-edit-row"><span></span>
     <button type="button" class="btn btn-small btn-primary" data-will-recipient-save>Save</button></div>`;
-  if (status === "released" && vault) {
-    const hiddenItems = cleanWillItems(vault.items)
-      .filter((i) => i.visibility === "hidden");
-    let released = "";
-    for (const [cat, label] of WILL_CATEGORIES) {
-      const items = hiddenItems.filter((i) => i.category === cat);
-      if (items.length) released += `<section class="will-cat">
-        <h3>${label}</h3>${items.map((i) =>
-          willItemCardHtml(i, false)).join("")}</section>`;
-    }
-    released += willAutoHtml(vault.auto,
-      willVisibility(vault.bankVisibility) === "hidden" ? "hidden" : "off",
-      willVisibility(vault.loanVisibility) === "hidden" ? "hidden" : "off");
-    body += `<div class="will-released">🔓 Hidden items shown</div>` + released;
+  if (released) {
+    body += `<div class="will-released">🔓 Passwords shown</div>`;
   } else {
     body += willLockedHtml(snap);
-    if (!opts.preview) {
-      if (status === "pending") {
-        const left = Math.max(0,
-          (cleanWillRelease(release)?.releaseAt || 0) - Date.now());
-        body += `<section class="will-cat will-pending">
-          <h3>⏳ Waiting — <span data-will-countdown>${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, "0")}</span></h3>
-          <p class="hint">${esc(name)} is notified. If no deny in 10 minutes, hidden items show here.</p>
-          <div class="will-actions">
-            ${snap.ownerEmail ? `<a class="btn btn-small" href="mailto:${esc(snap.ownerEmail)}?subject=${encodeURIComponent("My Will — confirmed passed away")}&body=${encodeURIComponent("I confirmed passed away in the app. Hidden Will items will show in 10 minutes unless you deny in the app.")}">✉️ Email ${esc(name)}</a>` : ""}
-            <button type="button" class="btn btn-small btn-ghost" data-will-release-cancel>Cancel</button>
-          </div></section>`;
-      } else {
-        body += `<section class="will-cat will-confirm">
-          ${status === "denied" ? `<p class="hint">❌ Denied by ${esc(name)}.</p>` : ""}
-          <button type="button" class="btn will-passed-btn" data-will-passed>
-            Confirmed passed away</button>
-          <p class="hint">Only if ${esc(name)} has passed away. ${esc(name)} is notified and can deny within 10 minutes. No response in 10 minutes → hidden items show.</p>
-        </section>`;
-      }
+    if (!opts.preview && hiddenCount && status === "pending") {
+      const left = Math.max(0,
+        (cleanWillRelease(release)?.releaseAt || 0) - Date.now());
+      body += `<section class="will-cat will-pending">
+        <h3>⏳ Waiting — <span data-will-countdown>${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, "0")}</span></h3>
+        <p class="hint">${esc(name)} is notified. If no deny in 10 minutes, passwords show here.</p>
+        <div class="will-actions">
+          ${snap.ownerEmail ? `<a class="btn btn-small" href="mailto:${esc(snap.ownerEmail)}?subject=${encodeURIComponent("My Will — confirmed passed away")}&body=${encodeURIComponent("I confirmed passed away in the app. Will passwords will show in 10 minutes unless you deny in the app.")}">✉️ Email ${esc(name)}</a>` : ""}
+          <button type="button" class="btn btn-small btn-ghost" data-will-release-cancel>Cancel</button>
+        </div></section>`;
+    } else if (!opts.preview && hiddenCount) {
+      body += `<section class="will-cat will-confirm">
+        ${status === "denied" ? `<p class="hint">❌ Denied by ${esc(name)}.</p>` : ""}
+        <button type="button" class="btn will-passed-btn" data-will-passed>
+          Confirmed passed away</button>
+        <p class="hint">Only if ${esc(name)} has passed away. ${esc(name)} is notified and can deny within 10 minutes. No response in 10 minutes → passwords show.</p>
+      </section>`;
     }
   }
   return `<div class="will-wrap">
     ${willHeroHtml(name, "📜 My Will",
-      `<span>👁 Always ${alwaysCount}</span><span>🔒 Hidden ${hiddenCount}</span>`)}
+      `<span>👁 ${items.length} items</span><span>🔒 Passwords ${hiddenCount}</span>`)}
     ${body || `<p class="hint">—</p>`}</div>`;
 }
 function willOwnerHtml() {
   const w = state.will || {};
   const items = cleanWillItems(w.items);
-  const always = items.filter((i) => i.visibility === "always").length;
-  const hidden = items.length - always;
+  const hidden = items.filter((i) => i.secret).length;
   const alerts = (state.accessGrants || []).filter((g) =>
     g.tabs?.will && ["pending", "released"]
       .includes(willReleaseStatus(g.willRelease)));
@@ -5309,19 +5286,13 @@ function willOwnerHtml() {
     return `<section class="will-cat will-alert">
       <h3>🚨 ${esc(g.email)}</h3>
       <p class="hint">${st === "pending"
-        ? `Confirmed passed away. Deny within <strong data-will-countdown>${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, "0")}</strong> or hidden items show to them.`
-        : "Hidden items are now shown to them."}</p>
+        ? `Confirmed passed away. Deny within <strong data-will-countdown>${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, "0")}</strong> or passwords show to them.`
+        : "Passwords are now shown to them."}</p>
       <div class="will-actions">
         <button type="button" class="btn btn-primary" data-will-deny="${esc(g.email)}">❌ Deny — I am alive</button>
         ${st === "pending" ? `<button type="button" class="btn btn-ghost" data-will-release-now="${esc(g.email)}">🔓 Release now</button>` : ""}
       </div></section>`;
   }).join("");
-  const visSelect = (key, label) => `<div class="will-auto-row">
-    <strong>${label}</strong>
-    <select data-will-auto-vis="${key}">
-      ${[["hidden", "🔒 Hidden"], ["always", "👁 Always"], ["off", "— Off"]]
-        .map(([v, l]) => `<option value="${v}"${willVisibility(w[key]) === v ? " selected" : ""}>${l}</option>`).join("")}
-    </select></div>`;
   let cats = "";
   for (const [cat, label] of WILL_CATEGORIES) {
     const list = items.filter((i) => i.category === cat);
@@ -5334,14 +5305,12 @@ function willOwnerHtml() {
     ["documents", "📄 Important document"],
     ["passwords", "🔑 Password"], ["family", "👨‍👩‍👧 Family"]];
   return `<div class="will-wrap">
-    ${willHeroHtml(willOwnerName(w), "You decide — 👁 Always or 🔒 Hidden",
-      `<span>👁 Always ${always}</span><span>🔒 Hidden ${hidden}</span><span>${items.length} items</span>`)}
+    ${willHeroHtml(willOwnerName(w), "Details always · 🔒 Password hidden",
+      `<span>👁 ${items.length} items</span><span>🔒 Passwords ${hidden}</span>`)}
     ${alertHtml}
     <section class="will-cat"><h3>👤 Name</h3>
       <label class="field">Your name
         <input data-will-field="ownerName" value="${esc(w.ownerName || willOwnerName(w))}" placeholder="Aafir"></label>
-      ${visSelect("bankVisibility", "🏦 Bank balance — fully")}
-      ${visSelect("loanVisibility", "🤝 Loan — fully")}
     </section>
     <section class="will-cat"><h3>＋ Add</h3>
       <div class="will-presets">${presets.map(([c, l]) =>
@@ -5354,18 +5323,14 @@ function willOwnerHtml() {
           <input id="will-add-title" placeholder="e.g. SAB bank account"></label>
         <label class="field">Detail
           <textarea id="will-add-detail" rows="2" placeholder="Account no, where kept, what to do…"></textarea></label>
-        <label class="field">Password / PIN
+        <label class="field">🔒 Password / PIN — hidden
           <input id="will-add-secret" type="password" autocomplete="off" placeholder="—"></label>
-        <label class="field">Show
-          <select id="will-add-vis">
-            <option value="hidden" selected>🔒 Hidden</option>
-            <option value="always">👁 Always</option></select></label>
       </div>
       <button type="button" class="btn btn-primary will-add-btn" data-will-add>＋ Add item</button>
     </section>
     ${cats}
     ${willAutoHtml(willAutoSnapshot() || w.auto,
-      willVisibility(w.bankVisibility), willVisibility(w.loanVisibility))}
+      "always", "always")}
     ${willFieldsHtml(w, true)}
     <small class="hint">${w.updatedAt
       ? "Last updated " + esc(new Date(w.updatedAt).toLocaleString())
@@ -5415,7 +5380,7 @@ async function willDecideRelease(email, status) {
     { willRelease: rel, updatedAt: Date.now() },
     { merge: true });
   g.willRelease = rel;
-  toast(status === "denied" ? "Denied ✓ Hidden stays hidden."
+  toast(status === "denied" ? "Denied ✓ Passwords stay hidden."
     : "Released ✓");
   render();
 }
@@ -5471,7 +5436,7 @@ function bindWill() {
   if (!isOwner() && !DEMO_MODE) {
     $$("[data-will-passed]").forEach((b) => b.onclick = async () => {
       if (!await confirmDialog(
-        "Confirm passed away? Hidden items will show in 10 minutes unless denied.",
+        "Confirm passed away? Passwords will show in 10 minutes unless denied.",
         "Confirmed passed away")) return;
       try {
         const rel = await willRequestRelease(
@@ -5525,13 +5490,6 @@ function bindWill() {
       willQueueSave();
     });
   });
-  $$("[data-will-auto-vis]").forEach((el) => {
-    el.onchange = () => {
-      state.will = { ...(state.will || {}),
-        [el.dataset.willAutoVis]: el.value };
-      willQueueSave(); render();
-    };
-  });
   $$("[data-will-item]").forEach((el) => {
     el.addEventListener("input", () => {
       const [id, field] = el.dataset.willItem.split(":");
@@ -5542,14 +5500,6 @@ function bindWill() {
       willQueueSave();
     });
     if (el.tagName === "SELECT") el.onchange = () => render();
-  });
-  $$("[data-will-item-vis]").forEach((b) => b.onclick = () => {
-    const [id, vis] = b.dataset.willItemVis.split(":");
-    state.will = { ...(state.will || {}),
-      items: cleanWillItems(state.will?.items)
-        .map((i) => i.id === id
-          ? { ...i, visibility: vis } : i) };
-    willQueueSave(); render();
   });
   $$("[data-will-item-delete]").forEach((b) =>
     b.onclick = async () => {
@@ -5579,7 +5529,7 @@ function bindWill() {
     const item = { id: "w" + Date.now().toString(36),
       category: $("#will-add-category")?.value || "other",
       title, detail, secret,
-      visibility: $("#will-add-vis")?.value || "hidden" };
+      visibility: "always" };
     state.will = { ...(state.will || {}),
       items: [...cleanWillItems(state.will?.items), item] };
     willQueueSave(); render();
@@ -19882,7 +19832,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       const a = loanShareViewerAccess;
       if (!a?.familyId || !authCurrentUser?.email) return;
       if (!await confirmDialog(
-        "Confirm passed away? Hidden items will show in 10 minutes unless denied.",
+        "Confirm passed away? Passwords will show in 10 minutes unless denied.",
         "Confirmed passed away")) return;
       try {
         const rel = await willRequestRelease(a, a.familyId);
