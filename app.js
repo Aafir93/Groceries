@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v268";
+const APP_VERSION = "v269";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -15406,16 +15406,22 @@ function loanView() {
           title="Delete ${esc(p.person)} (all open months)">🗑️</button>
       </div>${open ? loanWholeHistoryHtml(p.person, all) : ""}`;
   }).join("");
+  // v269: Loan month select SAME as Money tab — ‹ › arrows
+  // around the tap-to-open month pill (year pills + Jan–Dec
+  // grid, 📍 Current month, Past/Now/Forecast colours) and
+  // 📍 Now when another month shows. Dated months only (the
+  // sheet Previous 1/2 rows are Money-only views).
+  const loanMonths = availableMoneyMonths()
+    .filter((k) => /^\d{4}-\d{2}$/.test(k));
   return `<div class="money-sheet loan-sheet loan-simple">
-    <div class="loan-simple-head">
-      
-      <div class="loan-simple-month">
-        <button type="button" class="month-arrow" data-loan-month="-1"
-          aria-label="Previous month" title="Previous month — all months">‹</button>
-        <strong>${ym === prevYm ? "◀ " : ym === cur ? "📍 " : ""}${esc(planLabel(ym))}</strong>
-        <button type="button" class="month-arrow" data-loan-month="1" aria-label="Next month">›</button>
-        ${ym !== cur ? `<button type="button" class="btn btn-small" data-loan-today class="month-today" title="Back to current month">📍 Now</button>` : ""}
-      </div>
+    <div class="money-month-nav loan-month-nav">
+      <button type="button" class="month-arrow" data-loan-month="-1"
+        aria-label="Previous month" title="Previous month — all months">‹</button>
+      ${monthPickerHtml("loan", loanMonths, ym, planLabel)}
+      <button type="button" class="month-arrow" data-loan-month="1"
+        aria-label="Next month">›</button>
+      ${ym !== cur ? `<button type="button" class="month-today"
+        data-loan-today title="Back to current month">📍 Now</button>` : ""}
     </div>
     ${strip}
     ${loanTopAddHtml(ym)}
@@ -17447,8 +17453,10 @@ function bindGlobalTaps() {
         state.moneyMonth = target === currentMonthKey() ? null : target;
       else if (kind === "petrol")
         state.petrolMonth = target === currentMonthKey() ? null : target;
-      else if (kind === "loan")
+      else if (kind === "loan") {
         state.loanMonth = target === currentMonthKey() ? null : target;
+        state.loanExpandedPerson = null;
+      }
       else
         state.foodMonth = target === currentMonthKey() ? null : target;
       render();
