@@ -3602,3 +3602,7 @@ html[data-theme="dark"] .loan-f-goldpart:has(input:checked){background:linear-gr
 
 /* v269: Loan month select same as Money tab */
 .loan-month-nav{margin:0 2px 8px}
+
+/* v276: gold separate bar under the person row */
+.loan-simple-list .loan-gold-bar,.expense-loan .loan-gold-bar{margin:2px 0 8px}
+.loan-gold-bar .gold-rate-refresh{border:0;background:none;color:inherit;font:inherit;font-weight:900;cursor:pointer;padding:2px 4px}

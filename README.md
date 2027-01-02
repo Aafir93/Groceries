@@ -1,4 +1,10 @@
-# Our Family Basket — v275 (description click edit, live save)
+# Our Family Basket — v277 (Note)
+
+> **v277:** **Your description → ✍️ Note.** In the Loan shared summary, the click-to-edit live-save text at the bottom is now labelled **✍️ Note** (was Your description). Same text, same live save to the shared view-only link; nothing else changed.
+>
+
+> **v276:** **Gold fully separate from the name description; settle at the actual current rate.** Cash **Pending / Taken / Given / To settle** under the name (Loan tab Details, End Balance window, Dashboard My Loan summary, Loan shared summary) now **exclude the gold part** — gold Taken / Given / To settle show **only in the separate 🪙 gold bar under the person** (now also under the Loan tab and End Balance window rows, with tap-edit rate + ↻ update). Gold **settle amount = grams owed × actual current Malabar Qatar 22K rate (SAR) × (1 + making %)**, recalculated every time it shows: the fetched current rate wins over any stored rate (manual edit respected 24h), making % is the weighted % on the Taken gold (part Given back does not raise it), and the bar shows the planned settle month or **Date not planned**, rate date and variance. Example: cash Taken 30,000 incl. gold 22,000 → cash Pending/Taken 8,000, gold bar Taken 22g separate, To settle at today's Malabar Qatar rate + making %. Dashboard Actual to pay = cash + gold settle at current rate. Money amounts, Planned/Actual cells and equations unchanged (gold still posts at its fixed transaction rate).
+>
 
 > **v275:** **Description — click to edit, saves live.** In the Loan shared summary, **✍️ Your description** now shows as plain text (or **Tap to write** when empty). Click/tap it to edit; typing **saves live** (small **Saving… / ✓ Saved live** status) and the shared view-only link follows at once. **✓ Done** (or Esc) closes back to plain text. No always-open box.
 >

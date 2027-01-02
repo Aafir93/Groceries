@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v275";
+const APP_VERSION = "v277";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -12342,7 +12342,9 @@ function expenseWindowHtml(ym) {
           data-del-loan-sched="${esc(m)}|${esc(pp.person)}"
           ${!editable || sw ? "disabled" : ""}
           aria-label="Delete ${esc(pp.person)} loan item ${esc(planLabel(m))}"
-          title="${sw ? "Splitwise follows its bank-account balance in 🏦 Bank" : !editable ? "🔒 Frozen month" : "🗑️ Delete (Money reversed, ↩ Undo recalls)"}">🗑️</button></div>`;
+          title="${sw ? "Splitwise follows its bank-account balance in 🏦 Bank" : !editable ? "🔒 Frozen month" : "🗑️ Delete (Money reversed, ↩ Undo recalls)"}">🗑️</button></div>${
+        loanGoldHtml(pp.person,
+          loanPersonSummary(pp.person, allMonths, m).cycleStartMonth)}`;
     }).join("");
     const details = loanDetailRecords()
       .filter((e) => (e.month || monthKeyOf(e.date || 0)) === m);
@@ -13043,8 +13045,8 @@ function loanIsPending(p) {
 }
 const loanIsActive = loanIsPending;
 function loanRemainingHtml(p) {
-  const r = loanRemaining(p);
-  const cum = round2(p.cumulative || 0);
+  const r = loanCashRemaining(p); // v276 cash only, gold separate
+  const cum = r.cash;
   if (cum < -0.004)
     return `<span>Remaining to settle ${mny(-cum)} (given more than taken)</span>`;
   return `<span>Remaining to pay ${mny(r.toPay)} · To adjust in expense ${
@@ -13052,13 +13054,17 @@ function loanRemainingHtml(p) {
 }
 function loanRemainingTotalHtml(people) {
   const t = people.reduce((a, p) => {
-    const r = loanRemaining(p);
-    return { toPay: a.toPay + r.toPay, toAdjust: a.toAdjust + r.toAdjust };
-  }, { toPay: 0, toAdjust: 0 });
+    const r = loanCashRemaining(p); // v276 cash only
+    const gold = loanGoldSummary(p.person);
+    return { toPay: a.toPay + r.toPay,
+      toAdjust: a.toAdjust + r.toAdjust,
+      goldSettle: a.goldSettle + (gold ? gold.settleValue : 0) };
+  }, { toPay: 0, toAdjust: 0, goldSettle: 0 });
   const bb = round2(people.reduce((a,p)=>a+(p.budgetBalance||0),0));
   const ab = round2(people.reduce((a,p)=>a+(p.actualBalance??p.cumulative??0),0));
-  return `<div class="loan-remaining-total"><span>Budget balance ${mny(bb)}</span><span>Actual balance ${mny(ab)}</span><span>Remaining balance to be paid ${
-    mny(round2(t.toPay))}</span><span>Remaining to adjust in expense ${
+  return `<div class="loan-remaining-total"><span>Budget balance ${mny(bb)}</span><span>Actual balance ${mny(ab)}</span><span>Remaining cash to be paid ${
+    mny(round2(t.toPay))}</span>${t.goldSettle > 0.004
+    ? `<span>🪙 Gold to settle ${mny(round2(t.goldSettle))} · current rate</span>` : ""}<span>Remaining to adjust in expense ${
     mny(round2(t.toAdjust))}</span></div>`;
 }
 // v274: GOLD IS A SEPARATE ITEM. The gold part is removed
@@ -13100,6 +13106,66 @@ function loanGoldTakenGivenValues(person, fromYm = null,
     givenValue: cleanDecimal(givenValue),
     takenGrams: cleanDecimal(takenGrams),
     givenGrams: cleanDecimal(givenGrams) };
+}
+// v276: GOLD FULLY SEPARATE from the name description.
+// Cash Pending / Taken / Given / To settle exclude the gold
+// part; gold shows ONLY in its own gold bar under the person
+// with its own Taken / Given / To settle, and the gold
+// settle amount is calculated at the ACTUAL CURRENT Malabar
+// Qatar 22K rate: grams owed x current rate (SAR) x
+// (1 + making %). Book/Money amounts and equations are
+// unchanged (gold still posts at its fixed transaction
+// rate); this splits the display so settle is never shown
+// twice, once at the old rate under the name and again in
+// the gold bar at the current rate.
+function loanGoldPlannedByMonth(person, fromYm = null) {
+  const me = String(person).toLowerCase();
+  const byMonth = {};
+  for (const e of loanDetailRecords()) {
+    if (String(e.person || e.sub).toLowerCase() !== me ||
+        !(e.currency === "GOLD" || Number(e.goldGrams) > 0) ||
+        e.kind === "rate-change" || e.status !== "forecast")
+      continue;
+    const m = e.month || monthKeyOf(e.date || 0);
+    if (!/^\d{4}-\d{2}$/.test(m)) continue;
+    if (fromYm && m < fromYm) continue;
+    const g = Number(e.goldGrams) ||
+      (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
+    const rate = Number(e.goldRateBorrow) ||
+      Number(e.rateUsed) || 0;
+    const signed = Number(e.amountSar) ||
+      (e.kind === "repayment" ? -1 : 1) * g * rate;
+    if (signed) byMonth[m] = cleanDecimal(
+      (byMonth[m] || 0) + signed);
+  }
+  return byMonth;
+}
+function loanGoldPlannedTotals(person, fromYm = null) {
+  let take = 0, repay = 0;
+  for (const v of Object.values(
+      loanGoldPlannedByMonth(person, fromYm))) {
+    if (v > 0) take += v; else repay += -v;
+  }
+  return { take: cleanDecimal(take), repay: cleanDecimal(repay) };
+}
+// Cash pending = book pending minus the gold part still
+// owed at its fixed transaction value (borrowValue). The
+// gold part itself settles separately at the current rate.
+function loanGoldCashPending(person, cumulative) {
+  const gold = loanGoldSummary(person);
+  if (!gold) return round2(cumulative || 0);
+  return cleanDecimal((Number(cumulative) || 0) -
+    (Number(gold.borrowValue) || 0));
+}
+function loanCashRemaining(p) {
+  const cash = loanGoldCashPending(p.person, p.cumulative || 0);
+  const toPay = Math.max(round2(cash), 0);
+  const goldPlanned = loanGoldPlannedTotals(p.person,
+    currentMonthKey());
+  const planned = Math.max(round2(
+    (p.forecastRepay || 0) - goldPlanned.repay), 0);
+  return { cash: round2(cash), toPay, planned,
+    toAdjust: Math.max(round2(toPay - planned), 0) };
 }
 // v250: Taken / Given / Projected dates for one person, in
 // their OWN column (End column removed). Exact record date
@@ -13192,13 +13258,16 @@ function loanPersonDates(person, all, ym) {
       // (Rayees) must not show the previous settled Given.
       // v274: no fallback re-add when cycle Taken/Given was
       // gold-only and removed above (gold = separate item).
+      const goldM = loanGoldTakenGivenValues(person, m, m);
+      const cashTakenM = cleanDecimal(v.actual -
+        goldM.takenValue + goldM.givenValue);
       if (!taken && !hadCycleTaken &&
-          summary.cumulative > 0.004 && v.actual > 0.004)
-        taken = { amount: v.actual, month: m,
+          summary.cumulative > 0.004 && cashTakenM > 0.004)
+        taken = { amount: cashTakenM, month: m,
           date: exactDate("borrowed", m) || planLabel(m) };
       if (!given && !hadCycleGiven &&
-          summary.cumulative < -0.004 && v.actual < -0.004)
-        given = { amount: -v.actual, month: m,
+          summary.cumulative < -0.004 && cashTakenM < -0.004)
+        given = { amount: -cashTakenM, month: m,
           date: exactDate("repayment", m) || planLabel(m) };
       if (summary.cumulative > 0.004 && v.actual > 0.004 && taken && taken.month !== m &&
           !(summary.borrowed > 0.004))
@@ -13228,13 +13297,17 @@ function loanPersonDates(person, all, ym) {
   // month's planned total, so split give-backs all show.
   const projectedList = [];
   let sawPlannedBudget = false;
+  // v276: planned gold movements are NOT cash To settle —
+  // gold settles separately in the gold bar at current rate.
+  const goldPlanned = loanGoldPlannedByMonth(person, planFrom);
   for (const m of availableMoneyMonths()) {
     if (!/^\d{4}-\d{2}$/.test(m) || m < planFrom) continue;
     if (/splitwise/i.test(person) && m !== currentMonthKey() &&
         m !== shiftMonth(currentMonthKey(), 1)) continue;
     const v = loanPersonMonth(person, m, all);
     if (Math.abs(v.budget) > 0.004) sawPlannedBudget = true;
-    const out = loanPlannedOutstanding(v.budget, v.actual);
+    const outAll = loanPlannedOutstanding(v.budget, v.actual);
+    const out = cleanDecimal(outAll - (goldPlanned[m] || 0));
     if (Math.abs(out) <= 0.004) continue;
     const rec = planned.find((e) =>
       (e.month || monthKeyOf(e.date || 0)) === m);
@@ -13244,11 +13317,15 @@ function loanPersonDates(person, all, ym) {
   // Detail-only planned record with no plan Budget movement:
   // still projected. If a Budget movement exists but is
   // already done in Actual, it is not projected again.
-  if (!projectedList.length && projected && !sawPlannedBudget)
+  if (!projectedList.length && projected && !sawPlannedBudget &&
+      !(planned[0] && (planned[0].currency === "GOLD" ||
+        Number(planned[0].goldGrams) > 0)))
     projectedList.push(projected);
   return { taken, given, projected, projectedList };
 }
 function loanDateLinesHtml(person, all, ym, pending = 0) {
+  // v276: To settle here is CASH only — gold separate below.
+  pending = loanGoldCashPending(person, pending);
   const d = loanPersonDates(person, all, ym);
   const line = (label, x, signed) => `<span>${label} ${x
     ? `${signed ? mnySigned(x.amount) : mny(x.amount)} · ${esc(x.date)}`
@@ -13447,26 +13524,32 @@ function malabarQatarLabel(rateSar, rateQar) {
     : "Malabar Qatar 22K —";
 }
 function goldCurrentRateFor(e) {
+  // v276: settle uses the ACTUAL CURRENT rate — the fetched
+  // Malabar Qatar rate wins over any stored rate, unless the
+  // owner manually edited it within the last day.
   const auto = malabarCachedRate();
   const manualFresh = e?.goldRateSource === "manual" &&
     Date.now() - (Number(e.goldRateAt) || 0) < 24 * 60 * 60 * 1000;
-  if (auto && !manualFresh &&
-      (auto.at >= (Number(e?.goldRateAt) || 0) ||
-        !(Number(e?.goldRateNow) > 0))) return auto.rate;
+  if (auto && !manualFresh) return auto.rate;
   return Number(e?.goldRateNow) || Number(e?.goldRateBorrow) ||
     Number(e?.rateUsed) || 0;
 }
-function loanGoldSummary(person) {
+function loanGoldSummary(person, fromYm = null) {
+  // v276: Taken/Given shown = current cycle only when
+  // fromYm is given (previous settled gold not talked
+  // about); grams owed / settle always = actual net owed.
   const me = String(person).toLowerCase();
   const recs = loanDetailRecords().filter((e) =>
     String(e.person || e.sub).toLowerCase() === me &&
     (e.currency === "GOLD" || Number(e.goldGrams) > 0) &&
     e.kind !== "rate-change");
   if (!recs.length) return null;
-  let grams = 0, baseValue = 0, pctGrams = 0,
+  let grams = 0, baseValue = 0, pctTakenGrams = 0,
+    takenGramsAll = 0,
     takenGrams = 0, givenGrams = 0,
     takenValue = 0, givenValue = 0,
     rateNow = 0, rateNowQar = 0, latest = null;
+  const settleMonths = [];
   for (const e of recs) {
     const g = Number(e.goldGrams) ||
       (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
@@ -13478,18 +13561,34 @@ function loanGoldSummary(person) {
       latest = e; rateNow = Number(e.goldRateNow);
       rateNowQar = Number(e.goldRateNowQar) || 0;
     }
-    if (e.status === "forecast") continue; // planned, not owed yet
+    if (e.status === "forecast") {
+      // Planned give-back month = gold settle date.
+      const fm = e.month || monthKeyOf(e.date || 0);
+      if (e.kind === "repayment" &&
+          /^\d{4}-\d{2}$/.test(fm) &&
+          fm >= currentMonthKey() &&
+          !settleMonths.includes(fm)) settleMonths.push(fm);
+      continue; // planned, not owed yet
+    }
     const sign = e.kind === "repayment" ? -1 : 1;
     grams += sign * g;
     baseValue += sign * g * rate; // no making at Taken/Given
-    if (sign > 0) { takenGrams += g; takenValue += g * rate; }
-    else { givenGrams += g; givenValue += g * rate; }
-    pctGrams += sign * g * pct;
+    if (sign > 0) {
+      takenGramsAll += g; pctTakenGrams += g * pct;
+    }
+    const m = e.month || monthKeyOf(e.date || 0);
+    if (!fromYm || m >= fromYm) {
+      if (sign > 0) { takenGrams += g; takenValue += g * rate; }
+      else { givenGrams += g; givenValue += g * rate; }
+    }
   }
   grams = cleanDecimal(grams);
   if (!(grams > 0.0005)) return null;
   const borrowRate = baseValue > 0 ? baseValue / grams : 0;
-  const makingPct = cleanDecimal(Math.max(0, pctGrams / grams));
+  // Making % of the gold still owed = weighted % on the
+  // Taken gold (a part Given back must not raise it).
+  const makingPct = takenGramsAll > 0
+    ? cleanDecimal(Math.max(0, pctTakenGrams / takenGramsAll)) : 0;
   if (!(rateNow > 0)) rateNow = borrowRate;
   // v262: automatic Malabar 22K rate wins when it is newer
   // than the record's stored rate (or the record has none),
@@ -13498,11 +13597,12 @@ function loanGoldSummary(person) {
   const manualFresh = latest && latest.goldRateSource === "manual" &&
     Date.now() - (Number(latest.goldRateAt) || 0) < 24 * 60 * 60 * 1000;
   let rateAuto = false, rateAt = Number(latest?.goldRateAt) || 0;
-  if (auto && !manualFresh &&
-      (auto.at >= rateAt || !(Number(latest?.goldRateNow) > 0) ||
-        latest?.goldRateCountry !== "Qatar")) {
+  // v276: actual current fetched rate wins over stored.
+  if (auto && !manualFresh) {
     rateNow = auto.rate; rateNowQar = auto.rateQar || 0;
     rateAuto = true; rateAt = auto.at;
+  } else if (manualFresh) {
+    rateNowQar = 0; // derive QAR from the manual SAR rate
   }
   maybeRefreshMalabarRate(); // stale-check only; no storm
   const valueNowBase = cleanDecimal(grams * rateNow);
@@ -13521,31 +13621,22 @@ function loanGoldSummary(person) {
     valueNowBase, valueNow: settleValue, settleValue,
     makingAmount: cleanDecimal(settleValue - valueNowBase),
     diff: cleanDecimal(settleValue - borrowValue),
+    settleMonths: settleMonths.sort(),
     rateAuto, rateAt,
     recordId: latest?.id || recs[recs.length - 1].id };
 }
-function loanGoldHtml(person) {
-  const g = loanGoldSummary(person);
-  if (!g) return "";
-  const when = g.rateAt ? " · " + new Date(g.rateAt)
-    .toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
-  const seg = (label, gr, val) => gr > 0.0005
-    ? `${label} ${fmtInputDecimal(gr)}g = ${mny(val)}`
-    : `${label} —`;
-  return `<span>🪙 ${seg("Taken", g.takenGrams, g.takenValue)} · ${
-    seg("Given", g.givenGrams, g.givenValue)} · To settle ${
-    fmtInputDecimal(g.grams)}g · ${g.rateAuto ? "auto " : ""}<b class="plain-text-edit"
-    data-gold-rate-edit="${esc(g.recordId)}" role="button" tabindex="0"
-    title="Malabar Qatar rate SAR/g">${esc(malabarQatarLabel(g.rateNow, g.rateNowQar))}</b>${
-    when} <button type="button" class="gold-rate-refresh"
-    data-gold-rate-refresh title="Update Malabar Qatar 22K rate now"
-    aria-label="Update Malabar Qatar 22K rate now">↻</button>${
-    goldMakingLabel(g.makingPct)} = ${
-    mny(g.settleValue)} · variance <b class="${g.diff < 0 ? "neg" : "pos"}">${
-    mnySigned(g.diff)}</b></span>`;
+function loanGoldHtml(person, fromYm = null) {
+  // v276: gold is a SEPARATE bar under the person — never
+  // inside the Details description under the name.
+  return loanGoldBarHtml(person,
+    loanGoldSummary(person, fromYm), { editable: true });
 }
 function loanDetailsHtml(p, all, ym, window = false) {
-  const pending = round2(p.cumulative || 0);
+  // v276: description under the name = CASH only. Gold
+  // Taken/Given/To settle live in the separate gold bar
+  // under the row, settle at the actual current rate.
+  const pending = loanGoldCashPending(p.person, p.cumulative || 0);
+  const hasGold = !!loanGoldSummary(p.person);
   const plannedEnd = round2(p.plannedEndBalance || 0);
   // v259: description is current pending only — a person
   // with only a planned movement ahead is not "Settled"
@@ -13555,19 +13646,21 @@ function loanDetailsHtml(p, all, ym, window = false) {
       ? `<span>Pending ${mny(pending)}</span>`
       : pending < -0.004
         ? `<span>Balance ${mnySigned(pending)} · to settle</span>`
-        : (round2(p.forecastBorrow || 0) > 0.004 ||
-            round2(p.forecastRepay || 0) > 0.004)
-          ? `<span>No pending · Planned ahead</span>`
-          : `<span>Settled ✓ · Balance ${mny(pending)}</span>`;
+        : hasGold
+          ? `<span>Cash — · 🪙 Gold separate ↓</span>`
+          : (round2(p.forecastBorrow || 0) > 0.004 ||
+              round2(p.forecastRepay || 0) > 0.004)
+            ? `<span>No pending · Planned ahead</span>`
+            : `<span>Settled ✓ · Balance ${mny(pending)}</span>`;
   const balances = window
     ? `<span>Budget balance ${mny(p.budgetBalance || 0)} · Actual balance ${
         mny(p.actualBalance ?? p.cumulative ?? 0)}</span>`
     : `<span>Planned balance ${
         Math.abs(plannedEnd) <= 0.004 ? "0.00 ✓" : mny(plannedEnd)
-        } · Actual balance ${mny(p.actualBalance ?? pending)}</span>`;
+        } · Actual balance ${mny(p.actualBalance ?? p.cumulative ?? 0)}</span>`;
   return `<small class="loan-details">${status}${balances}${
-    loanRemainingHtml(p)}${loanGoldHtml(p.person)}${
-    loanDateLinesHtml(p.person, all, ym, pending)}</small>`;
+    loanRemainingHtml(p)}${
+    loanDateLinesHtml(p.person, all, ym, p.cumulative || 0)}</small>`;
 }
 // v79: Budget/Actual cell — the amount input edits the TOTAL
 // (type the full total); the ＋ beside it ADDS an amount to the
@@ -14285,14 +14378,16 @@ function bindLoanEditControls(root) {
       const d = state.money.find((x) =>
         x.id === el.dataset.goldRateEdit && x.type === "loanDetail");
       if (!d) return;
-      openInlineEditor(el, d.goldRateNow || d.goldRateBorrow ||
-        d.rateUsed || 0, "signed", async (raw) => {
+      openInlineEditor(el, goldCurrentRateFor(d) || 0,
+        "signed", async (raw) => {
         const rate = parseAmountInput(raw);
         if (!(rate > 0)) { toast("Enter Malabar Qatar rate SAR/g"); return; }
         d.goldRateNow = cleanDecimal(rate);
+        d.goldRateNowQar = null; d.goldRateCountry = "Qatar";
         d.goldRateAt = Date.now(); d.goldRateSource = "manual";
         try { await updateDocById("money", d.id,
-          { goldRateNow: d.goldRateNow, goldRateAt: d.goldRateAt,
+          { goldRateNow: d.goldRateNow, goldRateNowQar: null,
+            goldRateCountry: "Qatar", goldRateAt: d.goldRateAt,
             goldRateSource: "manual" }); } catch (err) {}
         expenseWindowSig = null;
         toast(`🪙 Malabar Qatar rate ${money(rate)} SAR/g saved — settle value updated`);
@@ -14492,6 +14587,7 @@ function bindLoanInstantAdd(root, ymOf) {
       const parts = [];
       if (person) parts.push(person);
       if (grams > 0 && rate > 0) {
+        maybeRefreshMalabarRate(); // actual current rate
         parts.push(
           `🪙 ${fmtInputDecimal(grams)}g × ${money(rate)} · Budget ${
             money(cleanDecimal(grams * rate))} · Actual ${
@@ -14816,8 +14912,11 @@ function loanShareRows(all) {
       date: x.date } : null;
     const plannedList = (dates.projectedList || []).map(cell);
     const planned = plannedList[0] || null;
-    const gold = loanGoldSummary(person);
-    rows.push({ name: person, pending: round2(summary.cumulative),
+    const gold = loanGoldSummary(person, summary.cycleStartMonth);
+    // v276: Pending/Taken/Given/To settle = CASH only;
+    // gold separate in its bar, settle at current rate.
+    rows.push({ name: person,
+      pending: loanGoldCashPending(person, summary.cumulative),
       taken: cell(dates.taken), given: cell(dates.given),
       planned, plannedList,
       gold: gold ? { grams: gold.grams,
@@ -14827,32 +14926,63 @@ function loanShareRows(all) {
         borrowValue: gold.borrowValue, rateNow: gold.rateNow,
         rateNowQar: gold.rateNowQar,
         valueNow: gold.settleValue, settleValue: gold.settleValue,
+        settleMonths: gold.settleMonths || [],
+        rateAt: gold.rateAt || 0, rateAuto: !!gold.rateAuto,
         diff: gold.diff } : null });
   }
   return rows;
 }
 // v264: summary gold shows as its own separate gold bar
 // under the person — not inline in the pending/active line.
-function loanGoldBarHtml(name, gold) {
+function loanGoldBarHtml(name, gold, opts = {}) {
   if (!gold || !(Number(gold.grams) > 0)) return "";
-  const diff = Number(gold.diff) || 0;
-  const takenGrams = Number(gold.takenGrams) > 0
-    ? Number(gold.takenGrams) : Number(gold.grams);
-  const takenValue = Number(gold.takenValue) > 0
-    ? Number(gold.takenValue) : Number(gold.borrowValue) || 0;
+  const takenGrams = gold.takenGrams == null
+    ? Number(gold.grams) || 0 : Number(gold.takenGrams) || 0;
+  const takenValue = gold.takenValue == null
+    ? Number(gold.borrowValue) || 0 : Number(gold.takenValue) || 0;
   const givenGrams = Number(gold.givenGrams) || 0;
   const givenValue = Number(gold.givenValue) || 0;
-  const settleValue = Number(gold.settleValue ?? gold.valueNow) || 0;
+  // v276: settle amount calculated at the ACTUAL CURRENT
+  // rate every time it shows — grams owed x current
+  // Malabar Qatar 22K rate (SAR) x (1 + making %). Never
+  // the taken rate, never a stored settle amount.
+  const rateNow = Number(gold.rateNow) || 0;
+  const settleValue = goldSettleValue(gold.grams, rateNow,
+    gold.makingPct);
+  const diff = gold.borrowValue != null
+    ? cleanDecimal(settleValue - Number(gold.borrowValue))
+    : Number(gold.diff) || 0;
   const seg = (label, gr, val) => gr > 0.0005
     ? `${label} ${fmtInputDecimal(gr)}g = ${mny(val)}`
     : `${label} —`;
+  const months = Array.isArray(gold.settleMonths)
+    ? gold.settleMonths.filter((m) =>
+        /^\d{4}-\d{2}$/.test(m)) : [];
+  const settleWhen = months.length
+    ? months.map((m) => planLabel(m)).join(" · ")
+    : "Date not planned";
+  const when = gold.rateAt ? " · " + new Date(gold.rateAt)
+    .toLocaleDateString(undefined,
+      { day: "numeric", month: "short" }) : "";
+  const rateLabel = esc(malabarQatarLabel(rateNow,
+    gold.rateNowQar));
+  const rateHtml = opts.editable && gold.recordId
+    ? `<b class="plain-text-edit"
+        data-gold-rate-edit="${esc(gold.recordId)}" role="button"
+        tabindex="0" title="Malabar Qatar rate SAR/g">${rateLabel}</b>${
+        when} <button type="button" class="gold-rate-refresh"
+        data-gold-rate-refresh
+        title="Update Malabar Qatar 22K rate now"
+        aria-label="Update Malabar Qatar 22K rate now">↻</button>`
+    : `<b>${rateLabel}</b>${when}`;
   return `<div class="loan-gold-bar" role="row">
     <span>🪙 Gold · ${esc(name)}</span>
     <span>${seg("Taken", takenGrams, takenValue)} · ${
       seg("Given", givenGrams, givenValue)} · To settle ${
-      fmtInputDecimal(gold.grams)}g · ${
-      esc(malabarQatarLabel(gold.rateNow, gold.rateNowQar))}${
-      goldMakingLabel(gold.makingPct)} = <strong>${mny(settleValue)}</strong>${
+      fmtInputDecimal(gold.grams)}g · ${esc(settleWhen)} · ${
+      gold.rateAuto ? "auto " : ""}${rateHtml}${
+      goldMakingLabel(gold.makingPct)} = <strong>${
+      mny(settleValue)}</strong>${
       Math.abs(diff) > 0.004
         ? ` · variance <span class="${diff < 0 ? "neg" : "pos"}">${
             mnySigned(diff)}</span>` : ""}</span>
@@ -14888,6 +15018,7 @@ function loanShareTableHtml(rows) {
         ? `Pending ${mny(r.pending)}`
         : r.pending < -0.004
           ? `Balance ${mnySigned(r.pending)} · to settle`
+          : r.gold ? "Cash — · 🪙 Gold separate ↓"
           : "Planned ahead"}</small></span>
       <span>${cell(r.taken, false)}</span>
       <span>${cell(r.given, false)}</span>
@@ -15054,7 +15185,7 @@ async function saveLoanShareNote() {
     console.warn("loan share note", e);
     setLoanShareNoteSaveState("");
     state.loanShareStatus =
-      "Description could not save — check connection.";
+      "Note could not save — check connection.";
     render();
   }
 }
@@ -15075,11 +15206,11 @@ function loanShareSectionHtml(all) {
   return `<div class="loan-share-box">
     <div class="section-label">👁️ Loan shared summary</div>
     ${loanShareTableHtml(rows)}
-    <div class="loan-share-note-label">✍️ Your description</div>
+    <div class="loan-share-note-label">✍️ Note</div>
     ${state.loanShareNoteEditing
       ? `<textarea id="loan-share-note" class="loan-share-note-input"
           data-loan-share-note rows="3" maxlength="2000"
-          aria-label="Your description">${esc(state.loanShareNote || "")}</textarea>
+          aria-label="Note">${esc(state.loanShareNote || "")}</textarea>
         <div class="loan-share-note-edit-row">
           <small class="loan-share-note-status"
             data-loan-share-note-status>${esc(state.loanShareNoteSaveState || "")}</small>
@@ -15090,7 +15221,7 @@ function loanShareSectionHtml(all) {
           class="loan-share-note-view${String(state.loanShareNote || "").trim()
             ? "" : " is-empty"}"
           data-loan-share-note-edit
-          aria-label="Edit your description">${String(state.loanShareNote || "").trim()
+          aria-label="Edit note">${String(state.loanShareNote || "").trim()
             ? esc(state.loanShareNote) : "Tap to write"}</button>`}
     <div class="loan-share-actions">
       <button type="button" class="btn btn-small btn-primary"
@@ -15116,12 +15247,22 @@ function loanDashboardHtml(all, ym) {
   const active = people; // v260: give or take, Rayees/Father in
   const pendingActual = round2(active.reduce((a, p) =>
     a + (p.cumulative || 0), 0));
+  // v276: cash planned/to-pay excludes gold; gold settle
+  // is separate at the actual current rate.
+  const goldOf = (person) => loanGoldSummary(person,
+    loanPersonSummary(person, all, ym).cycleStartMonth);
+  const goldSettleTotal = round2(active.reduce((a, p) => {
+    const g = goldOf(p.person);
+    return a + (g ? g.settleValue : 0);
+  }, 0));
   const pendingForecastBorrow = round2(people.reduce((a, p) =>
-    a + (p.forecastBorrow || 0), 0));
+    a + Math.max((p.forecastBorrow || 0) -
+      loanGoldPlannedTotals(p.person, currentMonthKey()).take, 0), 0));
   const pendingForecastRepay = round2(people.reduce((a, p) =>
-    a + (p.forecastRepay || 0), 0));
+    a + Math.max((p.forecastRepay || 0) -
+      loanGoldPlannedTotals(p.person, currentMonthKey()).repay, 0), 0));
   const rem = people.reduce((a, p) => {
-    const r = loanRemaining(p);
+    const r = loanCashRemaining(p);
     return { toPay: a.toPay + r.toPay,
       toAdjust: a.toAdjust + r.toAdjust };
   }, { toPay: 0, toAdjust: 0 });
@@ -15141,8 +15282,10 @@ function loanDashboardHtml(all, ym) {
   return `<div class="loan-dashboard">
     <div class="section-label">📊 My Loan summary</div>
     <div class="loan-dash-grid">
-      ${card("Actual to pay", mny(rem.toPay),
-        `${active.length} active`)}
+      ${card("Actual to pay", mny(round2(rem.toPay + goldSettleTotal)),
+        goldSettleTotal > 0.004
+          ? `cash ${mny(rem.toPay)} · 🪙 gold ${mny(goldSettleTotal)} current rate`
+          : `${active.length} active`)}
       ${card("Actual balance", mny(pendingActual),
         "pending only · shows every month until settled")}
       ${card("Planned give", mny(pendingForecastRepay),
@@ -15161,15 +15304,18 @@ function loanDashboardHtml(all, ym) {
     ${people.length ? `<div class="loan-dash-list">
       <strong>Active</strong>${people.map((p) => {
         const d = loanPersonDates(p.person, all, ym);
+        const cashPending = loanGoldCashPending(p.person,
+          p.cumulative || 0);
         const settle = (d.projectedList || []).map((x) =>
           `${esc(planLabel(x.month))} ${mnySigned(x.amount)}`).join(" · ") ||
-          (Math.abs(p.cumulative || 0) > 0.004
-            ? `${mnySigned(p.cumulative)} · Date not planned` : "");
-        const gold = loanGoldSummary(p.person);
-        return `<span>${esc(p.person)} · ${p.cumulative > 0.004
-          ? `Pending ${mny(p.cumulative)}`
-          : p.cumulative < -0.004
-            ? `Balance ${mnySigned(p.cumulative)} to settle`
+          (Math.abs(cashPending) > 0.004
+            ? `${mnySigned(cashPending)} · Date not planned` : "");
+        const gold = goldOf(p.person);
+        return `<span>${esc(p.person)} · ${cashPending > 0.004
+          ? `Pending ${mny(cashPending)}`
+          : cashPending < -0.004
+            ? `Balance ${mnySigned(cashPending)} to settle`
+            : gold ? "Cash — · 🪙 Gold separate ↓"
             : "Planned ahead"}${d.taken
             ? ` · Taken ${mny(d.taken.amount)} ${esc(d.taken.date)}` : ""}${d.given
             ? ` · Given ${mny(d.given.amount)} ${esc(d.given.date)}` : ""}${settle
@@ -15745,7 +15891,9 @@ function loanView() {
           data-del-loan-person="${esc(p.person)}"
           aria-label="Delete ${esc(p.person)}"
           title="Delete ${esc(p.person)} (all months)">🗑️</button>
-      </div>${open ? loanWholeHistoryHtml(p.person, all) : ""}`;
+      </div>${loanGoldHtml(p.person,
+        loanPersonSummary(p.person, all, ym).cycleStartMonth)}${
+        open ? loanWholeHistoryHtml(p.person, all) : ""}`;
   }).join("");
   // v269: Loan month select SAME as Money tab — ‹ › arrows
   // around the tap-to-open month pill (year pills + Jan–Dec
