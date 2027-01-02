@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v339";
+const APP_VERSION = "v340";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2588,14 +2588,13 @@ function ensureMoneySubscription() {
   // loads its list — View reads, Edit writes (rules enforce).
   if (!isOwner() && !moneyAccessMode()) {
     if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
-  if (ownGrantUnsub) { try { ownGrantUnsub(); } catch (e) {}
-    ownGrantUnsub = null; ownGrantKey = ""; }
+    // v340: never kill the own-grant listener here — a
+    // Will-only person has no Money subscription, and
+    // killing it stopped their Will/access updating live.
     return;
   }
   if (moneyUnsub && moneyFamilyId === state.familyId) return;
   if (moneyUnsub) { try { moneyUnsub(); } catch (e) {} moneyUnsub = null; }
-  if (ownGrantUnsub) { try { ownGrantUnsub(); } catch (e) {}
-    ownGrantUnsub = null; ownGrantKey = ""; }
   const fid = state.familyId;
   if (moneyFamilyId && moneyFamilyId !== fid) {
     // Workspace SWITCH: previous workspace's Money/accounts must
@@ -5301,8 +5300,20 @@ async function claimGroceriesGrant(user) {
   try {
     const { collection, query, where, getDocs, doc, getDoc,
       updateDoc, arrayUnion } = fb.fsMod;
-    const snap = await getDocs(query(collection(fb.db, "accessGrants"),
-      where("email", "==", normEmail(user.email))));
+    // v340: bounded + one retry. This claim ran BEFORE
+    // workspace resolution with no timeout: one stalled
+    // query/join on a new (temporary) person's phone left
+    // them on "Could not load your workspace" / request
+    // access even though the owner had approved them.
+    let snap = null;
+    for (let i = 0; i < 2 && !snap; i++) {
+      try {
+        snap = await withTimeout(getDocs(query(
+          collection(fb.db, "accessGrants"),
+          where("email", "==", normEmail(user.email)))),
+          8000, "access grant");
+      } catch (e) { if (i) throw e; }
+    }
     const grant = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
       .find((g) => g.active !== false && g.familyId &&
         g.familyId !== user.uid &&
@@ -5321,18 +5332,29 @@ async function claimGroceriesGrant(user) {
     // into their own empty sheet.
     let member = false;
     try {
-      const fam = await getDoc(doc(fb.db, "families",
-        grant.familyId));
+      const fam = await withTimeout(getDoc(doc(fb.db,
+        "families", grant.familyId)), 4000, "family doc");
       member = fam.exists() &&
         (fam.data().members || []).includes(user.uid);
     } catch (e) { /* not a member yet: join below */ }
     if (!member) {
-      await updateDoc(doc(fb.db, "families", grant.familyId), {
-        members: arrayUnion(user.uid),
-        ["memberProfiles." + user.uid]: {
-          username: user.username, email: normEmail(user.email),
-          joinedAt: Date.now() },
-        lastAccessGrant: grant.id });
+      // arrayUnion join is idempotent — safe to retry once
+      // after a timeout (the first write may have landed).
+      let joined = false, joinErr = null;
+      for (let i = 0; i < 2 && !joined; i++) {
+        try {
+          await withTimeout(updateDoc(doc(fb.db, "families",
+            grant.familyId), {
+            members: arrayUnion(user.uid),
+            ["memberProfiles." + user.uid]: {
+              username: user.username,
+              email: normEmail(user.email),
+              joinedAt: Date.now() },
+            lastAccessGrant: grant.id }), 8000, "grant join");
+          joined = true;
+        } catch (e) { joinErr = e; }
+      }
+      if (!joined) throw joinErr;
     }
     // v319: do not pull them out of their own budget —
     // only default to the shared tabs when they have not
@@ -6444,9 +6466,9 @@ function rememberMembership(familyId, data, user) {
 // stalled network read) left the app on "Loading workspace…" with
 // no Money forever. Every read/write below is time-boxed, probes
 // run in parallel, and a watchdog guarantees error + retry UI.
-const WORKSPACE_PROBE_TIMEOUT_MS = 3000;
+const WORKSPACE_PROBE_TIMEOUT_MS = 4000;
 const WORKSPACE_USER_TIMEOUT_MS = 1500;
-const WORKSPACE_LOADING_TIMEOUT_MS = 5000;
+const WORKSPACE_LOADING_TIMEOUT_MS = 12000;
 const WORKSPACE_WRITE_TIMEOUT_MS = 3000;
 let workspaceMembershipsUid = null;
 let lastKnownWorkspacePointer = null; // {uid, familyId}
@@ -6846,6 +6868,32 @@ async function resolveFamily(user, options = {}) {
     return adopted;
   }
 
+  // v340: approved person (grant already claimed + joined
+  // in enterApp) opens the shared workspace DIRECTLY, like
+  // the known owner above. Probing the family doc again
+  // raced the just-landed join / slow phone network: the
+  // probe timed out or read pre-join members, every other
+  // candidate was missing, and a temporary Will person
+  // got "Could not load your workspace" instead of their
+  // given tabs. The family snapshot confirms membership
+  // (or surfaces retry if truly not a member).
+  const grantFid = state.sharedGrant?.familyId;
+  if (grantFid && grantFid !== user.uid &&
+      !isOwnerSheetUser(user) &&
+      (!explicit || explicit === grantFid)) {
+    const profile = { username: user.username,
+      email: user.email || "", joinedAt: Date.now() };
+    const adopted = await adoptFamily(grantFid,
+      { ownerUid: state.sharedGrant.ownerUid || null,
+        members: [user.uid],
+        memberProfiles: { [user.uid]: profile } },
+      user, { attempt, role: "editor", unconfirmed: true,
+        persistMemberships: false });
+    if (adopted && !stale())
+      armWorkspaceWatchdog(attempt, user, 20000);
+    return adopted;
+  }
+
   // Start the always-relevant probes immediately, in parallel
   // with the users-doc read — a hanging candidate can no longer
   // block the owner doc (or vice versa).
@@ -6865,8 +6913,8 @@ async function resolveFamily(user, options = {}) {
         probeTimeoutMs);
       if (probe.status === "timeout" || probe.status === "error")
         probe = await probeFamily(DEFAULT_FAMILY_ID, user,
-          Math.max(1500, Math.min(probeTimeoutMs,
-            deadline - Date.now())));
+          Math.max(1000, Math.min(probeTimeoutMs,
+            deadline - Date.now() - 250)));
       return probe;
     })());
   };
@@ -6961,8 +7009,10 @@ async function resolveFamily(user, options = {}) {
   if (wantOwn && !found.has(user.uid) &&
       (statuses.get(user.uid) === "missing" ||
        statuses.get(user.uid) === "denied")) {
+    armWorkspaceWatchdog(attempt, user, 10000);
     const created = await ensureOwnWorkspace(user,
-      { attempt, deadline,
+      { attempt,
+        deadline: Math.max(deadline, Date.now() + 8000),
         knownStatus: statuses.get(user.uid),
         persistMemberships: usersKnown });
     if (stale()) return false;
@@ -7000,8 +7050,10 @@ async function resolveFamily(user, options = {}) {
   // their workspace, still inside the loading deadline.
   const ownStatus = statuses.get(user.uid);
   if (ownStatus === "missing" || ownStatus === "denied") {
+    armWorkspaceWatchdog(attempt, user, 10000);
     const created = await ensureOwnWorkspace(user,
-      { attempt, deadline, knownStatus: ownStatus,
+      { attempt,
+        deadline: Math.max(deadline, Date.now() + 8000), knownStatus: ownStatus,
         persistMemberships: usersKnown });
     if (stale()) return false;
     if (created) { clearWorkspaceWatchdog(); return true; }
@@ -7041,8 +7093,20 @@ async function enterApp(user, skipQuick = false) {
     setOwnBudgetChoice(user.uid, false);
   const wantOwn = !isOwnerSheetUser(user) &&
     ownBudgetChoice(user.uid);
-  const approvedGrant = !DEMO_MODE
+  // v340: auth token ready BEFORE the grant claim — a
+  // fresh temporary sign-up could claim with a token
+  // Firestore had not settled yet, get denied, and land
+  // on request-access / workspace error despite approval.
+  if (!DEMO_MODE) {
+    await ensureAuthReady(user, true);
+    if (authSessionRevoked || !state.user) return;
+    lastSessionCheckAt = Date.now();
+  }
+  let approvedGrant = !DEMO_MODE
     ? await claimGroceriesGrant(user) : null;
+  if (!approvedGrant && !DEMO_MODE &&
+      !isOwnerSheetUser(user))
+    approvedGrant = await claimGroceriesGrant(user);
   if (!approvedGrant && !isOwnerSheetUser(user) &&
       loanShareTokenFromUrl(location.search, location.hash)) {
     // Not approved for this link: request-access page only.
@@ -7052,11 +7116,6 @@ async function enterApp(user, skipQuick = false) {
   }
   if (wantOwn) setExplicitWorkspace(user.uid, user.uid);
   if (!DEMO_MODE) {
-    // v91 token before probes; v211 force-refresh so a session
-    // revoked by the password reset goes to login, not empty Bank.
-    await ensureAuthReady(user, true);
-    if (authSessionRevoked || !state.user) return;
-    lastSessionCheckAt = Date.now();
     await resolveFamily(user);
   }
   else { state.familyId = "demo"; state.role = "owner"; }
@@ -24121,6 +24180,12 @@ async function boot() {
         state.workspaceUnconfirmed = false;
         state.workspaceLoading = true;
         render();
+        // v340: Try again must re-claim an approved grant
+        // (join included), not only re-probe workspaces —
+        // a temporary person whose first join stalled
+        // could never get in by tapping Try again.
+        if (!isOwnerSheetUser(state.user))
+          await claimGroceriesGrant(state.user);
         await resolveFamily(state.user);
       }
       subscribeAll(); render();

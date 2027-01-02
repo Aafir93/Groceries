@@ -473,7 +473,7 @@ service cloud.firestore {
             || resource.data.email == authEmail().lower());
       allow list: if signedIn()
         && (resource.data.ownerUid == request.auth.uid
-            || resource.data.email == authEmail());
+            || resource.data.email == authEmail().lower());
       // v312: 📜 My Will Edit person updates ONLY the Will
       // copy in their own grant; owner adopts it as his Will.
       allow update: if hasAuthEmail()
