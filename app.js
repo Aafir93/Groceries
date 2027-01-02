@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v306";
+const APP_VERSION = "v307";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2915,6 +2915,17 @@ async function deleteDocById(collection, id) {
 
 
 // ============================================================
+//  v307: THREE login types, owner + shared alike, simple:
+//  1) email + password, 2) Face ID AUTOMATIC (direct, no
+//  passkey to click), 3) PIN (type it — opens by itself).
+//  Setting up a PIN stays where you are (Settings / shared
+//  summary) and shows PIN saved — it never drops you on
+//  the login page. Log out / Sign out with Face ID or PIN
+//  set up LOCKS to that Face ID/PIN login instead of
+//  killing the session, so PIN/Face then log in directly;
+//  "Use email + password instead" on the lock is the true
+//  sign-out. Only if the phone session is truly gone does
+//  a correct PIN/Face ask for the password ONCE, plainly.
 //  v305: login window (owner + shared) opens Face ID
 //  AUTOMATICALLY for the email set up on this device —
 //  direct to that one Face ID, NO passkey list to click
@@ -3063,9 +3074,10 @@ function showQuickLock(user, onUnlock) {
   box.dataset.uid = user.uid;
   const hint = $("#quick-lock-hint");
   if (hint) {
-    hint.textContent = c.credId
-      ? "Face ID opening…"
-      : "Enter your PIN to open.";
+    hint.textContent = c.credId && c.pin
+      ? "Face ID opening… or enter PIN below."
+      : c.credId ? "Face ID opening…"
+      : "Enter PIN to log in.";
     hint.hidden = false;
   }
   // v305: Face ID starts AT ONCE the moment this lock
@@ -3111,10 +3123,10 @@ function hideQuickLock() {
 }
 async function setupFaceId() {
   const user = authCurrentUser || state.user;
-  if (!user?.uid) { toast("Sign in first"); return; }
+  if (!user?.uid) { toast("Sign in first"); return false; }
   if (!window.PublicKeyCredential || !navigator.credentials?.create) {
     toast("Face ID is not available in this browser — set a PIN instead.");
-    return;
+    return false;
   }
   try {
     const cred = await navigator.credentials.create({ publicKey: {
@@ -3138,10 +3150,15 @@ async function setupFaceId() {
     cfg.name = user.displayName || cfg.name || "";
     saveQuickConfig(user.uid, cfg);
     setQuickUnlocked(user.uid);
-    toast("Face ID quick login is on ✓");
+    try { sessionStorage.removeItem("fgFaceAutoSuppress"); }
+    catch (e) {}
+    updateQuickStatus();
+    toast("Face ID saved ✓ — next open it logs in by itself");
+    return true;
   } catch (e) {
     console.warn("face id setup", e);
     toast("Face ID setup was cancelled or is not available here.");
+    return false;
   }
 }
 async function unlockWithFaceId(auto = false) {
@@ -3177,33 +3194,54 @@ async function unlockWithFaceId(auto = false) {
 }
 async function setupPin(pin) {
   const user = authCurrentUser || state.user;
-  if (!user?.uid) { toast("Sign in first"); return; }
+  if (!user?.uid) { toast("Sign in first"); return false; }
   const cfg = quickConfig(user.uid) || {};
   cfg.pin = await pinHash(pin);
   cfg.email = user.email || cfg.email || "";
   cfg.name = user.displayName || cfg.name || "";
   saveQuickConfig(user.uid, cfg);
+  // v307: setup STAYS where he is — Settings / shared
+  // summary, still signed in. Never the login page.
   setQuickUnlocked(user.uid);
-  toast("PIN quick login is on ✓");
+  try { sessionStorage.removeItem("fgFaceAutoSuppress"); }
+  catch (e) {}
+  updateQuickStatus();
+  toast("PIN saved ✓ — next open, enter PIN to log in directly");
+  return true;
 }
 function bindQuickLock() {
   if (bindQuickLock._bound) return; bindQuickLock._bound = true;
   $("#quick-face")?.addEventListener("click", unlockWithFaceId);
-  $("#quick-pin-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  // v307: PIN login is direct — type the PIN and it opens
+  // by itself (checked as he types, 4-6 digits); the
+  // Unlock button still works too. Owner + shared alike.
+  const tryPinUnlock = async (fromTyping) => {
     const uid = $("#quick-lock")?.dataset.uid;
     const cfg = uid && quickConfig(uid);
     const pin = $("#quick-pin").value.trim();
     const err = $("#quick-lock-error");
-    if (!cfg?.pin || !/^\d{4,6}$/.test(pin)) return;
+    if (!cfg?.pin || !/^\d{4,6}$/.test(pin)) return false;
     const got = await pinHash(pin, cfg.pin.salt);
     if (got.hash === cfg.pin.hash) {
       $("#quick-pin").value = "";
+      if (err) err.hidden = true;
       setQuickUnlocked(uid);
       hideQuickLock();
-    } else if (err) {
+      return true;
+    }
+    if (err && (!fromTyping || pin.length >= 6)) {
       err.textContent = "Wrong PIN."; err.hidden = false;
     }
+    return false;
+  };
+  $("#quick-pin")?.addEventListener("input", () => {
+    const v = $("#quick-pin").value.replace(/\D/g, "").slice(0, 6);
+    if ($("#quick-pin").value !== v) $("#quick-pin").value = v;
+    if (v.length >= 4) void tryPinUnlock(true);
+  });
+  $("#quick-pin-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await tryPinUnlock(false);
   });
   $("#quick-password")?.addEventListener("click", async () => {
     const cfg = quickConfig($("#quick-lock")?.dataset.uid) || {};
@@ -3231,8 +3269,12 @@ function bindQuickLock() {
     if (!/^\d{4,6}$/.test(pin)) { toast("PIN must be 4–6 digits."); return; }
     if (pin !== $("#quick-pin-confirm").value.trim()) {
       toast("PINs do not match."); return; }
-    await setupPin(pin);
-    e.target.reset();
+    if (await setupPin(pin)) {
+      e.target.reset();
+      updateQuickStatus();
+      // Stay in Settings showing "PIN on this device" —
+      // no login page after entering the PIN (v307).
+    }
   });
   $("#quick-lock-now")?.addEventListener("click", () => {
     const user = authCurrentUser || state.user;
@@ -3294,35 +3336,37 @@ function faceAutoSuppressed() {
 }
 async function afterQuickUnlockFromLogin(uid) {
   pendingQuickUid = uid;
-  const u = authCurrentUser || fb?.auth?.currentUser;
-  if (u?.uid === uid) {
-    pendingQuickUid = null;
-    if (loanShareTokenFromUrl(location.search, location.hash)) {
-      loanShareViewerKey = "";
-      loanShareViewerBoot();
-    } else if ($("#app-screen")?.hidden) {
-      // enterApp may already have run and be waiting on
-      // this unlock (its callback was replaced by ours).
-      enterApp({ uid, username: u.displayName ||
-        (u.email || "").split("@")[0] || "family",
-        email: u.email || "",
-        emailVerified: !!u.emailVerified,
-        displayName: u.displayName || "" }, true);
-    }
-    return;
-  }
-  if (authStateKnown && !u) {
-    void quickLoginFallback(uid);
-    return;
-  }
-  // Session may still be restoring: wait briefly, the
-  // auth listener takes it from there if it arrives.
-  setTimeout(() => {
+  // v307: a correct Face ID/PIN logs in DIRECTLY. Wait for
+  // Firebase to finish restoring the session on this phone
+  // (slow phones took over the old 5s and a correct PIN
+  // landed on the login page) before deciding signed-out.
+  for (let i = 0; i < 60; i++) {
     if (pendingQuickUid !== uid) return;
-    const now = authCurrentUser || fb?.auth?.currentUser;
-    if (now?.uid === uid) { pendingQuickUid = null; return; }
-    if (!now) void quickLoginFallback(uid);
-  }, 5000);
+    const u = authCurrentUser || fb?.auth?.currentUser;
+    if (u?.uid === uid) {
+      pendingQuickUid = null;
+      if (loanShareTokenFromUrl(location.search, location.hash)) {
+        loanShareViewerKey = "";
+        loanShareViewerBoot();
+      } else if ($("#app-screen")?.hidden || !state.user) {
+        enterApp({ uid, username: u.displayName ||
+          (u.email || "").split("@")[0] || "family",
+          email: u.email || "",
+          emailVerified: !!u.emailVerified,
+          displayName: u.displayName || "" }, true);
+      } else {
+        // Already in the app behind the lock: just show it.
+        if ($("#login-screen")) $("#login-screen").hidden = true;
+        showApp();
+      }
+      return;
+    }
+    if (u && u.uid !== uid) break; // different person signed in
+    if (authStateKnown && !u) break; // truly signed out
+    await firebaseDelay(250);
+  }
+  if (pendingQuickUid !== uid) return;
+  void quickLoginFallback(uid);
 }
 async function quickLoginFallback(uid) {
   if (pendingQuickUid !== uid) return;
@@ -3347,12 +3391,19 @@ async function quickLoginFallback(uid) {
       }
     }
   } catch (e) { /* fall through to password box */ }
+  // Session truly gone on this phone: password ONCE, then
+  // Face ID/PIN logs in directly from then on. Suppress
+  // the lock overlay so it does not bounce over this form.
+  try { sessionStorage.setItem("fgFaceAutoSuppress", "1"); }
+  catch (e) {}
   showLogin();
   if (email) $("#login-username").value = email;
   const hint = $("#login-face-hint");
   if (hint) {
-    hint.textContent = "Enter the password for " +
-      (email || "your email") + " to finish signing in.";
+    hint.textContent = "Quick login correct ✓ — first time on " +
+      "this phone, enter the password for " +
+      (email || "your email") +
+      " once. After that, Face ID / PIN logs in directly.";
     hint.hidden = false;
   }
   $("#login-password")?.focus();
@@ -3362,10 +3413,20 @@ function maybeAutoFaceOnLogin() {
   const faceBtn = $("#login-face");
   if (faceBtn)
     faceBtn.hidden = !dev || state.authMode === "signup";
+  const hint = $("#login-face-hint");
+  if (hint && dev && state.authMode !== "signup" &&
+      !/first time on/.test(hint.textContent || "")) {
+    hint.textContent =
+      "1 · Email + password above · 2 · Face ID automatic · 3 · PIN";
+    hint.hidden = false;
+  }
   if (!dev || faceAutoSuppressed()) return;
   if (state.authMode === "signup") return;
   if (quickUnlocked(dev.uid) && authCurrentUser) return;
-  if (Date.now() - lastAutoFaceAt < 20000) return;
+  // Throttle only Face ID auto-start; the PIN pad must
+  // always open straight away (v307).
+  const cfg = quickConfig(dev.uid) || {};
+  if (cfg.credId && Date.now() - lastAutoFaceAt < 20000) return;
   lastAutoFaceAt = Date.now();
   bindQuickLock();
   showQuickLock(dev, () => afterQuickUnlockFromLogin(dev.uid));
@@ -5106,6 +5167,27 @@ async function handleLogin(event) {
 }
 
 async function handleLogout() {
+  // v307: with Face ID/PIN set up, Log out LOCKS to the
+  // Face ID (automatic) / PIN login — direct login back
+  // in, owner and shared alike. Killing the session here
+  // was why a correct PIN then landed on the login page.
+  // True sign-out = "Use email + password instead" on the
+  // lock (or Log out with no Face ID/PIN set up).
+  const lockUser = authCurrentUser || state.user;
+  if (!DEMO_MODE && lockUser?.uid && quickEnabled(lockUser.uid)) {
+    setQuickUnlocked(null);
+    pendingQuickUid = null;
+    try { sessionStorage.removeItem("fgFaceAutoSuppress"); }
+    catch (e) {}
+    $("#settings-dialog")?.close();
+    bindQuickLock();
+    showQuickLock({ uid: lockUser.uid,
+      email: lockUser.email || "",
+      displayName: lockUser.displayName || "" },
+      () => afterQuickUnlockFromLogin(lockUser.uid));
+    toast("Locked — Face ID or PIN to log in");
+    return;
+  }
   setQuickUnlocked(null);
   pendingQuickUid = null;
   try { sessionStorage.setItem("fgFaceAutoSuppress", "1"); }
@@ -17688,8 +17770,8 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
       ${showRecheck ? `<button type="button" class="btn btn-small"
         data-share-recheck>↻ Check again</button>` : ""}</div>` : ""}
     <div class="share-auth-actions">
-      <button type="button" class="btn btn-small" data-share-face>Set up Face ID</button>
-      <button type="button" class="btn btn-small btn-ghost" data-share-pin>Set PIN</button>
+      <button type="button" class="btn btn-small" data-share-face>${authCurrentUser && quickConfig(authCurrentUser.uid)?.credId ? "Face ID on ✓" : "Set up Face ID"}</button>
+      <button type="button" class="btn btn-small btn-ghost" data-share-pin>${authCurrentUser && quickConfig(authCurrentUser.uid)?.pin ? "PIN on ✓ · Change PIN" : "Set PIN"}</button>
       <button type="button" class="btn btn-small btn-ghost" data-share-signout>Sign out</button>
     </div>
     <a class="share-owner-btn" href="?signin=1">👑 Open my app ›</a>
@@ -17738,14 +17820,37 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         ? "Request could not send — sign in with your email, then try again."
         : "Request could not send — check connection."); }
   };
-  box.querySelector("[data-share-face]")?.addEventListener("click", setupFaceId);
+  box.querySelector("[data-share-face]")?.addEventListener("click", async () => {
+    if (await setupFaceId()) rerender();
+  });
   box.querySelector("[data-share-pin]")?.addEventListener("click", async () => {
     const pin = prompt("Set a 4–6 digit PIN for this device");
     if (pin == null) return;
     if (!/^\d{4,6}$/.test(pin.trim())) { toast("PIN must be 4–6 digits."); return; }
-    await setupPin(pin.trim());
+    const again = prompt("Enter the same PIN again");
+    if (again == null) return;
+    if (again.trim() !== pin.trim()) { toast("PINs do not match."); return; }
+    // v307: stay on the shared summary, PIN saved shown —
+    // never the login page after entering the PIN.
+    if (await setupPin(pin.trim())) rerender();
   });
   box.querySelector("[data-share-signout]")?.addEventListener("click", async () => {
+    // v307: Sign out with Face ID/PIN set up locks to that
+    // direct login (same as owner); email + password on
+    // the lock is the true sign-out.
+    const u = authCurrentUser;
+    if (u?.uid && quickEnabled(u.uid)) {
+      setQuickUnlocked(null);
+      try { sessionStorage.removeItem("fgFaceAutoSuppress"); }
+      catch (e) {}
+      bindQuickLock();
+      showQuickLock(u, () => {
+        loanShareViewerKey = "";
+        loanShareViewerBoot();
+      });
+      toast("Locked — Face ID or PIN to log in");
+      return;
+    }
     setQuickUnlocked(null);
     loanShareViewerLast = null;
     loanShareViewerAccess = null;

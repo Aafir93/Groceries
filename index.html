@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="light dark">
   <script>(function(){try{var t=localStorage.getItem("fgTheme")||"system";var d=t==="dark"||(t==="system"&&matchMedia("(prefers-color-scheme: dark)").matches);document.documentElement.dataset.theme=d?"dark":"light";document.documentElement.dataset.themeChoice=t;document.documentElement.dataset.textSize=localStorage.getItem("fgTextSize")==="large"?"large":"normal";var m=document.querySelector('meta[name="theme-color"]');if(m)m.content=d?"#1e2430":"#ffffff";}catch(e){}})();</script>
   <meta name="description" content="Our Family Basket">
-  <script>(function(){try{var q=new URLSearchParams(location.search);if(q.get("signin")){localStorage.removeItem("fgLoanShareView");return;}var explicit=q.get("loan")||location.hash.indexOf("#loan=")===0;if(explicit){document.title="Aafir's Shared Summary";try{fetch("sw.js?livecheck="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){var m=t.match(/family-groceries-v(\d+)/);if(!m||Number(m[1])<=306)return;var live="v"+m[1];if(sessionStorage.getItem("fgShareLiveForced")===live)return;sessionStorage.setItem("fgShareLiveForced",live);var tok=q.get("loan")||decodeURIComponent(location.hash.slice(6));var u=new URLSearchParams();u.set("loan",tok);u.set("live",live);["family","owner"].forEach(function(k){if(q.get(k))u.set(k,q.get(k));});location.replace(location.pathname+"?"+u.toString()+"#loan="+encodeURIComponent(tok));}).catch(function(){});}catch(e){}}}catch(e){}})();</script>
+  <script>(function(){try{var q=new URLSearchParams(location.search);if(q.get("signin")){localStorage.removeItem("fgLoanShareView");return;}var explicit=q.get("loan")||location.hash.indexOf("#loan=")===0;if(explicit){document.title="Aafir's Shared Summary";try{fetch("sw.js?livecheck="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){var m=t.match(/family-groceries-v(\d+)/);if(!m||Number(m[1])<=307)return;var live="v"+m[1];if(sessionStorage.getItem("fgShareLiveForced")===live)return;sessionStorage.setItem("fgShareLiveForced",live);var tok=q.get("loan")||decodeURIComponent(location.hash.slice(6));var u=new URLSearchParams();u.set("loan",tok);u.set("live",live);["family","owner"].forEach(function(k){if(q.get(k))u.set(k,q.get(k));});location.replace(location.pathname+"?"+u.toString()+"#loan="+encodeURIComponent(tok));}).catch(function(){});}catch(e){}}}catch(e){}})();</script>
   <title>Our Family Basket</title>
   <link rel="manifest" href="manifest.json">
   <link rel="icon" href="icons/icon-192.png">
@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Family Basket">
-  <link rel="stylesheet" href="style.css?v=306">
+  <link rel="stylesheet" href="style.css?v=307">
 </head>
 <body>
 
@@ -58,7 +58,7 @@
         </button>
       </form>
       <button id="login-face" class="btn btn-block" type="button" hidden>
-        🔐 Face ID / PIN</button>
+        🔐 Face ID / PIN login</button>
       <p id="login-face-hint" class="hint" hidden></p>
 
       <button id="auth-toggle" class="btn btn-ghost btn-block" type="button">
@@ -168,7 +168,8 @@
       <span><strong>Notifications</strong><small id="notification-status"></small></span>
       <button id="notification-button" class="btn btn-small" type="button">Enable</button>
     </div>
-    <div class="settings-label">Quick login</div>
+    <div class="settings-label">Quick login — 3 ways to log in</div>
+    <p class="hint">1 · Email + password &nbsp;·&nbsp; 2 · Face ID automatic &nbsp;·&nbsp; 3 · PIN</p>
     <div class="settings-row"><span><strong>Face ID / PIN</strong>
       <small id="quick-status">Off on this device</small></span></div>
     <div class="quick-settings-actions">
@@ -204,6 +205,7 @@
     <div class="quick-lock-card">
       <img src="icons/icon-192.png" alt="" width="64" height="64">
       <h2>Welcome back</h2>
+      <p class="hint">Face ID automatic · PIN · or email + password</p>
       <p id="quick-lock-user" class="hint"></p>
       <p id="quick-lock-hint" class="hint" hidden></p>
       <button id="quick-face" class="btn btn-primary btn-block" type="button">Use Face ID</button>
@@ -211,7 +213,7 @@
         <label class="field">PIN for this email
           <input id="quick-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="4–6 digit PIN">
         </label>
-        <button class="btn btn-block" type="submit">Unlock with PIN</button>
+        <button class="btn btn-block" type="submit">Log in with PIN</button>
       </form>
       <p id="quick-lock-error" class="form-error" role="alert" hidden></p>
       <button id="quick-password" class="btn btn-ghost btn-block" type="button">Use email + password instead</button>
@@ -277,8 +279,8 @@
     <div id="expense-dialog-body" class="template-dialog-body"></div>
   </dialog>
 
-  <script src="config.js?v=306"></script>
-  <script src="seed.js?v=306"></script>
-  <script type="module" src="app.js?v=306"></script>
+  <script src="config.js?v=307"></script>
+  <script src="seed.js?v=307"></script>
+  <script type="module" src="app.js?v=307"></script>
 </body>
 </html>
