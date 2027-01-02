@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v272";
+const APP_VERSION = "v273";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -100,6 +100,7 @@ const state = {
   loanHistoryPerson: null, // v268 whole-history person (all months)
   loanShareToken: null, // v250 view-only Loan summary link token
   loanShareLink: "", loanShareStatus: "",
+  loanShareNote: "", // v273 owner's own description, bottom of shared Loan
   expandedLoanDetailId: null, // v65 loan record tapped open for instant edit
   loanCardOrder: null, // v65 draggable Loan card order (persisted)
   user: null,              // { uid, username }
@@ -2565,8 +2566,14 @@ function ensureMoneySubscription() {
         state.monthPlans[d.plan.month] = d.plan;
     }
     const loanShareDoc = docs.find((d) => d.id === LOAN_SHARE_DOC_ID);
-    if (loanShareDoc)
+    if (loanShareDoc) {
       state.loanShareToken = loanShareDoc.token || null;
+      // v273: owner's own shared-Loan description. Never
+      // overwrite it while he is typing it on this device.
+      if (!document.activeElement?.dataset?.loanShareNote)
+        state.loanShareNote =
+          String(loanShareDoc.note || "").slice(0, 2000);
+    }
     const tpl = docs.find((d) => d.id === TEMPLATES_DOC_ID) ||
       docs.find((d) => d.id === LEGACY_TEMPLATES_DOC_ID);
     if (tpl && tpl.templates)
@@ -14822,26 +14829,44 @@ function loanShareTableHtml(rows) {
     </div>${loanGoldBarHtml(r.name, r.gold)}`).join("")}
   </div>`;
 }
+// v273: owner's own description at the BOTTOM of the shared
+// Loan summary — he types it himself in the Loan tab; the
+// shared view shows exactly that text (escaped, line breaks
+// kept), nothing when empty.
+function loanShareNoteHtml(note) {
+  const text = String(note || "").trim().slice(0, 2000);
+  return text
+    ? `<div class="loan-share-note">${esc(text)}</div>` : "";
+}
 let loanShareSyncTimer = null;
 let loanShareSyncInFlight = false;
 function loanShareLinkFor(token) {
   return location.origin + location.pathname +
     "?loan=" + encodeURIComponent(token);
 }
-async function writeLoanShareDoc(token, rows) {
+async function writeLoanShareDoc(token, rows,
+    note = state.loanShareNote) {
   const fields = {};
   const data = { familyId: state.familyId,
     ownerUid: state.user.uid, rows, active: true,
+    note: String(note || "").slice(0, 2000),
     updatedAt: Date.now(), version: 1 };
   for (const [k, v] of Object.entries(data))
     fields[k] = restValue(v);
   await restFetch(restDocUrl(["loanShares", token]),
     { method: "PATCH", body: JSON.stringify({ fields }) });
 }
-function scheduleLoanShareSync(rows) {
+function scheduleLoanShareSync(rows, note = state.loanShareNote) {
   if (DEMO_MODE || !isOwner() || !state.loanShareToken ||
-      !state.moneyLoaded || loanShareSyncInFlight) return;
-  const hash = JSON.stringify(rows);
+      !state.moneyLoaded) return;
+  if (loanShareSyncInFlight) { // retry once current write ends
+    clearTimeout(loanShareSyncTimer);
+    loanShareSyncTimer = setTimeout(() =>
+      scheduleLoanShareSync(rows, note), 1000);
+    return;
+  }
+  const hash = JSON.stringify({ rows,
+    note: String(note || "").slice(0, 2000) });
   const key = "fgLoanShareHash:" + state.loanShareToken;
   try {
     if (localStorage.getItem(key) === hash) return;
@@ -14850,17 +14875,18 @@ function scheduleLoanShareSync(rows) {
   loanShareSyncTimer = setTimeout(async () => {
     loanShareSyncInFlight = true;
     try {
-      await writeLoanShareDoc(state.loanShareToken, rows);
+      await writeLoanShareDoc(state.loanShareToken, rows, note);
       try { localStorage.setItem(key, hash); } catch (e) {}
     } catch (e) {
       console.warn("loan share sync", e);
     } finally { loanShareSyncInFlight = false; }
   }, 900);
 }
-function loanShareSnapshotLink(rows) {
+function loanShareSnapshotLink(rows, note = state.loanShareNote) {
   const compact = rows.map((r) => [r.name, r.pending,
     r.taken, r.given, r.planned, r.gold, r.plannedList || []]);
-  const bytes = new TextEncoder().encode(JSON.stringify(compact));
+  const bytes = new TextEncoder().encode(JSON.stringify(
+    { r: compact, n: String(note || "").slice(0, 2000) }));
   let bin = "";
   bytes.forEach((b) => { bin += String.fromCharCode(b); });
   const enc = btoa(bin).replace(/\+/g, "-")
@@ -14898,10 +14924,12 @@ async function createLoanShareLink() {
     state.loanShareToken = token;
     try {
       localStorage.setItem("fgLoanShareHash:" + token,
-        JSON.stringify(rows));
+        JSON.stringify({ rows,
+          note: String(state.loanShareNote || "").slice(0, 2000) }));
     } catch (e) {}
     await fb.fsMod.setDoc(docRef("money", LOAN_SHARE_DOC_ID),
-      { token, updatedAt: Date.now() });
+      { token, note: String(state.loanShareNote || "").slice(0, 2000),
+        updatedAt: Date.now() }, { merge: true });
     state.loanShareStatus =
       "Live view-only link — updates when Loan changes.";
     await copyLoanShareLink(loanShareLinkFor(token));
@@ -14928,10 +14956,34 @@ async function revokeLoanShareLink() {
   state.loanShareStatus = "Link stopped.";
   try {
     await fb.fsMod.setDoc(docRef("money", LOAN_SHARE_DOC_ID),
-      { token: null, updatedAt: Date.now() });
+      { token: null, updatedAt: Date.now() }, { merge: true });
   } catch (e) { console.warn(e); }
   toast("Loan share link stopped");
   render();
+}
+let loanShareNoteTimer = null;
+async function saveLoanShareNote() {
+  if (!isOwner()) return;
+  const note = String(state.loanShareNote || "").slice(0, 2000);
+  // Live shared view follows at once (hash-checked sync).
+  scheduleLoanShareSync(loanShareRows(computeAllMonths()), note);
+  if (DEMO_MODE) return;
+  try {
+    await fb.fsMod.setDoc(docRef("money", LOAN_SHARE_DOC_ID),
+      { note, updatedAt: Date.now() }, { merge: true });
+  } catch (e) {
+    console.warn("loan share note", e);
+    state.loanShareStatus =
+      "Description could not save — check connection.";
+    render();
+  }
+}
+function queueLoanShareNoteSave() {
+  clearTimeout(loanShareNoteTimer);
+  loanShareNoteTimer = setTimeout(() => {
+    loanShareNoteTimer = null;
+    void saveLoanShareNote();
+  }, 800);
 }
 function loanShareSectionHtml(all) {
   const rows = loanShareRows(all);
@@ -14942,6 +14994,11 @@ function loanShareSectionHtml(all) {
   return `<div class="loan-share-box">
     <div class="section-label">👁️ Current pending</div>
     ${loanShareTableHtml(rows)}
+    <label class="loan-share-note-label" for="loan-share-note">
+      ✍️ Your description</label>
+    <textarea id="loan-share-note" class="loan-share-note-input"
+      data-loan-share-note rows="3" maxlength="2000"
+      aria-label="Your description">${esc(state.loanShareNote || "")}</textarea>
     <div class="loan-share-actions">
       <button type="button" class="btn btn-small btn-primary"
         data-loan-share-create>${state.loanShareToken
@@ -15084,7 +15141,7 @@ function loanShareViewerRows(raw) {
   }
   return out.filter((r) => r.name);
 }
-function renderLoanShareViewer(rows, updatedAt, message) {
+function renderLoanShareViewer(rows, updatedAt, message, note) {
   document.title = "Loan summary";
   const login = $("#login-screen");
   const app = $("#app-screen");
@@ -15104,7 +15161,7 @@ function renderLoanShareViewer(rows, updatedAt, message) {
             { day: "numeric", month: "short", year: "numeric" }))
       : ""}</p>
     ${message ? `<p class="hint">${esc(message)}</p>`
-      : loanShareTableHtml(rows)}
+      : loanShareTableHtml(rows) + loanShareNoteHtml(note)}
   </div>`;
 }
 function loanShareViewerBoot() {
@@ -15117,9 +15174,13 @@ function loanShareViewerBoot() {
       const enc = hash.replace(/-/g, "+").replace(/_/g, "/");
       const bin = atob(enc + "=".repeat((4 - enc.length % 4) % 4));
       const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      const parsed = JSON.parse(
+        new TextDecoder().decode(bytes));
+      // v273 snapshot {r: rows, n: note}; older = rows only.
       const rows = loanShareViewerRows(
-        JSON.parse(new TextDecoder().decode(bytes)));
-      renderLoanShareViewer(rows, null);
+        Array.isArray(parsed) ? parsed : parsed?.r);
+      renderLoanShareViewer(rows, null, null,
+        Array.isArray(parsed) ? "" : parsed?.n);
     } catch (e) {
       renderLoanShareViewer([], null, "This link is not valid.");
     }
@@ -15144,7 +15205,7 @@ function loanShareViewerBoot() {
         return;
       }
       renderLoanShareViewer(
-        loanShareViewerRows(d.rows), d.updatedAt);
+        loanShareViewerRows(d.rows), d.updatedAt, null, d.note);
     }, (err) => {
       console.error("loan share view", err);
       renderLoanShareViewer([], null,
@@ -15989,6 +16050,18 @@ function bindLoan() {
   bindLoanInstantAdd(document,
     () => state.loanMonth || currentMonthKey());
   bindLoanEditControls(document);
+  $$("[data-loan-share-note]").forEach((t) => {
+    t.oninput = () => {
+      state.loanShareNote = t.value.slice(0, 2000);
+      queueLoanShareNoteSave(); // auto-save, no button needed
+    };
+    t.onchange = () => { // leaving the box: save now
+      state.loanShareNote = t.value.slice(0, 2000);
+      clearTimeout(loanShareNoteTimer);
+      loanShareNoteTimer = null;
+      void saveLoanShareNote();
+    };
+  });
   $$("[data-loan-share-create]").forEach((b) => b.onclick = () =>
     createLoanShareLink());
   $$("[data-loan-share-revoke]").forEach((b) => b.onclick = () =>

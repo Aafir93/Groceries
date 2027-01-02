@@ -3029,6 +3029,9 @@ button.net-badge{background:none;border:0;padding:6px 2px;cursor:pointer;font:in
 .loan-share-head{border-top:0;color:var(--muted);font-size:.7rem;font-weight:900}
 .loan-share-actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .loan-share-link{width:100%;margin-top:6px;padding:8px;border:1.5px solid var(--sage-200);border-radius:10px;background:var(--card);color:inherit;font-size:.75rem}
+.loan-share-note-label{display:block;margin-top:10px;font-size:.78rem;font-weight:900;color:var(--muted)}
+.loan-share-note-input{width:100%;box-sizing:border-box;margin-top:4px;padding:9px 10px;border:1.5px solid var(--sage-200);border-radius:10px;background:var(--card);color:var(--ink,inherit);font:inherit;font-size:16px;line-height:1.45;resize:vertical}
+.loan-share-note{margin-top:12px;padding-top:10px;border-top:1.5px solid var(--sage-200);white-space:pre-wrap;overflow-wrap:anywhere;font-size:.9rem;line-height:1.5;color:var(--ink,inherit)}
 #loan-share-view{max-width:640px;margin:0 auto;padding:18px 14px 40px}
 .loan-share-view-card{background:var(--card);border:1.5px solid var(--sage-200);border-radius:16px;padding:16px}
 .loan-share-view-card h1{margin:0 0 4px;font-size:1.15rem}
