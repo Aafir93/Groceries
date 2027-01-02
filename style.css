@@ -3897,3 +3897,43 @@ form[data-loan-kind="gold"] .loan-f-grams input{font-size:1.15rem;font-weight:90
 .share-join{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:end;padding-top:4px;border-top:1px solid var(--border)}
 .share-join .btn{min-height:50px;border-radius:16px}
 @media(max-width:380px){.share-window{border-radius:24px;padding:0 10px 12px}.share-window-head{margin:0 -10px 10px;padding:13px;border-radius:24px 24px 19px 19px}.access-person,.access-add-card{padding:12px;border-radius:20px}.access-tab-chip{font-size:.74rem;min-height:48px;padding:7px 2px}.access-status{display:none}.access-avatar{width:42px;height:42px;border-radius:14px}}
+/* v308: 👥 Sharing tab — shared copies, separate + identified */
+.sharing-tab{display:grid;gap:12px;max-width:760px;margin:0 auto;width:100%}
+.sharing-hero{display:flex;align-items:center;gap:12px;padding:16px;border-radius:24px;background:linear-gradient(120deg,#1e3a5f,#1d4ed8 55%,#0f766e);color:#fff;box-shadow:0 12px 28px rgba(29,78,216,.28)}
+.sharing-hero-icon{display:grid;place-items:center;width:48px;height:48px;flex:none;border-radius:17px;background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.42);font-size:1.45rem}
+.sharing-hero>div:nth-child(2){display:grid;gap:1px;flex:1;min-width:0}
+.sharing-hero strong{font-size:1.3rem;line-height:1.1;letter-spacing:-.02em}
+.sharing-hero small{color:#dbeafe;font-weight:700}
+.sharing-mode{flex:none;padding:6px 10px;border-radius:999px;font-size:.72rem;font-weight:900;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;white-space:nowrap}
+.sharing-mode.view{background:#dbeafe;color:#1e40af;border-color:#93c5fd}
+.sharing-hero .sharing-mode{background:rgba(255,255,255,.92)}
+.sharing-intro{line-height:1.5;margin:0 2px}
+.sharing-cards{display:grid;gap:10px}
+@media(min-width:640px){.sharing-cards{grid-template-columns:1fr 1fr}}
+.sharing-card{display:grid;gap:8px;padding:15px;border:1px solid var(--border);border-radius:24px;background:var(--surface-2,var(--card));box-shadow:var(--shadow);align-content:start}
+.sharing-card-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.sharing-card-head strong{font-size:1.02rem}
+.sharing-who{font-weight:800;font-size:.88rem;overflow-wrap:anywhere}
+.sharing-actual{border-style:dashed}
+.sharing-will-preview{display:grid;gap:6px;padding:12px;border:1.5px dashed #93c5fd;border-radius:18px;background:var(--card)}
+.sharing-copy-tag{font-size:.72rem;font-weight:900;letter-spacing:.05em;text-transform:uppercase;color:#1d4ed8}
+.sharing-will-row{display:grid;grid-template-columns:minmax(110px,38%) 1fr;gap:10px;padding:6px 0;border-top:1px solid var(--border);font-size:.9rem}
+.sharing-will-row span{color:var(--muted);font-weight:750}
+.sharing-will-row strong{overflow-wrap:anywhere;white-space:pre-wrap}
+.access-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media(min-width:560px){.access-tabs{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.access-tab-chip span{display:grid;gap:1px;justify-items:center}
+.access-tab-chip small{font-size:.66rem;font-weight:850;opacity:.82}
+.share-tabs{grid-template-columns:repeat(auto-fit,minmax(96px,1fr))}
+
+/* v309: login — select ONE of Email / Face ID / PIN */
+.login-methods{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;margin:0 0 16px;border:1.5px solid var(--border,#d2dad6);border-radius:16px;background:var(--surface-muted,#e8ecea)}
+.login-methods button{border:0;border-radius:12px;padding:11px 4px;background:transparent;color:var(--ink);font:inherit;font-weight:850;cursor:pointer}
+.login-methods button.selected{background:linear-gradient(120deg,#1d4ed8,#0f766e);color:#fff;box-shadow:0 6px 16px rgba(29,78,216,.25)}
+.login-methods button:disabled{opacity:.38;cursor:default}
+.login-method-panel{display:grid;gap:12px;text-align:left}
+.login-method-panel form{display:grid;gap:12px}
+.login-method-user{margin:0;text-align:center;color:var(--muted);font-weight:750;overflow-wrap:anywhere}
+.login-method-user:empty{display:none}
+.quick-lock-card .login-methods{margin:14px 0 0}
+.quick-lock-card .login-method-panel{margin-top:14px}

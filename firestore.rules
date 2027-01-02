@@ -54,10 +54,11 @@ service cloud.firestore {
     }
     function validAccessTabs(t) {
       return t is map
-        && t.keys().hasOnly(['groceries', 'loan', 'dashboard'])
+        && t.keys().hasOnly(['groceries', 'loan', 'dashboard', 'will'])
         && t.get('groceries', false) is bool
         && t.get('loan', false) is bool
-        && t.get('dashboard', false) is bool;
+        && t.get('dashboard', false) is bool
+        && t.get('will', false) is bool;
     }
     function changedOnly(keys) {
       return request.resource.data.diff(resource.data)
@@ -218,7 +219,16 @@ service cloud.firestore {
              + request.resource.data.email
         && request.resource.data.keys().hasOnly(
              ['familyId', 'ownerUid', 'email', 'tabs',
-              'active', 'updatedAt']);
+              'active', 'updatedAt', 'will'])
+        // v308: My Will view-only copy lives ONLY in this
+        // person's grant (owner + that email can read it),
+        // never in the Loan/Dashboard shared doc.
+        && request.resource.data.get('will', {}) is map
+        && request.resource.data.get('will', {}).size() <= 10
+        && request.resource.data.get('will', {}).keys().hasOnly(
+             ['reference', 'date', 'location', 'copyLocation',
+              'executor', 'executorContact', 'witnesses',
+              'lawyer', 'notes', 'updatedAt']);
       allow delete: if signedIn()
         && resource.data.ownerUid == request.auth.uid;
     }
