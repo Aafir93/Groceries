@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v273";
+const APP_VERSION = "v274";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -13058,6 +13058,46 @@ function loanRemainingTotalHtml(people) {
     mny(round2(t.toPay))}</span><span>Remaining to adjust in expense ${
     mny(round2(t.toAdjust))}</span></div>`;
 }
+// v274: GOLD IS A SEPARATE ITEM. The gold part is removed
+// from the cash Taken / Given amounts (Loan Details,
+// Dashboard summary, shared summary, whole history) — it
+// shows only in its own gold bar / gold line with its own
+// Taken / Given / To settle. Money amounts, pending total
+// and equations are unchanged; this only splits the
+// display so gold is not counted inside Taken/Given AND
+// again in the gold bar. Value = grams x fixed rate at
+// that transaction time, actual records only (planned /
+// forecast gold is not Taken/Given yet).
+function loanGoldTakenGivenValues(person, fromYm = null,
+    toYm = null) {
+  const me = String(person).toLowerCase();
+  let takenValue = 0, givenValue = 0,
+    takenGrams = 0, givenGrams = 0;
+  for (const e of loanDetailRecords()) {
+    if (String(e.person || e.sub).toLowerCase() !== me ||
+        !(e.currency === "GOLD" || Number(e.goldGrams) > 0) ||
+        e.kind === "rate-change" || e.status === "forecast")
+      continue;
+    const m = e.month || monthKeyOf(e.date || 0);
+    if (toYm && /^\d{4}-\d{2}$/.test(toYm) && m > toYm) continue;
+    if (fromYm && /^\d{4}-\d{2}$/.test(fromYm) && m < fromYm)
+      continue;
+    const g = Number(e.goldGrams) ||
+      (e.currency === "GOLD" ? Number(e.amountOriginal) || 0 : 0);
+    const rate = Number(e.goldRateBorrow) ||
+      Number(e.rateUsed) || 0;
+    if (!(g > 0) || !(rate > 0)) continue;
+    if (e.kind === "repayment") {
+      givenGrams += g; givenValue += g * rate;
+    } else {
+      takenGrams += g; takenValue += g * rate;
+    }
+  }
+  return { takenValue: cleanDecimal(takenValue),
+    givenValue: cleanDecimal(givenValue),
+    takenGrams: cleanDecimal(takenGrams),
+    givenGrams: cleanDecimal(givenGrams) };
+}
 // v250: Taken / Given / Projected dates for one person, in
 // their OWN column (End column removed). Exact record date
 // when a loan record/plain entry exists, else the plan month
@@ -13112,6 +13152,25 @@ function loanPersonDates(person, all, ym) {
         date: exactDate("repayment", summary.givenMonth) ||
           planLabel(summary.givenMonth) }
     : null;
+  // v274: remove the gold part from Taken / Given — gold
+  // is a separate item (its own gold bar). Only the gold
+  // taken/given inside this same current cycle is removed,
+  // so a previous settled gold loan never eats into a new
+  // cash Taken. Cash-only remainder <= 0 shows — (the gold
+  // bar still shows the gold Taken/Given).
+  const hadCycleTaken = !!taken, hadCycleGiven = !!given;
+  const goldCycle = loanGoldTakenGivenValues(person,
+    summary.cycleStartMonth, ym);
+  if (taken && goldCycle.takenValue > 0.004) {
+    const cash = cleanDecimal(taken.amount -
+      goldCycle.takenValue);
+    taken = cash > 0.004 ? { ...taken, amount: cash } : null;
+  }
+  if (given && goldCycle.givenValue > 0.004) {
+    const cash = cleanDecimal(given.amount -
+      goldCycle.givenValue);
+    given = cash > 0.004 ? { ...given, amount: cash } : null;
+  }
   // v260: an ACTIVE person (balance to settle give or take,
   // or planned ahead — Rayees/Father) must still show the
   // month they last took/gave, even when the current-cycle
@@ -13128,10 +13187,14 @@ function loanPersonDates(person, all, ym) {
       // Taken fallback only for a positive balance, Given
       // only for a negative one — a planned-only person
       // (Rayees) must not show the previous settled Given.
-      if (!taken && summary.cumulative > 0.004 && v.actual > 0.004)
+      // v274: no fallback re-add when cycle Taken/Given was
+      // gold-only and removed above (gold = separate item).
+      if (!taken && !hadCycleTaken &&
+          summary.cumulative > 0.004 && v.actual > 0.004)
         taken = { amount: v.actual, month: m,
           date: exactDate("borrowed", m) || planLabel(m) };
-      if (!given && summary.cumulative < -0.004 && v.actual < -0.004)
+      if (!given && !hadCycleGiven &&
+          summary.cumulative < -0.004 && v.actual < -0.004)
         given = { amount: -v.actual, month: m,
           date: exactDate("repayment", m) || planLabel(m) };
       if (summary.cumulative > 0.004 && v.actual > 0.004 && taken && taken.month !== m &&
@@ -14813,7 +14876,7 @@ function loanShareTableHtml(rows) {
       : cell(null, true);
   };
   return `<div class="loan-share-table loan-share-cols" role="table"
-      aria-label="Current pending loan summary, active only">
+      aria-label="Loan shared summary, active only">
     <div class="loan-share-row loan-share-head" role="row">
       <span>Name · Pending</span><span>Taken</span>
       <span>Given</span><span>To settle</span></div>
@@ -14992,7 +15055,7 @@ function loanShareSectionHtml(all) {
     (state.loanShareToken
       ? loanShareLinkFor(state.loanShareToken) : "");
   return `<div class="loan-share-box">
-    <div class="section-label">👁️ Current pending</div>
+    <div class="section-label">👁️ Loan shared summary</div>
     ${loanShareTableHtml(rows)}
     <label class="loan-share-note-label" for="loan-share-note">
       ✍️ Your description</label>
@@ -15154,7 +15217,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note) {
     document.body.appendChild(box);
   }
   box.innerHTML = `<div class="loan-share-view-card">
-    <h1>🤝 Current pending loans</h1>
+    <h1>🤝 Loan shared summary</h1>
     <p class="hint">View only${updatedAt
       ? " · updated " + esc(new Date(updatedAt)
           .toLocaleDateString(undefined,
@@ -15560,10 +15623,16 @@ function loanWholeHistoryHtml(person, all) {
     return `<span class="expense-cell">${loanAmountCellHtml(
       r.ym, person, field, v, false, "loan-simple-amt")}</span>`;
   };
+  // v274: gold part removed from history Taken/Given too —
+  // gold is a separate item (gold bar under the head).
+  const goldAll = loanGoldTakenGivenValues(person);
+  taken = Math.max(cleanDecimal(taken - goldAll.takenValue), 0);
+  given = Math.max(cleanDecimal(given - goldAll.givenValue), 0);
   return `<div class="loan-history" aria-label="Whole loan history ${esc(person)}">
     <div class="loan-history-head"><strong>🕘 ${esc(person)} — whole history</strong>
       <span>Taken ${mny(taken)} · Given ${mny(given)} · Balance ${
         mnySigned(balance)}</span></div>
+    ${loanGoldBarHtml(person, loanGoldSummary(person))}
     <div class="loan-history-row loan-history-cols">
       <span>Month</span><span>Planned</span><span>Actual</span><span>Balance</span></div>
     ${rows.length ? rows.slice().reverse().map((r) =>
