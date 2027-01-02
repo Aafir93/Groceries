@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v313";
+const APP_VERSION = "v314";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -2977,8 +2977,18 @@ async function deleteDocById(collection, id) {
 // tabs. 👁 Preview tab shows how a person's shared copies
 // will be; 👥 Sharing is a window (no Sharing tab).
 const ACCESS_TAB_DEFS = [
-  ["groceries", "🛒 Groceries"], ["loan", "🤝 Loan"],
-  ["dashboard", "📊 Dashboard"], ["will", "📜 My Will"]];
+  ["dashboard", "📊 Dashboard"],
+  ["groceries", "🛒 Groceries & Dine Out"],
+  ["petrol", "⛽ Petrol"], ["money", "💰 Money"],
+  ["loan", "🤝 Loan"], ["bank", "🏦 Bank"],
+  ["will", "📜 My Will"]];
+// v314: every owner tab can be shared as a copy. Petrol /
+// Money / Bank copies live ONLY in that person's grant
+// (owner + that email), never in the shared doc and never
+// the owner sheet.
+const OWNER_COPY_TABS = ["petrol", "money", "bank"];
+const SHARED_COPY_TABS = ["loan", "dashboard", "petrol",
+  "money", "bank", "will"];
 // v312: View or Edit is SELECTED per tab, under each
 // email (— / 👁 View / ✏️ Edit). Old grants have no modes:
 // Groceries was Edit, Loan/Dashboard/Will were View only.
@@ -2986,9 +2996,14 @@ const ACCESS_MODE_LABEL = { view: "👁 View", edit: "✏️ Edit" };
 const normEmail = (v) => String(v || "").trim().toLowerCase();
 const validEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail(v));
 function cleanAccessTabs(t) {
-  return { groceries: !!t?.groceries, loan: !!t?.loan,
-    dashboard: !!t?.dashboard, will: !!t?.will };
+  const out = {};
+  for (const [k] of ACCESS_TAB_DEFS) out[k] = !!t?.[k];
+  return out;
 }
+const anyAccessTab = (t) =>
+  ACCESS_TAB_DEFS.some(([k]) => cleanAccessTabs(t)[k]);
+const anySharedCopyTab = (t) =>
+  SHARED_COPY_TABS.some((k) => cleanAccessTabs(t)[k]);
 function cleanAccessModes(tabs, modes) {
   const t = cleanAccessTabs(tabs), out = {};
   for (const [k] of ACCESS_TAB_DEFS) {
@@ -3739,6 +3754,7 @@ async function loadAccessControl(force = false) {
       // arrived — so an approved person (e.g. Selma)
       // was told "not approved". Push now, every load.
       void syncWillToGrants();
+      void syncOwnerTabsToGrants();
       void syncGrantShareToken();
       const accessKey = JSON.stringify(accessByEmailMap());
       if (accessKey !== loadAccessControl._syncedKey) {
@@ -3781,7 +3797,7 @@ function accessByEmailMap() {
 async function syncGrantShareToken() {
   if (!state.loanShareToken || !isOwner()) return;
   for (const g of state.accessGrants || []) {
-    if ((g.tabs?.loan || g.tabs?.dashboard || g.tabs?.will) &&
+    if ((anySharedCopyTab(g.tabs)) &&
         g.shareToken !== state.loanShareToken) {
       try {
         await fb.fsMod.setDoc(fb.fsMod.doc(fb.db,
@@ -3799,9 +3815,7 @@ async function saveAccessGrant(email, tabs, opts = {}) {
   const modes = cleanAccessModes(tabs, opts.modes || tabs?.modes);
   tabs = cleanAccessTabs(tabs);
   if (!validEmail(email)) { toast("Enter a correct email."); return false; }
-  if (!tabs.groceries && !tabs.loan && !tabs.dashboard &&
-      !tabs.will) {
-    toast("Choose at least one tab."); return false; }
+  if (!anyAccessTab(tabs)) return false;
   const id = accessGrantId(state.familyId, email);
   const grantDoc = { familyId: state.familyId,
     ownerUid: state.user.uid, email, tabs, modes, active: true,
@@ -3809,7 +3823,12 @@ async function saveAccessGrant(email, tabs, opts = {}) {
       (state.accessGrants || []).find((g) =>
         normEmail(g.email) === email)?.shareToken || "",
     updatedAt: Date.now(),
-    ...(tabs.will ? { will: willShareSnapshot() } : {}) };
+    ...(tabs.will ? { will: willShareSnapshot() } : {}),
+    ...(OWNER_COPY_TABS.some((k) => tabs[k])
+      ? { ownerTabs: ownerTabsSnapshot(
+          (state.accessGrants || []).find((g) =>
+            normEmail(g.email) === email)?.ownerTabs) }
+      : {}) };
   await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "accessGrants", id),
     grantDoc);
   state.accessGrants = [...(state.accessGrants || [])
@@ -3839,12 +3858,154 @@ async function saveAccessGrant(email, tabs, opts = {}) {
   // (loadAccessControl force-syncs; if the link/money is
   // not ready yet, accessSyncPending pushes it the moment
   // they are — approval is never lost).
-  if (!state.loanShareToken)
-    toast("Access saved for " + email +
-      " ✓ — copy the approved link in Loan tab");
-  else toast("Access saved for " + email + " ✓");
+  toast("Access saved ✓");
   return true;
 }
+
+// v314: Petrol / Money / Bank shared copies (totals only).
+function ownerTabsSnapshot(existing) {
+  const cur = currentMonthKey();
+  const all = computeAllMonths();
+  const c = all[cur]?.comp || {};
+  const p = (() => { try { return petrolStatus(cur); }
+    catch (e) { return { budget: 0, actual: 0, balance: 0,
+      litres: 0, fills: 0 }; } })();
+  const shared = loanShareSharedData(all);
+  const note = (k) => String(existing?.[k]?.note || "")
+    .slice(0, 2000);
+  return {
+    petrol: { month: cur, monthLabel: planLabel(cur),
+      budget: round2(p.budget || 0),
+      actual: round2(p.actual || 0),
+      balance: round2(p.balance || 0),
+      litres: Number(p.litres) || 0,
+      fills: Number(p.fills) || 0, note: note("petrol") },
+    money: { month: cur, monthLabel: planLabel(cur),
+      startingBudget: round2(c[2]?.budget || 0),
+      startingActual: round2(c[2]?.actual || 0),
+      incomeBudget: round2(c[3]?.budget || 0),
+      incomeActual: round2(c[3]?.actual || 0),
+      expenseBudget: round2(c[4]?.budget || 0),
+      expenseActual: round2(c[4]?.actual || 0),
+      endBudget: round2(c[5]?.budget || 0),
+      endActual: round2(c[5]?.actual || 0),
+      note: note("money") },
+    bank: { accounts: shared.bank?.accounts || [],
+      totalInHand: shared.bank?.totalInHand || 0,
+      tally: shared.dashboard?.tally ?? null,
+      rate: shared.bank?.rate || 0, note: note("bank") },
+    updatedAt: Date.now() };
+}
+function cleanOwnerTabs(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const num = (v) => Number.isFinite(Number(v)) ? Number(v) : 0;
+  const base = (x) => x && typeof x === "object" ? {
+    month: /^\d{4}-\d{2}$/.test(x.month || "") ? x.month : "",
+    monthLabel: String(x.monthLabel || "").slice(0, 30),
+    note: String(x.note || "").slice(0, 2000) } : null;
+  const p = base(raw.petrol), m = base(raw.money);
+  const b = raw.bank && typeof raw.bank === "object" ? raw.bank : null;
+  return {
+    petrol: p ? { ...p, budget: num(raw.petrol.budget),
+      actual: num(raw.petrol.actual),
+      balance: num(raw.petrol.balance),
+      litres: num(raw.petrol.litres),
+      fills: num(raw.petrol.fills) } : null,
+    money: m ? { ...m,
+      startingBudget: num(raw.money.startingBudget),
+      startingActual: num(raw.money.startingActual),
+      incomeBudget: num(raw.money.incomeBudget),
+      incomeActual: num(raw.money.incomeActual),
+      expenseBudget: num(raw.money.expenseBudget),
+      expenseActual: num(raw.money.expenseActual),
+      endBudget: num(raw.money.endBudget),
+      endActual: num(raw.money.endActual) } : null,
+    bank: b ? { accounts: (Array.isArray(b.accounts)
+        ? b.accounts : []).slice(0, 30)
+        .filter((a) => a && a.name)
+        .map((a) => ({ name: String(a.name).slice(0, 60),
+          emoji: String(a.emoji || "🏦").slice(0, 4),
+          currency: String(a.currency || "SAR").slice(0, 5),
+          balance: num(a.balance), sar: num(a.sar) })),
+      totalInHand: num(b.totalInHand),
+      tally: b.tally == null ? null : num(b.tally),
+      rate: num(b.rate),
+      note: String(b.note || "").slice(0, 2000) } : null,
+    updatedAt: num(raw.updatedAt) };
+}
+function ownerCopyHtml(tab, data, editable, disabled) {
+  const d = cleanOwnerTabs(data);
+  const row = (label, val) =>
+    `<div class="sharing-will-row"><span>${label}</span><strong>${val}</strong></div>`;
+  let head = "", rows = "";
+  if (tab === "petrol") {
+    head = "⛽ Petrol";
+    const x = d?.petrol;
+    rows = x ? row(x.monthLabel || x.month, "") +
+      row("Budget", mny(x.budget)) + row("Actual", mny(x.actual)) +
+      row("Balance", mny(x.balance)) +
+      row("Litres", fmtInputDecimal(x.litres)) +
+      row("Fills", String(x.fills)) : "";
+  } else if (tab === "money") {
+    head = "💰 Money";
+    const x = d?.money;
+    rows = x ? row(x.monthLabel || x.month, "") +
+      row("Starting · Budget / Actual",
+        mny(x.startingBudget) + " / " + mny(x.startingActual)) +
+      row("Income · Budget / Actual",
+        mny(x.incomeBudget) + " / " + mny(x.incomeActual)) +
+      row("Expenses · Budget / Actual",
+        mny(x.expenseBudget) + " / " + mny(x.expenseActual)) +
+      row("End Balance · Budget / Actual",
+        mny(x.endBudget) + " / " + mny(x.endActual)) : "";
+  } else if (tab === "bank") {
+    head = "🏦 Bank";
+    const x = d?.bank;
+    rows = x ? x.accounts.map((a) => row(
+        esc(a.emoji) + " " + esc(a.name),
+        money(a.balance) + " " + esc(a.currency))).join("") +
+      row("Total in hand", mny(x.totalInHand) + " SAR") +
+      (x.tally != null ? row("Tally", mnySigned(x.tally)) : "") +
+      (x.rate > 0 ? row("Rate",
+        "1 SAR = " + fmtResult2(x.rate) + " LKR") : "") : "";
+  }
+  const noteText = d?.[tab]?.note || "";
+  const note = editable
+    ? `<div class="loan-share-note-label">✍️ Note</div>
+       <textarea class="loan-share-note-input" rows="3"
+         maxlength="2000" data-owner-copy-note="${tab}"
+         aria-label="Note" ${disabled ? "disabled" : ""}>${esc(noteText)}</textarea>
+       <div class="loan-share-note-edit-row"><span></span>
+         <button type="button" class="btn btn-small btn-primary"
+           data-owner-copy-save="${tab}" ${disabled ? "disabled" : ""}>Save</button></div>`
+    : loanShareNoteHtml(noteText);
+  return `<div class="share-sum-head">${head}</div>${rows || `<p class="hint">—</p>`}${note}`;
+}
+let ownerTabsSyncKey = "";
+async function syncOwnerTabsToGrants() {
+  if (DEMO_MODE || !fb || !isOwner() || !state.familyId ||
+      !state.moneyLoaded) return;
+  const targets = (state.accessGrants || []).filter((g) =>
+    OWNER_COPY_TABS.some((k) => g.tabs?.[k]));
+  if (!targets.length) return;
+  const snap = ownerTabsSnapshot(null);
+  const key = JSON.stringify({ ...snap, updatedAt: 0 }) +
+    targets.map((g) => g.email).join(",");
+  if (key === ownerTabsSyncKey) return;
+  ownerTabsSyncKey = key;
+  for (const g of targets) {
+    const mine = ownerTabsSnapshot(g.ownerTabs);
+    try {
+      await fb.fsMod.setDoc(fb.fsMod.doc(fb.db,
+        "accessGrants", g.id || accessGrantId(state.familyId,
+          g.email)), { ownerTabs: mine, updatedAt: Date.now() },
+        { merge: true });
+      g.ownerTabs = mine;
+    } catch (e) { console.warn("owner tabs grant sync", e);
+      ownerTabsSyncKey = ""; }
+  }
+}
+
 // v308: keep each Will viewer's copy current when the
 // owner edits My Will. Only grants with Will ticked, only
 // when the snapshot actually changed (no quota loop).
@@ -3935,8 +4096,7 @@ async function claimGroceriesGrant(user) {
     const grant = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
       .find((g) => g.active !== false && g.familyId &&
         g.familyId !== user.uid &&
-        (g.tabs?.groceries || g.tabs?.loan ||
-         g.tabs?.dashboard || g.tabs?.will));
+        anyAccessTab(g.tabs));
     if (!grant) return null;
     state.sharedGrant = grant;
     state.sharedOnly = true;
@@ -4054,7 +4214,6 @@ function accessControlHtml() {
         <span class="access-avatar" aria-hidden="true">${accessInitial(name)}</span>
         <span class="access-person-name"><strong>${esc(name)}</strong>
           <small>${person.isMember ? (accessModeFor(person.tabs, "groceries") === "edit" ? "✏️ Editor" : "👁 View") : "✓ Approved email"}</small></span>
-        <span class="access-status">${esc(accessTabsSummary(person.tabs))}</span>
       </div>
       <label class="access-email-field"><span>Email</span>
         <input id="access-email-${i}" type="email" autocomplete="off"
@@ -4114,7 +4273,7 @@ function bindAccessControl() {
   if (form) form.addEventListener("submit", async (e) => {
     e.preventDefault();
     try { await saveAccessGrant($("#access-email").value, readAccessTabs("new")); }
-    catch (err) { console.error(err); toast("Could not save access — tap Add person again."); }
+    catch (err) { console.error(err); toast("Could not save access."); }
   });
   $$("[data-access-save]").forEach((b) => b.onclick = async () => {
     const i = Number(b.dataset.accessSave);
@@ -4947,8 +5106,8 @@ function makeInviteCode() {
   return code;
 }
 async function createInvite() {
-  if (DEMO_MODE) { toast("Sharing works in the live app, not demo."); return; }
-  if (!isOwner()) { toast("Only the owner can invite people."); return; }
+  if (DEMO_MODE) { toast("Not available."); return; }
+  if (!isOwner()) { toast("Owner only."); return; }
   const code = makeInviteCode();
   await fb.fsMod.setDoc(fb.fsMod.doc(fb.db, "invites", code), {
     familyId: activeFamilyId(), ownerUid: state.user.uid,
@@ -4956,7 +5115,7 @@ async function createInvite() {
     expiresAt: Date.now() + 30 * 24 * 3600 * 1000, active: true });
   state.inviteCode = code;
   render();
-  toast("Invite code created — share it with your family member");
+  toast("Invite code ✓");
 }
 async function switchWorkspace(fid) {
   if (!fid) return;
@@ -5004,7 +5163,7 @@ async function switchWorkspace(fid) {
 async function joinWithCode(rawCode) {
   const code = String(rawCode || "").trim().toUpperCase();
   if (!code) { toast("Enter the invite code"); return; }
-  if (DEMO_MODE) { toast("Sharing works in the live app, not demo."); return; }
+  if (DEMO_MODE) { toast("Not available."); return; }
   const { doc, getDoc, updateDoc, arrayUnion } = fb.fsMod;
   const snap = await getDoc(doc(fb.db, "invites", code));
   if (!snap.exists()) { toast("That invite code was not found."); return; }
@@ -5115,8 +5274,8 @@ function previewGroceriesHtml() {
 function previewView() {
   void loadAccessControl();
   const people = accessPeople();
-  const allTabs = accessTabsWithModes({ groceries: true,
-    loan: true, dashboard: true, will: true });
+  const allTabs = accessTabsWithModes(Object.fromEntries(
+    ACCESS_TAB_DEFS.map(([k]) => [k, true])));
   let person = people.find((x) =>
     (x.email || x.username) === state.previewPerson) || null;
   if (!person && state.previewPerson !== "__all__")
@@ -5141,7 +5300,13 @@ function previewView() {
   if (tab === "groceries") body = previewGroceriesHtml();
   else if (tab === "will")
     body = previewWillHtml(tabs.modes.will === "edit");
-  else if (tab === "loan" || tab === "dashboard") {
+  else if (OWNER_COPY_TABS.includes(tab)) {
+    body = ownerCopyHtml(tab, ownerTabsSnapshot(
+      person ? (state.accessGrants || []).find((g) =>
+        normEmail(g.email) === normEmail(person.email))
+        ?.ownerTabs : null),
+      tabs.modes[tab] === "edit", true);
+  } else if (tab === "loan" || tab === "dashboard") {
     const all = computeAllMonths();
     const rows = loanShareRows(all);
     const note = tabs.modes[tab] === "edit"
@@ -5173,17 +5338,11 @@ function previewView() {
       ${people.map((x) => personChip(x.email || x.username,
         x.username || x.email || "Editor", x === person)).join("")}
     </div>
-    <section class="sharing-card sharing-actual">
-      <div class="sharing-card-head"><strong>🔒 My actual tabs</strong></div>
-      <div class="sharing-who">📊 Dashboard · 🛒 Groceries &amp; Dine Out ·
-        ⛽ Petrol · 💰 Money · 🤝 Loan · 🏦 Bank · 📜 My Will</div>
-    </section>
     <div class="loan-share-view-card preview-card">
       <h1>${tab === "groceries"
         ? "🛒 Groceries &amp; Dine Out"
         : "🤝 Aafir's Shared Summary"}</h1>
-      <p class="hint">✓ ${esc(who)}${keys.length
-        ? " · " + esc(accessTabsSummary(tabs)) : ""}</p>
+      <p class="hint">✓ ${esc(who)}</p>
       ${keys.length ? `<div class="share-tabs" role="tablist">
         ${ACCESS_TAB_DEFS.filter(([k]) => tabs[k])
           .map(([k, label]) => tabBtn(k, label)).join("")}
@@ -5325,8 +5484,7 @@ function sharePanelHtml() {
     <div class="share-window-head">
       <div class="share-window-title">
         <span class="share-window-icon" aria-hidden="true">👥</span>
-        <span><strong>Sharing</strong>
-          <small>People · email · tabs</small></span>
+        <span><strong>Sharing</strong></span>
       </div>
       <button type="button" class="share-window-close"
         data-share-close aria-label="Close Sharing">✕</button>
@@ -5371,7 +5529,7 @@ function bindSharePanel() {
   const ci = $("[data-create-invite]");
   if (ci) ci.onclick = async () => {
     try { await createInvite(); }
-    catch (e) { console.error(e); toast("Could not create invite — publish the updated Firestore rules."); }
+    catch (e) { console.error(e); toast("Could not create invite."); }
   };
   const jf = $("#join-form");
   if (jf) jf.addEventListener("submit", async (e) => {
@@ -5587,15 +5745,7 @@ function bindSettings() {
     // Bank/recorded items will differ between them.
     const acct = $("#settings-account");
     if (acct) acct.textContent = state.user
-      ? (state.user.email || state.user.username || "") +
-        " · " + (state.familyId || "—") +
-        " · " + (state.role || "—") + " · " + APP_VERSION +
-        (journalPendingCount()
-          ? " · Syncing (" + journalPendingCount() + ")" +
-            (lastSyncErrorText
-              ? " · " + lastSyncErrorText : "")
-          : "")
-      : "Not signed in · " + APP_VERSION;
+      ? (state.user.email || state.user.username || "") : "";
     setChangePasswordOpen(false);
     const d = $("#settings-dialog");
     if (d && !d.open) d.showModal();
@@ -5877,8 +6027,7 @@ async function saveCategories(list) {
     // Old published rules don't allow the categories field yet.
     console.error(err);
     localStorage.setItem("fgCategoriesPending", JSON.stringify(list));
-    toast("Category saved on this phone only — publish the updated " +
-          "Firestore rules to share it with the family.");
+    toast("Could not save.");
     return false;
   }
 }
@@ -7749,8 +7898,7 @@ async function saveBudget(value) {
     console.error(err);
     localStorage.setItem("fgBudgetPending",
       value === null ? "" : String(value));
-    toast("Budget saved on this phone only — publish the updated " +
-          "Firestore rules to share it with the family.");
+    toast("Could not save.");
   }
   render();
 }
@@ -8168,7 +8316,10 @@ function bindBudget() {
 //  Rendering
 // ============================================================
 function render(opts) {
-  syncVersionVisibility(); // owner sees the version, editors never
+  syncVersionVisibility();
+  const shareBtnEl = $("#share-button");
+  if (shareBtnEl) shareBtnEl.textContent =
+    isOwner() ? "👥 Sharing" : "👥";
   if (!state.user) return;
   // Don't yank an in-place editor out from under the user's fingers
   // when a sync snapshot arrives; re-render when editing finishes.
@@ -9997,8 +10148,7 @@ function bindDineout() {
       render();
     } catch (err) {
       console.error(err);
-      toast("Could not save — publish the updated Firestore rules " +
-            "if this is the first dine-out entry.");
+      toast("Could not save.");
     }
   });
   $$("[data-edit-dineout]").forEach((b) => b.onclick = () => {
@@ -10373,8 +10523,7 @@ async function saveBudgets() {
   } catch (err) {
     endSave(false);
     console.error(err);
-    toast("Budget kept on this phone — publish the updated " +
-          "Firestore rules to share it.");
+    toast("Could not save.");
   }
   render();
 }
@@ -12875,17 +13024,7 @@ function slTransferLedgerHtml(ym) {
 // backup; Excel file fallback) back to our-family ONLY, after
 // confirm, then forces our-family. Private amounts are never
 // hardcoded in this public code.
-function accountsDiagnosticHtml() {
-  if (!isOwner() && !isKnownOwnerIdentity(state.user)) return "";
-  const acctState = state.accountsLoadError
-    ? "error:" + state.accountsLoadError
-    : !state.accountsLoaded ? "loading"
-    : accountsReady() ? "loaded" : "missing";
-  return `<p class="hint" style="margin:4px 0 8px"><small>` +
-    `${esc(APP_VERSION)} · workspace ${esc(state.familyId || "—")} · ` +
-    `${esc(state.role || "—")} · ${esc(state.user?.username || "—")} · ` +
-    `accounts ${esc(acctState)}</small></p>`;
-}
+function accountsDiagnosticHtml() { return ""; }
 function restoreBalancesButtonHtml() {
   if (DEMO_MODE || !isKnownOwnerIdentity(state.user)) return "";
   return `<button type="button" class="btn btn-small"
@@ -17753,6 +17892,7 @@ function queueLoanShareSyncSoon() {
 }
 function scheduleLoanShareSync(rows,
     note = state.loanShareNote, opts = {}) {
+  void syncOwnerTabsToGrants();
   if (DEMO_MODE || !isOwner() || !state.loanShareToken ||
       !state.moneyLoaded) {
     if (opts.onDone) opts.onDone(false);
@@ -17916,7 +18056,7 @@ async function createLoanShareLink() {
     // Approved Loan/Dashboard/Will emails sign in to the
     // app and open this same shared copy (no owner sheet).
     for (const g of state.accessGrants || []) {
-      if ((g.tabs?.loan || g.tabs?.dashboard || g.tabs?.will) &&
+      if ((anySharedCopyTab(g.tabs)) &&
           g.shareToken !== token) {
         try {
           await fb.fsMod.setDoc(fb.fsMod.doc(fb.db,
@@ -18011,15 +18151,15 @@ function queueLoanShareNoteSave() {
 function loanSharePeopleHtml() {
   void loadAccessControl();
   const people = (state.accessGrants || []).filter((g) =>
-    g.tabs?.loan || g.tabs?.dashboard || g.tabs?.will);
+    anySharedCopyTab(g.tabs));
   const rows = people.map((g) =>
     `<div class="access-row-head"><span><strong>${esc(g.email)}</strong>
-      <small class="money-area">${esc(accessTabsSummary(accessTabsWithModes(g.tabs, g.modes)))}</small></span>
+</span>
       <button type="button" class="btn btn-small btn-ghost"
         data-loan-access-remove="${esc(g.email)}">Remove</button></div>`).join("");
   const waiting = (state.accessRequests || []).length;
   return `<div class="access-box">
-    <div class="section-label" style="margin:0">🔐 People who can open this link</div>
+    <div class="section-label" style="margin:0">👥 Sharing</div>
     ${waiting ? `<small class="hint">⏳ ${waiting} waiting approval</small>` : ""}
     <form id="loan-access-add-form" class="form-grid">
       <label class="field">Email
@@ -18039,8 +18179,7 @@ function loanShareSectionHtml(all) {
     (state.loanShareToken
       ? loanShareLinkFor(state.loanShareToken) : "");
   return `<div class="loan-share-box">
-    <div class="section-label">👁️ Aafir's Shared Summary ·
-      Loan · Dashboard · My Will</div>
+    <div class="section-label">👁️ Aafir's Shared Summary</div>
     ${isOwner() ? loanSharePeopleHtml() : ""}
     ${loanShareTableHtml(rows)}
     <div class="loan-share-note-label">✍️ Note</div>
@@ -18331,13 +18470,14 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
   // alerts/KPIs/expense rows/graph, no separate Bank
   // tab. View only, asks nothing.
   const tabs = accessTabsWithModes(accessTabs ||
-    { loan: true, dashboard: true, will: false },
+    { loan: true, dashboard: true },
     accessTabs?.modes || loanShareViewerAccess?.tabs?.modes);
-  if (!tabs.loan && !tabs.dashboard && !tabs.will) {
+  if (!anySharedCopyTab(tabs))
     message = message || "Not approved.";
-  }
-  const tab = tabs[loanShareViewerTab] ? loanShareViewerTab
-    : tabs.loan ? "loan" : tabs.dashboard ? "dashboard" : "will";
+  const tab = tabs[loanShareViewerTab] &&
+      SHARED_COPY_TABS.includes(loanShareViewerTab)
+    ? loanShareViewerTab
+    : SHARED_COPY_TABS.find((k) => tabs[k]) || "loan";
   const tabBtn = (id, label) =>
     `<button type="button" role="tab"
       aria-selected="${tab === id}"
@@ -18357,8 +18497,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         ? "👑 Owner: " + esc(authCurrentUser.email || "")
         : "✓ Approved email: " +
           esc(authCurrentUser.email || "") +
-          (tabs.loan || tabs.dashboard || tabs.will
-            ? " · " + esc(accessTabsSummary(tabs)) : "")}</p>`
+          ""}</p>`
     : "";
   const showRequest = !!message && message !== "Loading…" &&
     !!authCurrentUser &&
@@ -18376,22 +18515,20 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
           ? loanShareNoteEditHtml(note) : loanShareNoteHtml(note))
       : tab === "will"
         ? loanShareWillHtml(tabs.modes.will === "edit")
+      : OWNER_COPY_TABS.includes(tab)
+        ? ownerCopyHtml(tab,
+            loanShareViewerAccess?.ownerTabs,
+            tabs.modes[tab] === "edit", false)
       : loanShareDashboardHtml(shared, rows) +
         (tabs.modes.dashboard === "edit"
           ? loanShareNoteEditHtml(note) : loanShareNoteHtml(note));
   box.innerHTML = `<div class="loan-share-view-card">
     <h1>🤝 Aafir's Shared Summary</h1>
-    <p class="hint">${updatedAt
-      ? " · updated " + esc(new Date(updatedAt)
-          .toLocaleString(undefined,
-            { day: "numeric", month: "short",
-              hour: "numeric", minute: "2-digit" }))
-      : ""}</p>
     ${approvedLine}
     ${message ? "" : `<div class="share-tabs" role="tablist">
-      ${tabs.loan ? tabBtn("loan", "🤝 Loan") : ""}
-      ${tabs.dashboard ? tabBtn("dashboard", "📊 Dashboard") : ""}
-      ${tabs.will ? tabBtn("will", "📜 My Will") : ""}
+      ${ACCESS_TAB_DEFS.filter(([k]) =>
+          SHARED_COPY_TABS.includes(k) && tabs[k])
+        .map(([k, label]) => tabBtn(k, label)).join("")}
     </div>`}
     ${body}
     ${showRequest || showRecheck ? `      <div class="share-auth-actions">
@@ -18434,9 +18571,12 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         u.uid + "__" + familyId), {
         uid: u.uid, email: normEmail(u.email),
         name: u.displayName || "", familyId, ownerUid,
-        tabs: { groceries: false, loan: true, dashboard: true, will: false },
-        modes: { groceries: "", loan: "view",
-          dashboard: "view", will: "" },
+        tabs: { dashboard: true, groceries: false,
+          petrol: false, money: false, loan: true,
+          bank: false, will: false },
+        modes: { dashboard: "view", groceries: "",
+          petrol: "", money: "", loan: "view",
+          bank: "", will: "" },
         status: "pending", createdAt: Date.now() });
       toast("Request sent ✓");
       // v304: now waiting — the Request button goes away.
@@ -18445,7 +18585,7 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
         familyId, ownerUid, checked: true, at: Date.now() };
       renderLoanShareViewer([], null,
         "⏳ Waiting approval",
-        "", null, { loan: false, dashboard: false, will: false });
+        "", null, {});
     } catch (e) { console.error(e);
       toast(e?.code === "permission-denied"
         ? "Request could not send."
@@ -18507,6 +18647,27 @@ function renderLoanShareViewer(rows, updatedAt, message, note,
           { note: text, updatedAt: Date.now() });
         toast("Note saved ✓");
       } catch (e) { console.error(e); toast("Note could not save."); }
+    });
+  box.querySelectorAll("[data-owner-copy-save]").forEach((b) =>
+    b.onclick = async () => {
+      const a = loanShareViewerAccess;
+      const k = b.dataset.ownerCopySave;
+      if (!a?.familyId || !authCurrentUser?.email) return;
+      const text = String(box.querySelector(
+        `[data-owner-copy-note="${k}"]`)?.value || "")
+        .slice(0, 2000);
+      const next = cleanOwnerTabs(a.ownerTabs) || {};
+      next[k] = { ...(next[k] || {}), note: text };
+      next.updatedAt = Date.now();
+      try {
+        await fb.fsMod.updateDoc(fb.fsMod.doc(fb.db,
+          "accessGrants",
+          accessGrantId(a.familyId, authCurrentUser.email)),
+          { ownerTabs: next, updatedAt: Date.now() });
+        loanShareViewerAccess = { ...a, ownerTabs: next };
+        toast("Note saved ✓");
+      } catch (e) { console.error(e);
+        toast("Note could not save."); }
     });
   box.querySelector("[data-share-will-save]")?.addEventListener(
     "click", async () => {
@@ -18595,11 +18756,20 @@ async function loanShareViewerRefreshFromServer() {
     // v308: Will-only approval opens from the grant alone —
     // the Loan/Dashboard doc is never read for them.
     const access = loanShareViewerAccess;
-    if (access?.status === "approved" && access.tabs?.will &&
+    if (access?.status === "approved" &&
         !access.tabs.loan && !access.tabs.dashboard) {
-      loanShareViewerTab = "will";
-      renderLoanShareViewer([], access.will?.updatedAt || null,
+      if (!access.tabs[loanShareViewerTab])
+        loanShareViewerTab =
+          SHARED_COPY_TABS.find((k) => access.tabs[k]) || "will";
+      renderLoanShareViewer([], null,
         null, "", null, accessTabsWithModes(access.tabs));
+      return;
+    }
+    if (loanShareViewerAccess?.status === "approved" &&
+        !loanShareViewerAccess.tabs.loan &&
+        !loanShareViewerAccess.tabs.dashboard) {
+      renderLoanShareViewer([], null, null, "", null,
+        accessTabsWithModes(loanShareViewerAccess.tabs));
       return;
     }
     const ref = fb.fsMod.doc(fb.db, "loanShares", token);
@@ -18616,7 +18786,7 @@ async function loanShareViewerRefreshFromServer() {
           JSON.stringify(tabs)) return;
     const rows = loanShareViewerRows(d.rows);
     const shared = loanShareSharedClean(d.shared);
-    if (!tabs.loan && !tabs.dashboard && !tabs.will) {
+    if (!anySharedCopyTab(tabs)) {
       // Approval removed / Groceries only: close the tabs.
       loanShareViewerLast = null;
       renderLoanShareViewer([], d.updatedAt,
@@ -18674,17 +18844,17 @@ async function loanShareFetchOwnAccess(u, familyId, ownerUid) {
             (!familyId || g.familyId === familyId))
         : null) ||
       (!familyId && !ownerUid
-        ? grants.find((g) => g.tabs?.loan || g.tabs?.dashboard ||
-            g.tabs?.will) ||
+        ? grants.find((g) => anySharedCopyTab(g.tabs)) ||
           grants[0]
         : null);
     if (grant) {
       const tabs = accessTabsWithModes(grant.tabs, grant.modes);
       return { ...base, tabs, checked: true,
         will: tabs.will ? cleanWillShare(grant.will) : null,
+        ownerTabs: cleanOwnerTabs(grant.ownerTabs),
         familyId: grant.familyId || familyId || "",
         ownerUid: grant.ownerUid || ownerUid || "",
-        status: tabs.loan || tabs.dashboard || tabs.will
+        status: anySharedCopyTab(tabs)
           ? "approved"
           : tabs.groceries ? "groceries" : "none" };
     }
@@ -18761,11 +18931,11 @@ function loanShareMarkViewerApproved(d, tabs) {
 }
 function loanShareTabsForDoc(d) {
   const u = authCurrentUser;
-  if (!u) return { loan: false, dashboard: false, will: false };
+  if (!u) return {};
   if (d?.ownerUid === u.uid)
     return accessTabsWithModes(
-      { loan: true, dashboard: true, will: false },
-      { loan: "edit", dashboard: "edit" });
+      Object.fromEntries(SHARED_COPY_TABS.map((k) => [k, true])),
+      Object.fromEntries(SHARED_COPY_TABS.map((k) => [k, "edit"])));
   // v304: the owner's grant is the truth for this email —
   // it opens the tabs even if the shared-doc copy is stale,
   // and removing the grant closes them at once.
@@ -18777,7 +18947,9 @@ function loanShareTabsForDoc(d) {
   const t = d?.accessByEmail?.[normEmail(u.email)];
   // Will data is never in this doc — no grant read, no Will tab.
   const out = accessTabsWithModes(t);
-  out.will = false; out.modes.will = "";
+  for (const k of ["will", ...OWNER_COPY_TABS]) {
+    out[k] = false; out.modes[k] = "";
+  }
   return out;
 }
 // Approved but the doc read was still denied (rules copy
@@ -18878,8 +19050,7 @@ function loanShareViewerBoot() {
       delete document.documentElement.dataset.shareView;
       showLogin();
       const sub = $("#login-mode-sub");
-      if (sub) sub.textContent =
-        "Shared summary — sign in with the email the owner approved";
+      if (sub) sub.textContent = "";
       return;
     }
     // v302: no verification email — an owner-approved
@@ -18927,7 +19098,7 @@ function loanShareViewerBoot() {
         if (a2.checked) loanShareViewerAccess = a2;
       }
       const tabs = loanShareTabsForDoc(d);
-      if (!tabs.loan && !tabs.dashboard && !tabs.will) {
+      if (!anySharedCopyTab(tabs)) {
         loanShareViewerLast = null;
         renderLoanShareViewer([], d.updatedAt,
           loanShareAccessMessage(u, loanShareViewerAccess,
@@ -18956,13 +19127,13 @@ function loanShareViewerBoot() {
       renderLoanShareViewer([], null,
         denied ? loanShareAccessMessage(u,
             loanShareViewerAccess, fbMsg) : fbMsg,
-        "", null, { loan: false, dashboard: false, will: false });
+        "", null, {});
       if (denied) {
         loanShareRetryApproved();
         if (!loanShareViewerAccess?.checked)
           void loanShareDeniedMessage(u, fbMsg).then((m) =>
             renderLoanShareViewer([], null, m,
-              "", null, { loan: false, dashboard: false }));
+              "", null, {}));
       }
     });
   }).catch((err) => {
@@ -19922,7 +20093,7 @@ function bindLoan() {
         $("#loan-access-email").value, readAccessTabs("loannew"));
       if (ok) render();
     } catch (err) { console.error(err);
-      toast("Could not add person — tap Add person again."); }
+      toast("Could not add person."); }
   });
   $$("[data-loan-access-remove]").forEach((b) => b.onclick = async () => {
     const email = b.dataset.loanAccessRemove;
@@ -21325,8 +21496,7 @@ function bindMoney() {
       render();
     } catch (err) {
       console.error(err);
-      toast("Could not save — publish the updated Firestore rules " +
-            "if this is the first Money entry.");
+      toast("Could not save.");
     }
   });
 
@@ -21945,7 +22115,7 @@ async function boot() {
       ? "Already have an account? Sign in"
       : "Create account";
     const sub = $("#login-mode-sub");
-    if (sub) sub.textContent = signup ? "Create account" : "Sign in";
+    if (sub) sub.textContent = "";
     loginMethodChosen = false;
     maybeAutoFaceOnLogin();
     $("#signup-name-wrap").hidden = !signup;
@@ -22009,9 +22179,6 @@ async function boot() {
         String(Date.now()));
     } catch (e) {}
     swReloading = true;
-    toast(isOwner()
-      ? "✨ App updated to " + APP_VERSION + " — reloading…"
-      : "✨ App updated — reloading…");
     setTimeout(() => location.reload(), 350);
   };
   const activateWorker = (worker) => {

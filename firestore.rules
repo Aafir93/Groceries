@@ -65,10 +65,14 @@ service cloud.firestore {
     }
     function validAccessTabs(t) {
       return t is map
-        && t.keys().hasOnly(['groceries', 'loan', 'dashboard', 'will'])
-        && t.get('groceries', false) is bool
-        && t.get('loan', false) is bool
+        && t.keys().hasOnly(['dashboard', 'groceries', 'petrol',
+             'money', 'loan', 'bank', 'will'])
         && t.get('dashboard', false) is bool
+        && t.get('groceries', false) is bool
+        && t.get('petrol', false) is bool
+        && t.get('money', false) is bool
+        && t.get('loan', false) is bool
+        && t.get('bank', false) is bool
         && t.get('will', false) is bool;
     }
     // v312: View or Edit selected per tab, under each email.
@@ -76,11 +80,19 @@ service cloud.firestore {
     // modes: Groceries Edit, Loan/Dashboard/Will View.
     function validAccessModes(m) {
       return m is map
-        && m.keys().hasOnly(['groceries', 'loan', 'dashboard', 'will'])
-        && m.get('groceries', '') in ['', 'view', 'edit']
-        && m.get('loan', '') in ['', 'view', 'edit']
+        && m.keys().hasOnly(['dashboard', 'groceries', 'petrol',
+             'money', 'loan', 'bank', 'will'])
         && m.get('dashboard', '') in ['', 'view', 'edit']
+        && m.get('groceries', '') in ['', 'view', 'edit']
+        && m.get('petrol', '') in ['', 'view', 'edit']
+        && m.get('money', '') in ['', 'view', 'edit']
+        && m.get('loan', '') in ['', 'view', 'edit']
+        && m.get('bank', '') in ['', 'view', 'edit']
         && m.get('will', '') in ['', 'view', 'edit'];
+    }
+    function validOwnerTabs(o) {
+      return o is map && o.size() <= 4
+        && o.keys().hasOnly(['petrol', 'money', 'bank', 'updatedAt']);
     }
     function ownGrant(familyId) {
       return get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data;
@@ -274,10 +286,18 @@ service cloud.firestore {
       allow update: if hasAuthEmail()
         && resource.data.email == authEmail().lower()
         && resource.data.active == true
-        && resource.data.tabs.will == true
-        && resource.data.get('modes', {}).get('will', 'view') == 'edit'
-        && changedOnly(['will', 'updatedAt'])
-        && validWillCopy(request.resource.data.will);
+        && ((resource.data.tabs.will == true
+              && resource.data.get('modes', {}).get('will', 'view') == 'edit'
+              && changedOnly(['will', 'updatedAt'])
+              && validWillCopy(request.resource.data.will))
+            || (changedOnly(['ownerTabs', 'updatedAt'])
+              && validOwnerTabs(request.resource.data.ownerTabs)
+              && ((resource.data.tabs.petrol == true
+                    && resource.data.get('modes', {}).get('petrol', 'view') == 'edit')
+                  || (resource.data.tabs.money == true
+                    && resource.data.get('modes', {}).get('money', 'view') == 'edit')
+                  || (resource.data.tabs.bank == true
+                    && resource.data.get('modes', {}).get('bank', 'view') == 'edit'))));
       allow create, update: if signedIn()
         && request.resource.data.ownerUid == request.auth.uid
         && isOwner(request.resource.data.familyId)
@@ -294,11 +314,12 @@ service cloud.firestore {
         && request.resource.data.get('shareToken', '').size() <= 80
         && request.resource.data.keys().hasOnly(
              ['familyId', 'ownerUid', 'email', 'tabs', 'modes',
-              'active', 'updatedAt', 'will', 'shareToken'])
+              'active', 'updatedAt', 'will', 'shareToken', 'ownerTabs'])
         // v308: My Will view-only copy lives ONLY in this
         // person's grant (owner + that email can read it),
         // never in the Loan/Dashboard shared doc.
-        && validWillCopy(request.resource.data.get('will', {}));
+        && validWillCopy(request.resource.data.get('will', {}))
+        && validOwnerTabs(request.resource.data.get('ownerTabs', {}));
       allow delete: if signedIn()
         && resource.data.ownerUid == request.auth.uid;
     }
@@ -362,7 +383,11 @@ service cloud.firestore {
                         && get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.active == true
                         && get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.email == authEmail().lower()
                         && (get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.loan == true
-                            || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.dashboard == true)))));
+                            || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.dashboard == true
+                            || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('petrol', false) == true
+                            || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('money', false) == true
+                            || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.get('bank', false) == true
+                            || get(/databases/$(database)/documents/accessGrants/$(resource.data.familyId + '__' + authEmail().lower())).data.tabs.will == true)))));
       allow list: if false;
       allow create: if signedIn()
         && token.size() >= 18
