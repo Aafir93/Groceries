@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v253";
+const APP_VERSION = "v254";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -12785,16 +12785,31 @@ function loanPersonRow(person) {
   return null;
 }
 function loanPersons() {
-  const names = new Map();
+  // v254: FIXED position for every person. Sheet persons keep
+  // sheet order; any other (custom) person follows in name
+  // order. Order never depends on amounts, on which month a
+  // plan line was created in, or on sync/snapshot order — so
+  // changing an amount can never move a person in the list.
+  const sheet = [];
+  const extra = new Map();
+  const sheetKeys = new Set();
+  for (const sub of moneyGroups("loan")[0]?.subs || []) {
+    const t = String(sub || "").trim();
+    if (t && !sheetKeys.has(t.toLowerCase())) {
+      sheetKeys.add(t.toLowerCase()); sheet.push(t);
+    }
+  }
   const add = (n) => { const t = String(n || "").trim();
-    if (t && !names.has(t.toLowerCase())) names.set(t.toLowerCase(), t); };
-  for (const sub of moneyGroups("loan")[0]?.subs || []) add(sub);
+    if (t && !sheetKeys.has(t.toLowerCase()) &&
+        !extra.has(t.toLowerCase()))
+      extra.set(t.toLowerCase(), t); };
   for (const plan of Object.values(state.monthPlans))
     for (const l of plan?.lines || [])
       if (l.group === "loan" && !l.isSubtotal) add(l.sub);
   for (const e of state.money)
     if (e.type === "loan" || e.type === "loanDetail") add(e.sub || e.person);
-  return [...names.values()];
+  return [...sheet,
+    ...[...extra.values()].sort((a, b) => a.localeCompare(b))];
 }
 // Budget/actual for one person in one month, from computed rows
 // (plan base + posted entries exactly once; custom persons from
@@ -12998,15 +13013,39 @@ function loanPersonDates(person, all, ym) {
           (e.month || monthKeyOf(e.date || 0)) === m))
       given = { amount: -v.actual, date: planLabel(m), month: m };
   }
-  return { taken, given, projected };
+  // v254: EVERY projected movement, not only the next one —
+  // each planned month from planFrom onward with its amount
+  // and date (exact record date in that month when a planned
+  // record exists, else the plan month). Amount is that
+  // month's planned total, so split give-backs all show.
+  const projectedList = [];
+  for (const m of availableMoneyMonths()) {
+    if (!/^\d{4}-\d{2}$/.test(m) || m < planFrom) continue;
+    if (/splitwise/i.test(person) &&
+        m !== shiftMonth(currentMonthKey(), 1)) continue;
+    const v = loanPersonMonth(person, m, all);
+    if (Math.abs(v.budget) <= 0.004) continue;
+    const rec = planned.find((e) =>
+      (e.month || monthKeyOf(e.date || 0)) === m);
+    projectedList.push({ amount: v.budget, month: m,
+      date: rec?.date ? fmtD(rec.date) : planLabel(m) });
+  }
+  if (!projectedList.length && projected)
+    projectedList.push(projected);
+  return { taken, given, projected, projectedList };
 }
 function loanDateLinesHtml(person, all, ym) {
   const d = loanPersonDates(person, all, ym);
   const line = (label, x, signed) => `<span>${label} ${x
     ? `${signed ? mnySigned(x.amount) : mny(x.amount)} · ${esc(x.date)}`
     : "—"}</span>`;
-  return `${line("Taken", d.taken)}${line("Given", d.given)}${
-    line("Projected", d.projected, true)}`;
+  const proj = d.projectedList || [];
+  const projHtml = proj.length
+    ? proj.slice(0, 8).map((x) => line("Projected", x, true)).join("") +
+      (proj.length > 8
+        ? `<span>Projected +${proj.length - 8} more</span>` : "")
+    : line("Projected", null, true);
+  return `${line("Taken", d.taken)}${line("Given", d.given)}${projHtml}`;
 }
 // v252: NO description under the person's name. Every piece
 // of information that sat there (pending/settled, planned /
