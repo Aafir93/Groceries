@@ -63,6 +63,17 @@ service cloud.firestore {
     function ownerSheetOk(familyId) {
       return familyId != 'our-family' || isOwnerSheetEmail();
     }
+    // v338: Will vault owner. The our-family vault belongs
+    // to swatchat4 (same owner-sheet rule as the app):
+    // that signed-in email alone is enough, so a missing /
+    // mismatched ownerUid or members list on the family doc
+    // can no longer lock the owner out of his own Will with
+    // permission-denied. Other workspaces: recorded owner.
+    function willOwner(familyId) {
+      return signedIn()
+        && ((familyId == 'our-family' && isOwnerSheetEmail())
+            || (isOwner(familyId) && ownerSheetOk(familyId)));
+    }
     function validAccessTabs(t) {
       return t is map
         && t.keys().hasOnly(['dashboard', 'groceries', 'petrol',
@@ -442,12 +453,10 @@ service cloud.firestore {
       // passwords/assets. Owner writes; a Will person can
       // GET it only once released (see willReleased).
       match /willvault/{docId} {
-        allow get: if (isOwner(familyId)
-              && ownerSheetOk(familyId))
+        allow get: if willOwner(familyId)
           || willReleased(familyId);
         allow list: if false;
-        allow create, update: if isOwner(familyId)
-          && ownerSheetOk(familyId);
+        allow create, update: if willOwner(familyId);
         allow delete: if false;
       }
     }
