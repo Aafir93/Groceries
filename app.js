@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v302";
+const APP_VERSION = "v303";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -1761,6 +1761,18 @@ function installAuthListener() {
   authListenerInstalled = true;
   fb.authMod.onAuthStateChanged(fb.auth, (user) => {
     authCurrentUser = user || null;
+    authStateKnown = true;
+    if (user && pendingQuickUid && pendingQuickUid !== user.uid) {
+      // Face ID unlocked a different person than the
+      // restored session: lock again for the real user.
+      pendingQuickUid = null;
+      setQuickUnlocked(null);
+    } else if (user && pendingQuickUid === user.uid) {
+      pendingQuickUid = null; // enterApp/share boot below
+    } else if (!user && pendingQuickUid &&
+        quickUnlocked(pendingQuickUid)) {
+      void quickLoginFallback(pendingQuickUid);
+    }
     if (user) {
       const username = user.displayName ||
         (user.email || "").split("@")[0] || "family";
@@ -2899,6 +2911,11 @@ async function deleteDocById(collection, id) {
 
 
 // ============================================================
+//  v303: opening the LOGIN page (owner app or shared
+//  link) starts Face ID by itself for the person set up
+//  on this device — no hunting for a button. If the
+//  phone/browser refuses auto-start without a tap, the
+//  first tap anywhere on the lock screen opens Face ID.
 //  v299: Face ID / PIN quick unlock, owner-approved access
 //  by email, and My Will reference. v302: NO verification
 //  email — an email the owner already added/approved opens
@@ -2931,11 +2948,57 @@ function quickConfig(uid) {
 }
 function saveQuickConfig(uid, cfg) {
   try {
-    if (cfg && (cfg.credId || cfg.pin))
+    if (cfg && (cfg.credId || cfg.pin)) {
       localStorage.setItem(quickKey(uid), JSON.stringify(cfg));
-    else localStorage.removeItem(quickKey(uid));
+      // v303: remember WHO Face ID/PIN belongs to on this
+      // device, so the login page can open Face ID by
+      // itself before Firebase has restored the session.
+      localStorage.setItem("fgQuickLastUser", JSON.stringify(
+        { uid, email: cfg.email || "", name: cfg.name || "" }));
+    } else {
+      localStorage.removeItem(quickKey(uid));
+      const last = quickLastUser();
+      if (last?.uid === uid)
+        localStorage.removeItem("fgQuickLastUser");
+    }
   } catch (e) {}
   updateQuickStatus();
+}
+function quickLastUser() {
+  try {
+    return JSON.parse(localStorage.getItem("fgQuickLastUser")
+      || "null");
+  } catch (e) { return null; }
+}
+// v303: the Face ID/PIN person on THIS device. Falls back
+// to scanning existing v299-v302 setups (they have no
+// pointer yet), preferring the last login email.
+function quickDeviceUser() {
+  const last = quickLastUser();
+  if (last?.uid && quickEnabled(last.uid))
+    return { uid: last.uid, email: last.email || "",
+      displayName: last.name || "" };
+  try {
+    let lastId = "";
+    try { lastId = normEmail(
+      localStorage.getItem("fgLastLoginId")); } catch (e) {}
+    let found = null;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || "";
+      if (!k.startsWith("fgQuickLock:")) continue;
+      const uid = k.slice("fgQuickLock:".length);
+      const cfg = quickConfig(uid);
+      if (!cfg || !(cfg.credId || cfg.pin)) continue;
+      const cand = { uid, email: cfg.email || "",
+        displayName: cfg.name || "" };
+      if (lastId && normEmail(cfg.email) === lastId)
+        return cand;
+      if (!found || (cfg.credId && !found.credId))
+        found = { ...cand, credId: cfg.credId };
+    }
+    if (found) return found;
+  } catch (e) {}
+  return null;
 }
 const quickEnabled = (uid) => {
   const c = uid && quickConfig(uid);
@@ -2989,15 +3052,46 @@ function showQuickLock(user, onUnlock) {
   const err = $("#quick-lock-error"); if (err) err.hidden = true;
   box.hidden = false;
   box.dataset.uid = user.uid;
-  // v301: next time is automatic — Face ID starts by itself
-  // (owner and shared viewer alike); if the phone/browser
-  // wants a tap first, the button stays. PIN-only focuses
-  // the PIN box so the number pad opens straight away.
+  const hint = $("#quick-lock-hint");
+  if (hint) {
+    hint.textContent = c.credId
+      ? "Face ID opening…"
+      : "Enter your PIN to open.";
+    hint.hidden = false;
+  }
+  // v303: Face ID starts by itself the moment this lock
+  // shows — owner login, shared-link login and reopen
+  // alike. PIN-only focuses the PIN box so the number
+  // pad opens straight away.
   setTimeout(() => {
     if (box.hidden) return;
     if (c.credId) void unlockWithFaceId(true);
     else if (c.pin) $("#quick-pin")?.focus();
-  }, 350);
+  }, 120);
+}
+// v303: some phones/browsers refuse Face ID auto-start
+// until the person taps once (browser rule — no web page
+// can bypass it). Then the FIRST tap anywhere on the
+// lock screen opens Face ID, so there is no button to
+// hunt for. Taps on PIN/password controls are left alone.
+function armFaceOnFirstTap() {
+  const box = $("#quick-lock");
+  if (!box || box.hidden) return;
+  const hint = $("#quick-lock-hint");
+  if (hint) {
+    hint.textContent = "Tap anywhere — Face ID will open.";
+    hint.hidden = false;
+  }
+  if (armFaceOnFirstTap._armed) return;
+  armFaceOnFirstTap._armed = true;
+  const go = (e) => {
+    if (e.target.closest?.(
+        "#quick-pin-form,#quick-password,input")) return;
+    box.removeEventListener("pointerdown", go, true);
+    armFaceOnFirstTap._armed = false;
+    if (!box.hidden) void unlockWithFaceId(false);
+  };
+  box.addEventListener("pointerdown", go, true);
 }
 function hideQuickLock() {
   const box = $("#quick-lock"); if (box) box.hidden = true;
@@ -3021,10 +3115,12 @@ async function setupFaceId() {
       pubKeyCredParams: [{ type: "public-key", alg: -7 },
         { type: "public-key", alg: -257 }],
       authenticatorSelection: { authenticatorAttachment: "platform",
-        userVerification: "required", residentKey: "preferred" },
+        userVerification: "required", residentKey: "required" },
       timeout: 60000, attestation: "none" } });
     const cfg = quickConfig(user.uid) || {};
     cfg.credId = b64url(cred.rawId);
+    cfg.email = user.email || cfg.email || "";
+    cfg.name = user.displayName || cfg.name || "";
     saveQuickConfig(user.uid, cfg);
     setQuickUnlocked(user.uid);
     toast("Face ID quick login is on ✓");
@@ -3049,8 +3145,9 @@ async function unlockWithFaceId(auto = false) {
     hideQuickLock();
   } catch (e) {
     // Auto-start can be refused until a tap (browser rule):
-    // stay quiet then, the Use Face ID button still works.
-    if (auto) return;
+    // arm the first tap anywhere to open Face ID instead
+    // of leaving a silent button (v303).
+    if (auto) { armFaceOnFirstTap(); return; }
     const err = $("#quick-lock-error");
     if (err) { err.textContent = "Face ID did not unlock — try again or use PIN.";
       err.hidden = false; }
@@ -3061,6 +3158,8 @@ async function setupPin(pin) {
   if (!user?.uid) { toast("Sign in first"); return; }
   const cfg = quickConfig(user.uid) || {};
   cfg.pin = await pinHash(pin);
+  cfg.email = user.email || cfg.email || "";
+  cfg.name = user.displayName || cfg.name || "";
   saveQuickConfig(user.uid, cfg);
   setQuickUnlocked(user.uid);
   toast("PIN quick login is on ✓");
@@ -3088,6 +3187,16 @@ function bindQuickLock() {
     setQuickUnlocked(null);
     $("#quick-lock").hidden = true;
     quickUnlockCallback = null;
+    pendingQuickUid = null;
+    // Chose password: do not bounce straight back into
+    // auto Face ID on the login page this session (v303).
+    try { sessionStorage.setItem("fgFaceAutoSuppress", "1"); }
+    catch (e) {}
+    if (!authCurrentUser && !fb?.auth?.currentUser) {
+      showLogin();
+      $("#login-password")?.focus();
+      return;
+    }
     try { await ensureFirebaseReady(); await fb.authMod.signOut(fb.auth); }
     catch (e) { showLogin(); }
   });
@@ -3130,6 +3239,100 @@ function bindQuickLock() {
     }
     hiddenAt = 0;
   });
+}
+// ---- v303: Face ID opens by itself on the login page ----
+// Both login pages are the same screen: owner app login
+// and shared-link login (showLogin). If Face ID/PIN was
+// set up on this device, opening that page starts it at
+// once — before Firebase has even restored the session.
+// Face success + restored session = straight in (owner
+// app or shared tabs). Face success but signed out: try
+// the phone's saved password silently (Chrome), else
+// land on the password box for Face ID Keychain fill.
+let pendingQuickUid = null;
+let authStateKnown = false;
+let lastAutoFaceAt = 0;
+function faceAutoSuppressed() {
+  try {
+    return sessionStorage.getItem("fgFaceAutoSuppress") === "1";
+  } catch (e) { return false; }
+}
+async function afterQuickUnlockFromLogin(uid) {
+  pendingQuickUid = uid;
+  const u = authCurrentUser || fb?.auth?.currentUser;
+  if (u?.uid === uid) {
+    pendingQuickUid = null;
+    if (loanShareTokenFromUrl(location.search, location.hash)) {
+      loanShareViewerKey = "";
+      loanShareViewerBoot();
+    } else if ($("#app-screen")?.hidden) {
+      // enterApp may already have run and be waiting on
+      // this unlock (its callback was replaced by ours).
+      enterApp({ uid, username: u.displayName ||
+        (u.email || "").split("@")[0] || "family",
+        email: u.email || "",
+        emailVerified: !!u.emailVerified,
+        displayName: u.displayName || "" }, true);
+    }
+    return;
+  }
+  if (authStateKnown && !u) {
+    void quickLoginFallback(uid);
+    return;
+  }
+  // Session may still be restoring: wait briefly, the
+  // auth listener takes it from there if it arrives.
+  setTimeout(() => {
+    if (pendingQuickUid !== uid) return;
+    const now = authCurrentUser || fb?.auth?.currentUser;
+    if (now?.uid === uid) { pendingQuickUid = null; return; }
+    if (!now) void quickLoginFallback(uid);
+  }, 5000);
+}
+async function quickLoginFallback(uid) {
+  if (pendingQuickUid !== uid) return;
+  pendingQuickUid = null;
+  lastAutoFaceAt = Date.now(); // no auto-Face loop below
+  const dev = quickDeviceUser();
+  const email = dev?.email ||
+    (() => { try {
+      return localStorage.getItem("fgLastLoginId") || "";
+    } catch (e) { return ""; } })();
+  // Phone saved the password (Chrome/Android): Face ID
+  // already proved the person, so sign in silently.
+  try {
+    if (window.PasswordCredential && navigator.credentials?.get) {
+      const cred = await navigator.credentials.get(
+        { password: true, mediation: "silent" });
+      if (cred?.password && (cred.id || email)) {
+        await ensureFirebaseReady();
+        await fb.authMod.signInWithEmailAndPassword(fb.auth,
+          cred.id || email, cred.password);
+        return; // auth listener enters, already unlocked
+      }
+    }
+  } catch (e) { /* fall through to password box */ }
+  showLogin();
+  const hint = $("#login-face-hint");
+  if (hint) {
+    hint.textContent = "Face ID done ✓ — tap the password " +
+      "box and your phone fills it with Face ID.";
+    hint.hidden = false;
+  }
+  $("#login-password")?.focus();
+}
+function maybeAutoFaceOnLogin() {
+  const dev = DEMO_MODE ? null : quickDeviceUser();
+  const faceBtn = $("#login-face");
+  if (faceBtn)
+    faceBtn.hidden = !dev || state.authMode === "signup";
+  if (!dev || faceAutoSuppressed()) return;
+  if (state.authMode === "signup") return;
+  if (quickUnlocked(dev.uid) && authCurrentUser) return;
+  if (Date.now() - lastAutoFaceAt < 20000) return;
+  lastAutoFaceAt = Date.now();
+  bindQuickLock();
+  showQuickLock(dev, () => afterQuickUnlockFromLogin(dev.uid));
 }
 // ---- owner-approved access by email ----
 // v301: a Request access tap goes to the OWNER here:
@@ -3484,8 +3687,8 @@ function showLogin() {
       location.hash);
     idInput.type = shared || state.authMode === "signup"
       ? "email" : "text";
-    idInput.autocomplete = shared || state.authMode === "signup"
-      ? "email" : "username";
+    idInput.autocomplete = (shared || state.authMode === "signup"
+      ? "email" : "username") + " webauthn";
     if (!idInput.value) {
       try { idInput.value =
         localStorage.getItem("fgLastLoginId") || ""; } catch (e) {}
@@ -3494,6 +3697,9 @@ function showLogin() {
   $("#demo-banner").hidden = !DEMO_MODE;
   $("#demo-button").hidden = !DEMO_MODE;
   renderNet();
+  // v303: login page opened (owner or shared link) —
+  // Face ID opens by itself for the device person.
+  maybeAutoFaceOnLogin();
 }
 function showApp() {
   $("#login-screen").hidden = true;
@@ -4140,6 +4346,11 @@ async function resolveFamily(user, options = {}) {
 }
 async function enterApp(user, skipQuick = false) {
   state.user = user;
+  if (skipQuick || quickUnlocked(user.uid)) {
+    const q = $("#quick-lock");
+    if (q) q.hidden = true;
+    quickUnlockCallback = null;
+  }
   if (!DEMO_MODE && !skipQuick && quickEnabled(user.uid) &&
       !quickUnlocked(user.uid)) {
     showQuickLock(user, () => enterApp(user, true));
@@ -4691,6 +4902,8 @@ async function handleLogin(event) {
       await fb.authMod.signInWithEmailAndPassword(fb.auth, email, password);
     }
     try { localStorage.setItem("fgLastLoginId", email); } catch (e) {}
+    try { sessionStorage.removeItem("fgFaceAutoSuppress"); }
+    catch (e) {}
     // v301: ask the phone to save the password (Chrome/
     // Android Credential Manager; iPhone uses the form
     // autocomplete above for iCloud Keychain + Face ID).
@@ -4733,6 +4946,9 @@ async function handleLogin(event) {
 
 async function handleLogout() {
   setQuickUnlocked(null);
+  pendingQuickUid = null;
+  try { sessionStorage.setItem("fgFaceAutoSuppress", "1"); }
+  catch (e) {}
   lastRenderSig = null;
   pendingNavRestore = loadNavState(); lastNavSaved = "";
   workspaceResolveAttempt++;
@@ -20454,6 +20670,14 @@ async function boot() {
   syncVersionVisibility();
   $("#login-form").addEventListener("submit", handleLogin);
   bindQuickLock();
+  $("#login-face")?.addEventListener("click", () => {
+    const dev = quickDeviceUser();
+    if (!dev) return;
+    try { sessionStorage.removeItem("fgFaceAutoSuppress"); }
+    catch (e) {}
+    lastAutoFaceAt = 0;
+    showQuickLock(dev, () => afterQuickUnlockFromLogin(dev.uid));
+  });
   $("#demo-button").addEventListener("click", () => {
     localStorage.setItem("familyGroceriesDemoUser", "demo");
     enterApp({ uid: "demo", username: "demo" });
