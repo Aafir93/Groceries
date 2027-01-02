@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v289";
+const APP_VERSION = "v290";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -16229,10 +16229,11 @@ function dashboardView() {
   const loanToAdjust = loanPending.reduce((a, p) =>
     a + loanRemaining(p).toAdjust, 0);
   const prevYmDash = shiftMonth(currentMonthKey(), -1);
+  // v290: End Balance Budget monthly — previous, current
+  // and every forecast month, Budget End first.
   const forecastMonths = [prevYmDash,
     ...currentForecastMonths()].filter((k, i, a) =>
-      availableMoneyMonths().includes(k) && a.indexOf(k) === i)
-    .slice(0, 7);
+      availableMoneyMonths().includes(k) && a.indexOf(k) === i);
   const forecastRows = forecastMonths.map((k) => ({
     k, v: all[k]?.comp[5]?.budget || 0,
     a: all[k]?.comp[5]?.actual || 0 }));
@@ -16348,9 +16349,9 @@ function dashboardView() {
   const forecast = forecastRows.map((r) =>
     `<button type="button" class="dash-chip ${r.k === ym ? "selected" : lowest && r.k === lowest.k ? "low" : ""}"
       data-dash-month="${esc(r.k)}"><span>${r.k === prevYmDash ? "◀ " : r.k === currentMonthKey() ? "📍 " : ""}${esc(planLabel(r.k))}</span>
-      <strong class="${r.v < 0 ? "neg" : ""}">${mny(r.v)}</strong>
-      <small>Budget End${isFutureMonth(r.k) ? "" :
-        " · Actual " + mny(r.a)}</small></button>`).join("");
+      <strong class="${r.v < 0 ? "neg" : ""}">B ${mny(r.v)}</strong>
+      <small>${isFutureMonth(r.k) ? "Budget End" :
+        "Actual " + mny(r.a)}</small></button>`).join("");
 
   // --- Bank allocation ---
   const accts = accountList().map((a) => {
@@ -16369,6 +16370,16 @@ function dashboardView() {
 
   const foodSpent = food.spent ?? food.actual ?? 0;
   return `<div class="dashboard">
+    <div class="money-month-nav dash-month-nav">
+      <button type="button" class="month-arrow" data-dash-month-delta="-1"
+        aria-label="Previous month">‹</button>
+      ${monthPickerHtml("dashboard", availableMoneyMonths().filter((k) => /^\d{4}-\d{2}$/.test(k)), ym, planLabel)}
+      <button type="button" class="month-arrow" data-dash-month-delta="1"
+        aria-label="Next month">›</button>
+      ${isCurMonth ? "" : `<button type="button" class="month-today"
+        data-dash-month-delta="0"
+        title="Back to current month">📍 Now</button>`}
+    </div>
     <div class="dash-hero">
       <div class="dash-hero-main">
         <span>📊 Dashboard · ${esc(planLabel(ym))}${isCurMonth ? ` · day ${dayNo}/${daysInMonth}` : ""}</span>
@@ -16419,7 +16430,7 @@ function dashboardView() {
       <div class="dash-card-head static"><span>📈 Last 6 months · Budget → Actual</span>
         <span class="dash-open">${esc(planLabel(trend[0].k))} → ${esc(planLabel(ym))}</span></div>
       ${trendHtml}
-      <div class="dash-label">Forecast End Balance</div>
+      <div class="dash-label">End Balance · Budget monthly · B = Budget End</div>
       <div class="dash-chips">${forecast}</div>
       ${lowest ? `<div class="dash-row"><span>Lowest forecast</span>
         <strong class="${lowest.v < 0 ? "neg" : ""}">${esc(planLabel(lowest.k))} · ${mny(lowest.v)}</strong></div>` : ""}
@@ -16481,6 +16492,19 @@ function bindDashboard() {
     }
     render();
     void resumeSyncCheck(false, "tab");
+  });
+  $$("[data-dash-month-delta]").forEach((b) => b.onclick = () => {
+    const delta = Number(b.dataset.dashMonthDelta);
+    if (delta === 0) {
+      if (setAllTabsMonth(currentMonthKey())) render();
+      return;
+    }
+    const ymNow = state.dashboardMonth || currentMonthKey();
+    const list = availableMoneyMonths();
+    const idx = list.indexOf(ymNow);
+    const target = list[idx + delta] ||
+      (/^\d{4}-\d{2}$/.test(ymNow) ? shiftMonth(ymNow, delta) : null);
+    if (target && setAllTabsMonth(target)) render();
   });
   $$("[data-dash-month]").forEach((b) => b.onclick = () => {
     // v266: End Balance month select — all tabs change to it;
@@ -18735,7 +18759,8 @@ function bindGlobalTaps() {
       const [kind, target] = monthPick.dataset.monthPick.split("|");
       state.monthPicker = null;
       state.monthPickerYear = null;
-      if (kind === "money")
+      if (kind === "dashboard") setAllTabsMonth(target);
+      else if (kind === "money")
         state.moneyMonth = target === currentMonthKey() ? null : target;
       else if (kind === "petrol")
         state.petrolMonth = target === currentMonthKey() ? null : target;
@@ -18756,7 +18781,9 @@ function bindGlobalTaps() {
         state.monthPickerYear = null;
       } else {
         state.monthPicker = kind;
-        const sel = kind === "money"
+        const sel = kind === "dashboard"
+          ? (state.dashboardMonth || currentMonthKey())
+          : kind === "money"
           ? (state.moneyMonth || currentMonthKey())
           : kind === "petrol" ? selectedPetrolMonth()
           : kind === "loan" ? (state.loanMonth || currentMonthKey())
