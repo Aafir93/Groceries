@@ -52,6 +52,17 @@ service cloud.firestore {
     function hasAuthEmail() {
       return signedIn() && authEmail() != '';
     }
+    // Owner sheet only swatchat4: the our-family actual
+    // tabs (Money/Bank/Loan/Dashboard/Will/Sharing data)
+    // can never be opened by an approved email — they get
+    // only the tabs selected for them.
+    function isOwnerSheetEmail() {
+      return authEmail().lower() in
+        ['swatchat4@gmail.com', 'swatchat4@family.local'];
+    }
+    function ownerSheetOk(familyId) {
+      return familyId != 'our-family' || isOwnerSheetEmail();
+    }
     function validAccessTabs(t) {
       return t is map
         && t.keys().hasOnly(['groceries', 'loan', 'dashboard', 'will'])
@@ -59,6 +70,43 @@ service cloud.firestore {
         && t.get('loan', false) is bool
         && t.get('dashboard', false) is bool
         && t.get('will', false) is bool;
+    }
+    // v312: View or Edit selected per tab, under each email.
+    // '' = no access, 'view', 'edit'. Old grants have no
+    // modes: Groceries Edit, Loan/Dashboard/Will View.
+    function validAccessModes(m) {
+      return m is map
+        && m.keys().hasOnly(['groceries', 'loan', 'dashboard', 'will'])
+        && m.get('groceries', '') in ['', 'view', 'edit']
+        && m.get('loan', '') in ['', 'view', 'edit']
+        && m.get('dashboard', '') in ['', 'view', 'edit']
+        && m.get('will', '') in ['', 'view', 'edit'];
+    }
+    function ownGrant(familyId) {
+      return get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data;
+    }
+    function hasOwnGrant(familyId) {
+      return hasAuthEmail()
+        && exists(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower()))
+        && ownGrant(familyId).active == true
+        && ownGrant(familyId).email == authEmail().lower();
+    }
+    // Groceries write: owner, invite-code editor with no
+    // grant (as before), or grant Groceries = Edit.
+    // Groceries View / no Groceries in grant = read only.
+    function groceriesCanEdit(familyId) {
+      return isOwner(familyId)
+        || !hasOwnGrant(familyId)
+        || (ownGrant(familyId).tabs.groceries == true
+            && ownGrant(familyId).get('modes', {})
+                 .get('groceries', 'edit') == 'edit');
+    }
+    function validWillCopy(w) {
+      return w is map && w.size() <= 10
+        && w.keys().hasOnly(
+             ['reference', 'date', 'location', 'copyLocation',
+              'executor', 'executorContact', 'witnesses',
+              'lawyer', 'notes', 'updatedAt']);
     }
     function changedOnly(keys) {
       return request.resource.data.diff(resource.data)
@@ -78,7 +126,8 @@ service cloud.firestore {
       allow create: if signedIn()
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.createdBy == request.auth.uid
-        && isOwner(request.resource.data.familyId);
+        && isOwner(request.resource.data.familyId)
+        && ownerSheetOk(request.resource.data.familyId);
       allow update, delete: if signedIn()
         && resource.data.ownerUid == request.auth.uid;
     }
@@ -94,7 +143,7 @@ service cloud.firestore {
       allow update: if signedIn() && (
         // Owner: budgets, categories, members (invite/remove),
         // profiles. ownerUid can never be transferred by update.
-        (isOwner(familyId)
+        (isOwner(familyId) && ownerSheetOk(familyId)
           && changedOnly(['monthlyBudget', 'groceryBudget',
                           'dineoutBudget', 'foodPool', 'categories',
                           'members', 'memberProfiles', 'lastJoinCode',
@@ -121,13 +170,14 @@ service cloud.firestore {
               || (request.resource.data.categories is list
                   && request.resource.data.categories.size() <= 50)))
         // Legacy claim: sole member records themselves as owner.
-        || (!('ownerUid' in resource.data)
+        || (ownerSheetOk(familyId)
+            && !('ownerUid' in resource.data)
             && resource.data.members.size() == 1
             && resource.data.members[0] == request.auth.uid
             && changedOnly(['ownerUid', 'memberProfiles'])
             && request.resource.data.ownerUid == request.auth.uid)
         // Editor: rename/reorder grocery categories only.
-        || (isMember(familyId)
+        || (isMember(familyId) && groceriesCanEdit(familyId)
             && changedOnly(['categories'])
             && request.resource.data.categories is list
             && request.resource.data.categories.size() <= 50)
@@ -157,11 +207,11 @@ service cloud.firestore {
             && resource.data.members.toSet()
                  .difference(request.resource.data.members.toSet())
                  .size() == 0
-            && exists(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail()))
-            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail())).data.familyId == familyId
-            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail())).data.email == authEmail()
-            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail())).data.active == true
-            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail())).data.tabs.groceries == true)
+            && exists(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower()))
+            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.familyId == familyId
+            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.email == authEmail().lower()
+            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.active == true
+            && get(/databases/$(database)/documents/accessGrants/$(familyId + '__' + authEmail().lower())).data.tabs.groceries == true)
         // Self-leave: removes only yourself (not the owner).
         || (isMember(familyId)
             && resource.data.get('ownerUid', '') != request.auth.uid
@@ -178,22 +228,31 @@ service cloud.firestore {
       // (restore, price/shop edits) still work for members;
       // no client, old or new, can delete a catalogue doc.
       match /products/{productId} {
-        allow read, create, update: if isMember(familyId);
+        allow read: if isMember(familyId);
+        allow create, update: if isMember(familyId)
+          && groceriesCanEdit(familyId);
         allow delete: if false;
       }
       match /items/{itemId} {
-        allow read, write: if isMember(familyId);
+        allow read: if isMember(familyId);
+        allow write: if isMember(familyId)
+          && groceriesCanEdit(familyId);
       }
       match /history/{tripId} {
-        allow read, write: if isMember(familyId);
+        allow read: if isMember(familyId);
+        allow write: if isMember(familyId)
+          && groceriesCanEdit(familyId);
       }
       match /dineout/{entryId} {
-        allow read, write: if isMember(familyId);
+        allow read: if isMember(familyId);
+        allow write: if isMember(familyId)
+          && groceriesCanEdit(familyId);
       }
       // Owner ONLY: transactions, month plans, separate budgets,
       // templates. Editors get permission-denied here.
       match /money/{entryId} {
-        allow read, write: if isOwner(familyId);
+        allow read, write: if isOwner(familyId)
+          && ownerSheetOk(familyId);
       }
     }
 
@@ -204,31 +263,42 @@ service cloud.firestore {
     // email can read a grant. Requests: signed-in user asks,
     // the named owner approves/rejects in Sharing.
     match /accessGrants/{grantId} {
-      allow get, list: if signedIn()
+      allow get: if signedIn()
+        && (resource.data.ownerUid == request.auth.uid
+            || resource.data.email == authEmail().lower());
+      allow list: if signedIn()
         && (resource.data.ownerUid == request.auth.uid
             || resource.data.email == authEmail());
+      // v312: 📜 My Will Edit person updates ONLY the Will
+      // copy in their own grant; owner adopts it as his Will.
+      allow update: if hasAuthEmail()
+        && resource.data.email == authEmail().lower()
+        && resource.data.active == true
+        && resource.data.tabs.will == true
+        && resource.data.get('modes', {}).get('will', 'view') == 'edit'
+        && changedOnly(['will', 'updatedAt'])
+        && validWillCopy(request.resource.data.will);
       allow create, update: if signedIn()
         && request.resource.data.ownerUid == request.auth.uid
         && isOwner(request.resource.data.familyId)
+        && ownerSheetOk(request.resource.data.familyId)
         && request.resource.data.email is string
         && request.resource.data.email.size() >= 3
         && request.resource.data.email.size() <= 120
         && validAccessTabs(request.resource.data.tabs)
+        && validAccessModes(request.resource.data.get('modes', {}))
         && request.resource.data.active == true
         && grantId == request.resource.data.familyId + '__'
              + request.resource.data.email
+        && request.resource.data.get('shareToken', '') is string
+        && request.resource.data.get('shareToken', '').size() <= 80
         && request.resource.data.keys().hasOnly(
-             ['familyId', 'ownerUid', 'email', 'tabs',
-              'active', 'updatedAt', 'will'])
+             ['familyId', 'ownerUid', 'email', 'tabs', 'modes',
+              'active', 'updatedAt', 'will', 'shareToken'])
         // v308: My Will view-only copy lives ONLY in this
         // person's grant (owner + that email can read it),
         // never in the Loan/Dashboard shared doc.
-        && request.resource.data.get('will', {}) is map
-        && request.resource.data.get('will', {}).size() <= 10
-        && request.resource.data.get('will', {}).keys().hasOnly(
-             ['reference', 'date', 'location', 'copyLocation',
-              'executor', 'executorContact', 'witnesses',
-              'lawyer', 'notes', 'updatedAt']);
+        && validWillCopy(request.resource.data.get('will', {}));
       allow delete: if signedIn()
         && resource.data.ownerUid == request.auth.uid;
     }
@@ -238,12 +308,13 @@ service cloud.firestore {
             || resource.data.uid == request.auth.uid);
       allow create: if hasAuthEmail()
         && request.resource.data.uid == request.auth.uid
-        && request.resource.data.email == authEmail()
+        && request.resource.data.email == authEmail().lower()
         && request.resource.data.status == 'pending'
         && validAccessTabs(request.resource.data.tabs)
+        && validAccessModes(request.resource.data.get('modes', {}))
         && request.resource.data.keys().hasOnly(
              ['uid', 'email', 'name', 'familyId', 'ownerUid',
-              'tabs', 'status', 'createdAt']);
+              'tabs', 'modes', 'status', 'createdAt']);
       allow update: if signedIn() && (
         (resource.data.ownerUid == request.auth.uid
           && request.resource.data.uid == resource.data.uid
@@ -256,14 +327,15 @@ service cloud.firestore {
         || (hasAuthEmail()
           && resource.data.uid == request.auth.uid
           && request.resource.data.uid == resource.data.uid
-          && request.resource.data.email == authEmail()
+          && request.resource.data.email == authEmail().lower()
           && request.resource.data.familyId == resource.data.familyId
           && request.resource.data.ownerUid == resource.data.ownerUid
           && request.resource.data.status == 'pending'
           && validAccessTabs(request.resource.data.tabs)
+          && validAccessModes(request.resource.data.get('modes', {}))
           && request.resource.data.keys().hasOnly(
                ['uid', 'email', 'name', 'familyId', 'ownerUid',
-                'tabs', 'status', 'createdAt'])));
+                'tabs', 'modes', 'status', 'createdAt'])));
       allow delete: if signedIn()
         && (resource.data.ownerUid == request.auth.uid
             || resource.data.uid == request.auth.uid);
@@ -296,6 +368,7 @@ service cloud.firestore {
         && token.size() >= 18
         && request.resource.data.ownerUid == request.auth.uid
         && isOwner(request.resource.data.familyId)
+        && ownerSheetOk(request.resource.data.familyId)
         && request.resource.data.active == true
         && request.resource.data.rows is list
         && request.resource.data.rows.size() <= 300
@@ -309,11 +382,27 @@ service cloud.firestore {
              ['familyId', 'ownerUid', 'ownerEmail', 'allowedEmails',
               'accessByEmail', 'rows', 'active',
               'updatedAt', 'version', 'note', 'shared']);
+      // v312: 🤝 Loan / 📊 Dashboard Edit person edits ONLY
+      // the ✍️ Note on the shared copy. Rows/totals/access
+      // can never be changed by them.
+      allow update: if hasAuthEmail()
+        && resource.data.active == true
+        && changedOnly(['note', 'updatedAt'])
+        && request.resource.data.get('note', '') is string
+        && request.resource.data.get('note', '').size() <= 2000
+        && hasOwnGrant(resource.data.familyId)
+        && ((ownGrant(resource.data.familyId).tabs.loan == true
+              && ownGrant(resource.data.familyId).get('modes', {})
+                   .get('loan', 'view') == 'edit')
+            || (ownGrant(resource.data.familyId).tabs.dashboard == true
+              && ownGrant(resource.data.familyId).get('modes', {})
+                   .get('dashboard', 'view') == 'edit'));
       allow update: if signedIn()
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.familyId == resource.data.familyId
         && isOwner(request.resource.data.familyId)
+        && ownerSheetOk(request.resource.data.familyId)
         && request.resource.data.rows is list
         && request.resource.data.rows.size() <= 300
         && request.resource.data.get('note', '') is string

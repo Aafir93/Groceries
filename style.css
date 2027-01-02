@@ -4433,3 +4433,19 @@ html[data-theme="dark"] .toast,html[data-theme="dark"] .save-indicator{
 .hero-card .neg,.dash-hero .neg,.endbar .neg,.endbar .money-over,
 .hero-sub .money-over,.hero-amount.over{color:#ffe4e6!important}
 .hero-sub .money-in{color:#6ee7b7!important}
+
+/* v312: View / Edit selector under each email */
+.access-tabs{display:grid;grid-template-columns:1fr;gap:8px}
+.access-tab-row{display:grid;grid-template-columns:minmax(104px,1fr) auto;align-items:center;gap:10px;padding:8px 10px;border:1.5px solid var(--border);border-radius:16px;background:var(--card);color:var(--ink)}
+.access-tab-name{font-weight:900;font-size:.9rem;overflow-wrap:anywhere}
+.access-mode-seg{display:grid;grid-template-columns:44px auto auto;gap:4px;padding:4px;border:1.5px solid var(--border);border-radius:999px;background:var(--surface-muted,#e8ecea)}
+.access-mode-opt{position:relative;cursor:pointer}
+.access-mode-opt input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.access-mode-opt span{display:flex;align-items:center;justify-content:center;min-height:38px;padding:6px 10px;border-radius:999px;font-size:.8rem;font-weight:900;color:var(--ink);white-space:nowrap}
+.access-mode-opt:has(input:checked) span{background:linear-gradient(120deg,#1d4ed8,#0f766e);color:#ffffff}
+.access-mode-opt.edit:has(input:checked) span{background:linear-gradient(120deg,#b45309,#d97706);color:#ffffff}
+.access-mode-opt:has(input:focus-visible) span{outline:3px solid rgba(29,78,216,.45);outline-offset:2px}
+html[data-theme="dark"] .access-mode-seg{background:#0f172a}
+html[data-theme="dark"] .access-tab-row{background:var(--card);color:var(--ink)}
+.view-only-off{opacity:.55}
+@media(max-width:380px){.access-tab-row{grid-template-columns:1fr;gap:6px}.access-mode-seg{grid-template-columns:40px 1fr 1fr}}
