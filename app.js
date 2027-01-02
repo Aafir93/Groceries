@@ -54,7 +54,7 @@ const UNITS = ["pcs", "kg", "g", "L", "ml", "pack", "box",
 // Catalogue seed version. When this increases, the app auto-adds
 // seed items missing from the family's Products once (marker doc
 // in the products collection); deleted items stay deleted.
-const APP_VERSION = "v262";
+const APP_VERSION = "v263";
 const SEED_VERSION = 8;
 // v222 ROOT CAUSE (Bank "Set balance" on phone + catalogue
 // marker error): Firestore RESERVES document IDs matching
@@ -6355,7 +6355,7 @@ function groceryAddInputHtml() {
       <label class="sr-only" for="add-search">Add item</label>
       <span class="add-input-row">
         <input id="add-search" aria-label="Add item"
-               placeholder="Add item — e.g. Cable"
+               placeholder="Add item"
                value="${esc(state.addSearch)}" autocomplete="off"
                enterkeyhint="done">
         <button type="button" class="btn btn-primary add-input-btn"
@@ -8314,7 +8314,7 @@ function petrolMonthSelectorHtml() {
 }
 function petrolFreezeBarHtml(ym) {
   return monthFreezeInfo(ym).frozen
-    ? `<div class="card freeze-bar freeze-status">🔒 Frozen · Unfreeze in Money</div>` : "";
+    ? `<div class="card freeze-bar freeze-status">🔒 Frozen</div>` : "";
 }
 function petrolHistoryChartHtml() {
   const cur = currentMonthKey(), sel = selectedPetrolMonth();
@@ -8895,15 +8895,15 @@ function budgetAdjustmentHtml(ym, s) {
     if (!from) return "";
     return `<div class="bva-row bva-adjustment">
       <span class="bva-name">⚖️ ${moneyNameHtml("Budget Adjustment", { row: 148, ym })}
-        <small class="money-area">variance only</small></span>
+        </span>
       <span class="bva-cell"></span>
       <span class="bva-cell">${from.confirmed ? "✓ frozen" : "⏳ pending"}</span>
       <span class="bva-cell"></span></div>`;
   }
   return `<div class="bva-row bva-adjustment">
       <span class="bva-name">⚖️ ${moneyNameHtml("Budget Adjustment", { row: 148, ym })}
-        <small class="money-area">variance only · ${a.confirmed
-          ? "✓ frozen" : "⏳ pending — freeze when fixed"}</small></span>
+        <small class="money-area">${a.confirmed
+          ? "✓ frozen" : "⏳ pending"}</small></span>
       <span class="bva-cell"></span>
       <span class="bva-cell ${carry < 0 ? "money-over" : ""}">${mnySigned(carry)}</span>
       <span class="bva-cell"></span></div>`;
@@ -9328,7 +9328,7 @@ function newItemDraftHtml(ym) {
             esc(g.name)}</option>`).join("")}</select></label>
       <label class="field">Item name
         <input id="new-item-name" autocomplete="off"
-          placeholder="Type name — suggestions fill category"
+          placeholder="Type name"
           value="${esc(d.name)}"></label>
     </div>
     <div id="new-item-suggest"></div>
@@ -9592,7 +9592,7 @@ function quickPanelHtml(ym, it, opts = {}) {
       <span class="bva-name">${moneyNameHtml(it.name,
         { row: it.row || null, ym,
           customKey: it.virtual ? null : (it.customKey || null) })}
-        <small class="money-area">${esc(it.groupName)} · Budget / Actual / Bal — tap Budget to edit</small></span>
+        <small class="money-area">${esc(it.groupName)}</small></span>
       <span class="bva-cell">${cell("budget", it.budget)}</span>
       <span class="bva-cell">${cell("actual", it.actual)}</span>
       <span class="bva-cell ${bal < 0 ? "money-over" : ""}">${mny(bal)}</span>
@@ -9799,10 +9799,9 @@ function moneySearchResultsHtml(ym, s) {
         <span class="bva-cell">Actual</span><span class="bva-cell">Bal</span>
       </div>${shown.map(rowHtml).join("")}${
         items.length > shown.length
-          ? `<div class="search-more">+ ${items.length - shown.length} more below in the table</div>`
+          ? `<div class="search-more">+ ${items.length - shown.length} more</div>`
           : ""}`
-      : `<div class="search-more">No item matches — try another name,
-          or ＋ New item.</div>`}
+      : `<div class="search-more">No item matches</div>`}
   </div>`;
 }
 const INTERNAL_CHARGE_KEY = "bank-charge:internal";
@@ -12180,7 +12179,7 @@ function expenseWindowGroups(ym, s) {
             budgetEditable: false, actualEditable: false,
             note: "linked Bank transfer section · detail in 🏦 Bank tab" })
       ] }] },
-    { title: "⚖️ Budget Adjustment — variance only",
+    { title: "⚖️ Budget Adjustment",
       subtotalRow: 148,
       subtotal: { budget: 0,
         actual: (comp[5]?.actual || 0) - (comp[5]?.budget || 0) },
@@ -12191,7 +12190,7 @@ function expenseWindowGroups(ym, s) {
           budgetEditable: false, actualEditable: false,
           note: "Actual End − Budget End · " +
             (s.adjustment?.confirmed ? "✓ frozen"
-              : "⏳ pending — freeze when fixed") }) ] }] }
+              : "⏳ pending") }) ] }] }
   ];
 }
 function expenseWindowHtml(ym) {
@@ -12347,7 +12346,7 @@ function expenseWindowHtml(ym) {
       <span class="expense-cell">Bal</span></div>
     ${loanSection}
     ${prevLoanSection}
-    <div class="expense-section"><div class="expense-section-head"><span>⚖️ End Balance — previous, current & forecast</span></div>${endBalanceFullListHtml(allMonths, ym, "data-expense-month")}</div>
+    <div class="expense-section"><div class="expense-section-head"><span>⚖️ End Balance</span></div>${endBalanceFullListHtml(allMonths, ym, "data-expense-month")}</div>
     ${sections || ``}
     ${frozen ? "" : `<div class="expense-add">
       <div class="section-label">＋ Add</div>
@@ -12596,7 +12595,7 @@ function moneyTallyTopHtml() {
   return `<button type="button" class="money-tally-compact money-tally-top ${
       tally == null ? "" : Math.abs(tally) > 0.000000001
         ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}"
-      data-goto-bank title="Bank tab — accounts & balances"
+      data-goto-bank title="Bank"
       aria-label="In hand and tally — tap for Bank tab">
       <span>💵 In hand <strong>${inHand == null ? "—" :
         mny(inHand, " SAR")}</strong></span>
@@ -12689,7 +12688,7 @@ function moneySummaryCardHtml(ym, s) {
       class="money-tally-compact ${tally == null ? "" :
         Math.abs(tally) > 0.000000001
           ? (tally < 0 ? "tally-neg" : "tally-pos") : ""}"
-      data-goto-bank title="Bank tab — accounts & balances">
+      data-goto-bank title="Bank">
       <span>💵 In hand <strong>${inHand == null ? "—" :
         mny(inHand, " SAR")}</strong></span>
       <span>⚖️ Tally <strong class="${tally == null ? "" :
@@ -13342,12 +13341,12 @@ function loanGoldHtml(person) {
     mny(g.borrowRate)} = ${mny(g.borrowValue)} · Malabar 22K ${
     g.rateAuto ? "auto " : ""}<b class="plain-text-edit"
     data-gold-rate-edit="${esc(g.recordId)}" role="button" tabindex="0"
-    title="Tap: edit Malabar rate SAR/g (auto updates daily)">${mny(g.rateNow)}/g</b>${
+    title="Malabar rate SAR/g">${mny(g.rateNow)}/g</b>${
     when} <button type="button" class="gold-rate-refresh"
     data-gold-rate-refresh title="Update Malabar 22K rate now"
     aria-label="Update Malabar 22K rate now">↻</button> = ${
     mny(g.valueNow)} · diff <b class="${g.diff < 0 ? "neg" : "pos"}">${
-    mnySigned(g.diff)}</b> (return gold)</span>`;
+    mnySigned(g.diff)}</b></span>`;
 }
 function loanDetailsHtml(p, all, ym, window = false) {
   const pending = round2(p.cumulative || 0);
@@ -13583,14 +13582,14 @@ function transferOneLineHtml(ym, s) {
   const frozen = isMonthFrozen(ym);
   return `<div class="bank-transfer-line">
     <div class="loan-one-line bank-transfer-main" data-bank-transfer-add="${esc(ym)}" aria-expanded="${open}" role="button" tabindex="0"
-      title="Manual Bank Transfer expense — tap to add/edit in Money"><span>🏦 ${moneyNameHtml("Bank Transfer (Manual)", { ym })}</span><span>Budget ${frozen ? mny(man.budget) : `<span class="bva-amt" data-bt-manual-budget="${esc(ym)}" title="Tap to edit Manual budget">${mny(man.budget)}</span>`} · Actual ${mny(man.actual)} SAR</span></div>
+      title="Bank Transfer (Manual)"><span>🏦 ${moneyNameHtml("Bank Transfer (Manual)", { ym })}</span><span>Budget ${frozen ? mny(man.budget) : `<span class="bva-amt" data-bt-manual-budget="${esc(ym)}" title="Tap to edit Manual budget">${mny(man.budget)}</span>`} · Actual ${mny(man.actual)} SAR</span></div>
     <button type="button" class="quick-plus-btn bank-transfer-plus"
       data-bank-transfer-add="${esc(ym)}" aria-expanded="${open}"
       aria-label="Add Bank Transfer (Manual) expense"
       title="＋ Add manual Bank Transfer expense">＋</button>
   </div>` + bankTransferManualHtml(ym) + `<div class="bank-transfer-line">
     <button type="button" class="loan-one-line bank-transfer-main" data-goto-bank
-      title="Bank tab — linked transfer detail"><span>🔗 ${moneyNameHtml("Bank Transfer (Linked)", { ym })}</span><span>Budget ${mny(lnk.budget)} · Actual ${mny(lnk.actual)} SAR ›</span></button>
+      title="Bank Transfer (Linked)"><span>🔗 ${moneyNameHtml("Bank Transfer (Linked)", { ym })}</span><span>Budget ${mny(lnk.budget)} · Actual ${mny(lnk.actual)} SAR ›</span></button>
     <button type="button" class="quick-plus-btn bank-transfer-plus"
       data-bank-transfer-linked-add="${esc(ym)}"
       aria-label="Add linked Bank Transfer in Bank tab"
@@ -13652,11 +13651,11 @@ function loanDetailEditHtml(e) {
       <label class="field">🪙 Gold grams
         <input data-loan-field="goldGrams" type="text" data-amount-input
           inputmode="decimal" value="${esc(e.goldGrams ?? "")}"
-          placeholder="gold only" ${frozen ? "disabled" : ""}></label>
+          placeholder="" ${frozen ? "disabled" : ""}></label>
       <label class="field">Malabar SAR/g now
         <input data-loan-field="goldRateNow" type="text" data-amount-input
           inputmode="decimal" value="${esc(e.goldRateNow ?? e.goldRateBorrow ?? "")}"
-          placeholder="gold only" ${frozen ? "disabled" : ""}></label>
+          placeholder="" ${frozen ? "disabled" : ""}></label>
       <label class="field">Rate (LKR / 🪙 SAR/g)
         <input data-loan-field="rate" type="text" data-amount-input
           inputmode="decimal" value="${esc(e.rateUsed ?? slRate())}" ${frozen ? "disabled" : ""}></label>
@@ -14125,10 +14124,12 @@ function loanMonthOptionsHtml(selected, includePrev=false) {
 // Equal month: opposite equal Budget in another month
 // (take +500 Jan -> give back −500 equal month), so Budget
 // balance returns to 0 there.
+// v263: no descriptions — no text under Gold part only,
+// no "(return gold)" / helper descriptions anywhere.
 function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
   maybeRefreshMalabarRate(); // v262 prefill auto 22K rate
   return `<form id="loan-instant-form-${esc(suffix)}" class="loan-instant-form" data-loan-instant-ym="${esc(ym)}">
-      <div class="section-label loan-add-label">＋ Loan — Budget first</div>
+      <div class="section-label loan-add-label">＋ Loan</div>
       <div class="loan-instant-row loan-budget-first-row">
         <label class="field">Person
           <input name="person" list="loan-persons-${esc(suffix)}" autocomplete="off"
@@ -14137,7 +14138,7 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
           `<option value="${esc(p)}"></option>`).join("")}</datalist>
         <label class="field">Budget +take / −give
           <input name="budgetAmount" type="text" data-amount-input
-            inputmode="decimal" placeholder="+500 / −500 (gold: auto)"></label>
+            inputmode="decimal" placeholder="+500 / −500"></label>
         <label class="field">Date
           <input name="loanDate" type="date"
             value="${esc(loanDefaultDateStr(ym))}" required></label>
@@ -14151,15 +14152,14 @@ function loanInstantAddHtml(ym, suffix = "window", presetPerson = "") {
             inputmode="decimal" placeholder="optional"></label>
         <label class="field">🪙 Gold grams
           <input name="goldGrams" type="text" data-amount-input
-            inputmode="decimal" placeholder="gold only"></label>
-        <label class="field">Malabar 22K SAR/g (auto)
+            inputmode="decimal" placeholder=""></label>
+        <label class="field">Malabar 22K SAR/g
           <input name="goldRate" type="text" data-amount-input
-            inputmode="decimal" placeholder="rate now"
+            inputmode="decimal" placeholder=""
             value="${esc(malabarCachedRate()?.rate ?? "")}"></label>
         <label class="field loan-gold-part"><span>🪙 Gold part only</span>
           <span class="loan-gold-part-row"><input name="goldPartOnly"
-            type="checkbox"> already in loan — mention only,
-            no amount change (e.g. Selma part gold)</span></label>
+            type="checkbox"></span></label>
         <button class="btn btn-primary" type="submit">＋ Add</button>
       </div>
     </form>`;
@@ -14491,7 +14491,7 @@ function loanShareTableHtml(rows) {
           ? `Balance ${mnySigned(r.pending)} · to settle`
           : "Planned ahead"}${
         r.gold ? ` · 🪙 part gold ${fmtInputDecimal(r.gold.grams)}g · Malabar ${
-          mny(r.gold.rateNow)}/g = ${mny(r.gold.valueNow)} (return gold)` : ""}</small></span>
+          mny(r.gold.rateNow)}/g = ${mny(r.gold.valueNow)}` : ""}</small></span>
       <span>${cell(r.taken, false)}</span>
       <span>${cell(r.given, false)}</span>
       <span>${plannedCell(r)}</span>
@@ -14616,7 +14616,7 @@ function loanShareSectionHtml(all) {
     (state.loanShareToken
       ? loanShareLinkFor(state.loanShareToken) : "");
   return `<div class="loan-share-box">
-    <div class="section-label">👁️ Current pending — active only · share view only</div>
+    <div class="section-label">👁️ Current pending</div>
     ${loanShareTableHtml(rows)}
     <div class="loan-share-actions">
       <button type="button" class="btn btn-small btn-primary"
@@ -14665,7 +14665,7 @@ function loanDashboardHtml(all, ym) {
     `<div class="loan-dash-card"><span>${label}</span>
       <strong>${value}</strong>${sub ? `<small>${sub}</small>` : ""}</div>`;
   return `<div class="loan-dashboard">
-    <div class="section-label">📊 My Loan summary — active only</div>
+    <div class="section-label">📊 My Loan summary</div>
     <div class="loan-dash-grid">
       ${card("Actual to pay", mny(rem.toPay),
         `${active.length} active`)}
@@ -14685,7 +14685,7 @@ function loanDashboardHtml(all, ym) {
           ? esc(upcoming[0].monthLabel) : "nothing planned")}
     </div>
     ${people.length ? `<div class="loan-dash-list">
-      <strong>Active — balance to settle (give or take)</strong>${people.map((p) => {
+      <strong>Active</strong>${people.map((p) => {
         const d = loanPersonDates(p.person, all, ym);
         const settle = (d.projectedList || []).map((x) =>
           `${esc(planLabel(x.month))} ${mnySigned(x.amount)}`).join(" · ");
@@ -14698,7 +14698,7 @@ function loanDashboardHtml(all, ym) {
             ? ` · Taken ${mny(d.taken.amount)} ${esc(d.taken.date)}` : ""}${d.given
             ? ` · Given ${mny(d.given.amount)} ${esc(d.given.date)}` : ""}${settle
             ? ` · Settle ${settle}` : ""}${gold
-            ? ` · 🪙 part gold ${fmtInputDecimal(gold.grams)}g · Malabar ${mny(gold.rateNow)}/g = ${mny(gold.valueNow)} (return gold)` : ""}</span>`;
+            ? ` · 🪙 part gold ${fmtInputDecimal(gold.grams)}g · Malabar ${mny(gold.rateNow)}/g = ${mny(gold.valueNow)}` : ""}</span>`;
       }).join("")}</div>` : ""}
     ${upcoming.length ? `<div class="loan-dash-list">
       <strong>Projected</strong>${upcoming.map((r) =>
@@ -14922,7 +14922,7 @@ function dashboardView() {
     ? `<div class="dash-alerts">${alerts.map((a) =>
         `<button type="button" class="dash-alert ${a.cls}"
           data-dash-goto="${a.goto}">${a.text}</button>`).join("")}</div>`
-    : `<div class="dash-alerts"><span class="dash-alert ok">✓ All clear — tally 0, budgets on track</span></div>`;
+    : `<div class="dash-alerts"><span class="dash-alert ok">✓ All clear</span></div>`;
 
   // --- Cash-flow equation ---
   const flow = `<div class="dash-flow">
@@ -15048,13 +15048,13 @@ function dashboardView() {
         <strong>${pct(expA, ms.totalExpenses?.budget || 0)}% · month ${monthPct}%</strong></div>
       <div class="dash-row"><span>Budget Adjustment (variance)</span>
         <strong>${mnySigned(adj.carry || 0)} ${adj.pending ? "⏳ pending" : "✓ frozen"}</strong></div>
-      <div class="dash-label">Where money went — Actual / Budget</div>
+      <div class="dash-label">Where money went</div>
       ${catsHtml || `<p class="hint">No expenses recorded yet.</p>`}`)}
     <section class="dash-card">
       <div class="dash-card-head static"><span>📈 Last 6 months</span>
         <span class="dash-open">${esc(planLabel(trend[0].k))} → ${esc(planLabel(ym))}</span></div>
       ${trendHtml}
-      <div class="dash-label">Forecast End Balance — tap a month</div>
+      <div class="dash-label">Forecast End Balance</div>
       <div class="dash-chips">${forecast}</div>
       ${lowest ? `<div class="dash-row"><span>Lowest forecast</span>
         <strong class="${lowest.v < 0 ? "neg" : ""}">${esc(planLabel(lowest.k))} · ${mny(lowest.v)}</strong></div>` : ""}
@@ -15085,7 +15085,7 @@ function dashboardView() {
     </div>
     <section class="dash-card dash-loan">
       <button type="button" class="dash-card-head"
-        data-dash-goto="loan"><span>🤝 Loan — pending</span>
+        data-dash-goto="loan"><span>🤝 Loan</span>
         <span class="dash-open">Open ›</span></button>
       ${loanDashboardHtml(all, ym)}
     </section>
